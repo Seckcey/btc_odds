@@ -1,0 +1,481 @@
+{
+  "assumptions": {
+    "true_probability_hypothetical": 0.6,
+    "payoff": 1,
+    "fee_multiplier": 1,
+    "hold_to_settlement": true,
+    "slippage": 0,
+    "history_used": false
+  },
+  "fee_table": [
+    {
+      "price": 0.4,
+      "unrounded_fee_per_contract": 0.016800000000000002,
+      "direct_1": {
+        "total_fee": 0.0168,
+        "cost_per_contract": 0.4168,
+        "breakeven_win_rate": 0.4168,
+        "ev_per_contract_at_p60": 0.18319999999999997
+      },
+      "direct_100": {
+        "total_fee": 1.68,
+        "cost_per_contract": 0.4168,
+        "breakeven_win_rate": 0.4168,
+        "ev_per_contract_at_p60": 0.18319999999999997
+      },
+      "non_direct_1": {
+        "total_fee": 0.02,
+        "cost_per_contract": 0.42,
+        "breakeven_win_rate": 0.42,
+        "ev_per_contract_at_p60": 0.18
+      },
+      "non_direct_100": {
+        "total_fee": 1.68,
+        "cost_per_contract": 0.4168,
+        "breakeven_win_rate": 0.4168,
+        "ev_per_contract_at_p60": 0.18319999999999997
+      }
+    },
+    {
+      "price": 0.5,
+      "unrounded_fee_per_contract": 0.0175,
+      "direct_1": {
+        "total_fee": 0.0175,
+        "cost_per_contract": 0.5175,
+        "breakeven_win_rate": 0.5175,
+        "ev_per_contract_at_p60": 0.08250000000000002
+      },
+      "direct_100": {
+        "total_fee": 1.75,
+        "cost_per_contract": 0.5175,
+        "breakeven_win_rate": 0.5175,
+        "ev_per_contract_at_p60": 0.08250000000000002
+      },
+      "non_direct_1": {
+        "total_fee": 0.02,
+        "cost_per_contract": 0.52,
+        "breakeven_win_rate": 0.52,
+        "ev_per_contract_at_p60": 0.07999999999999996
+      },
+      "non_direct_100": {
+        "total_fee": 1.75,
+        "cost_per_contract": 0.5175,
+        "breakeven_win_rate": 0.5175,
+        "ev_per_contract_at_p60": 0.08250000000000002
+      }
+    },
+    {
+      "price": 0.55,
+      "unrounded_fee_per_contract": 0.017325,
+      "direct_1": {
+        "total_fee": 0.0174,
+        "cost_per_contract": 0.5674,
+        "breakeven_win_rate": 0.5674,
+        "ev_per_contract_at_p60": 0.03259999999999996
+      },
+      "direct_100": {
+        "total_fee": 1.7325,
+        "cost_per_contract": 0.567325,
+        "breakeven_win_rate": 0.567325,
+        "ev_per_contract_at_p60": 0.03267500000000001
+      },
+      "non_direct_1": {
+        "total_fee": 0.02,
+        "cost_per_contract": 0.57,
+        "breakeven_win_rate": 0.57,
+        "ev_per_contract_at_p60": 0.030000000000000027
+      },
+      "non_direct_100": {
+        "total_fee": 1.74,
+        "cost_per_contract": 0.5674,
+        "breakeven_win_rate": 0.5674,
+        "ev_per_contract_at_p60": 0.03259999999999996
+      }
+    },
+    {
+      "price": 0.6,
+      "unrounded_fee_per_contract": 0.016800000000000002,
+      "direct_1": {
+        "total_fee": 0.0168,
+        "cost_per_contract": 0.6168,
+        "breakeven_win_rate": 0.6168,
+        "ev_per_contract_at_p60": -0.016800000000000037
+      },
+      "direct_100": {
+        "total_fee": 1.68,
+        "cost_per_contract": 0.6168,
+        "breakeven_win_rate": 0.6168,
+        "ev_per_contract_at_p60": -0.016800000000000037
+      },
+      "non_direct_1": {
+        "total_fee": 0.02,
+        "cost_per_contract": 0.62,
+        "breakeven_win_rate": 0.62,
+        "ev_per_contract_at_p60": -0.020000000000000018
+      },
+      "non_direct_100": {
+        "total_fee": 1.68,
+        "cost_per_contract": 0.6168,
+        "breakeven_win_rate": 0.6168,
+        "ev_per_contract_at_p60": -0.016800000000000037
+      }
+    },
+    {
+      "price": 0.65,
+      "unrounded_fee_per_contract": 0.015925,
+      "direct_1": {
+        "total_fee": 0.016,
+        "cost_per_contract": 0.666,
+        "breakeven_win_rate": 0.666,
+        "ev_per_contract_at_p60": -0.06600000000000006
+      },
+      "direct_100": {
+        "total_fee": 1.5925,
+        "cost_per_contract": 0.665925,
+        "breakeven_win_rate": 0.665925,
+        "ev_per_contract_at_p60": -0.06592500000000001
+      },
+      "non_direct_1": {
+        "total_fee": 0.02,
+        "cost_per_contract": 0.67,
+        "breakeven_win_rate": 0.67,
+        "ev_per_contract_at_p60": -0.07000000000000006
+      },
+      "non_direct_100": {
+        "total_fee": 1.6,
+        "cost_per_contract": 0.6659999999999999,
+        "breakeven_win_rate": 0.6659999999999999,
+        "ev_per_contract_at_p60": -0.06599999999999995
+      }
+    },
+    {
+      "price": 0.8,
+      "unrounded_fee_per_contract": 0.0112,
+      "direct_1": {
+        "total_fee": 0.0112,
+        "cost_per_contract": 0.8112,
+        "breakeven_win_rate": 0.8112,
+        "ev_per_contract_at_p60": -0.21120000000000005
+      },
+      "direct_100": {
+        "total_fee": 1.12,
+        "cost_per_contract": 0.8112,
+        "breakeven_win_rate": 0.8112,
+        "ev_per_contract_at_p60": -0.21120000000000005
+      },
+      "non_direct_1": {
+        "total_fee": 0.02,
+        "cost_per_contract": 0.82,
+        "breakeven_win_rate": 0.82,
+        "ev_per_contract_at_p60": -0.21999999999999997
+      },
+      "non_direct_100": {
+        "total_fee": 1.12,
+        "cost_per_contract": 0.8112,
+        "breakeven_win_rate": 0.8112,
+        "ev_per_contract_at_p60": -0.21120000000000005
+      }
+    }
+  ],
+  "intervals": [
+    {
+      "n": 100,
+      "wins": 60,
+      "wilson_95_two_sided": [
+        0.5020025867910618,
+        0.6905987135675411
+      ],
+      "exact_95_one_sided_lower": 0.5129758202538943
+    },
+    {
+      "n": 200,
+      "wins": 120,
+      "wilson_95_two_sided": [
+        0.53083672039262,
+        0.6653942143319266
+      ],
+      "exact_95_one_sided_lower": 0.5396837953697726
+    },
+    {
+      "n": 500,
+      "wins": 300,
+      "wilson_95_two_sided": [
+        0.5564541227024271,
+        0.6420210092052625
+      ],
+      "exact_95_one_sided_lower": 0.5625911849489669
+    },
+    {
+      "n": 1000,
+      "wins": 600,
+      "wilson_95_two_sided": [
+        0.5693094295142662,
+        0.6299252187886226
+      ],
+      "exact_95_one_sided_lower": 0.5738234133353086
+    },
+    {
+      "n": 2000,
+      "wins": 1200,
+      "wilson_95_two_sided": [
+        0.5783576985854537,
+        0.6212588919582955
+      ],
+      "exact_95_one_sided_lower": 0.5816312868705296
+    },
+    {
+      "n": 5000,
+      "wins": 3000,
+      "wilson_95_two_sided": [
+        0.586349197225731,
+        0.6134972623852576
+      ],
+      "exact_95_one_sided_lower": 0.5884630195847884
+    }
+  ],
+  "two_wins_of_two_exact_95_two_sided_lower": 0.15811388300841897,
+  "sample_sizes": [
+    {
+      "q": 0.5,
+      "p0": 0.5175,
+      "normal_80pct_power_one_sided5pct": 224,
+      "normal_80pct_power_two_sided5pct": 285,
+      "normal_90pct_power_one_sided5pct": 309,
+      "normal_80pct_power_one_sided_bonf100": 622,
+      "first_exact_80pct_power_n": {
+        "n": 228,
+        "required_wins": 131,
+        "power": 0.8031243390986806,
+        "null_rejection_probability": 0.04841351422670437
+      }
+    },
+    {
+      "q": 0.55,
+      "p0": 0.567325,
+      "normal_80pct_power_one_sided5pct": 1411,
+      "normal_80pct_power_two_sided5pct": 1793,
+      "normal_90pct_power_one_sided5pct": 1950,
+      "normal_80pct_power_one_sided_bonf100": 3908,
+      "first_exact_80pct_power_n": {
+        "n": 1410,
+        "required_wins": 831,
+        "power": 0.8004148956102864,
+        "null_rejection_probability": 0.04993119006373952
+      }
+    }
+  ],
+  "kelly": {
+    "q": 0.55,
+    "all_in_cost": 0.567325,
+    "win_net_per_risk_dollar": 0.7626580883973032,
+    "p_assumption": 0.6,
+    "full_kelly_bankroll_fraction_risked": 0.07551857629860752,
+    "quarter_kelly_fraction": 0.01887964407465188
+  },
+  "fixed_1000_trade_10contract_scenarios": [
+    {
+      "p": 0.5,
+      "number_trades": 1000,
+      "contracts_per_trade": 10,
+      "all_in_order_cost": 5.6733,
+      "expected_net_profit": -673.3000000000002,
+      "standard_deviation_profit": 158.11388300841895,
+      "probability_of_net_loss": 0.9999904535723749,
+      "profit_5th_percentile": -933.3000000000002,
+      "profit_95th_percentile": -413.3000000000002
+    },
+    {
+      "p": 0.55,
+      "number_trades": 1000,
+      "contracts_per_trade": 10,
+      "all_in_order_cost": 5.6733,
+      "expected_net_profit": -173.30000000000024,
+      "standard_deviation_profit": 157.32132722552274,
+      "probability_of_net_loss": 0.8670704006142982,
+      "profit_5th_percentile": -433.3000000000002,
+      "profit_95th_percentile": 86.69999999999982
+    },
+    {
+      "p": 0.567325,
+      "number_trades": 1000,
+      "contracts_per_trade": 10,
+      "all_in_order_cost": 5.6733,
+      "expected_net_profit": -0.05000000000077165,
+      "standard_deviation_profit": 156.67397498467955,
+      "probability_of_net_loss": 0.5038839922780181,
+      "profit_5th_percentile": -253.30000000000018,
+      "profit_95th_percentile": 256.6999999999998
+    },
+    {
+      "p": 0.58,
+      "number_trades": 1000,
+      "contracts_per_trade": 10,
+      "all_in_order_cost": 5.6733,
+      "expected_net_profit": 126.69999999999959,
+      "standard_deviation_profit": 156.07690412101337,
+      "probability_of_net_loss": 0.2114274951697947,
+      "profit_5th_percentile": -133.30000000000018,
+      "profit_95th_percentile": 386.6999999999998
+    },
+    {
+      "p": 0.6,
+      "number_trades": 1000,
+      "contracts_per_trade": 10,
+      "all_in_order_cost": 5.6733,
+      "expected_net_profit": 326.69999999999976,
+      "standard_deviation_profit": 154.91933384829667,
+      "probability_of_net_loss": 0.018254104268919165,
+      "profit_5th_percentile": 66.69999999999982,
+      "profit_95th_percentile": 576.6999999999998
+    }
+  ],
+  "fractional_1000_trade_scenarios": [
+    {
+      "p": 0.55,
+      "fraction_at_risk": 0.005,
+      "probability_finish_below_start": 0.8802791894922115,
+      "mean_terminal_multiple": 0.8583855553218512,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.6759704959043035,
+        "0.5": 0.8501667550753804,
+        "0.95": 1.0692530455319247
+      }
+    },
+    {
+      "p": 0.55,
+      "fraction_at_risk": 0.01,
+      "probability_finish_below_start": 0.8925362027216286,
+      "mean_terminal_multiple": 0.7368085779506736,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.4480754692531208,
+        "0.5": 0.7089671500371058,
+        "0.95": 1.121762859880628
+      }
+    },
+    {
+      "p": 0.55,
+      "fraction_at_risk": 0.01887964407465188,
+      "probability_finish_below_start": 0.9142898346675006,
+      "mean_terminal_multiple": 0.561741326454285,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.20566561838381234,
+        "0.5": 0.4895625411406548,
+        "0.95": 1.1653453969190957
+      }
+    },
+    {
+      "p": 0.55,
+      "fraction_at_risk": 0.07551857629860752,
+      "probability_finish_below_start": 0.9835706939613933,
+      "mean_terminal_multiple": 0.09937511831835419,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.0003242396557412645,
+        "0.5": 0.010710648310800513,
+        "0.95": 0.3538061591367964
+      }
+    },
+    {
+      "p": 0.58,
+      "fraction_at_risk": 0.005,
+      "probability_finish_below_start": 0.230387708115433,
+      "mean_terminal_multiple": 1.1181798365945712,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.8806910057119268,
+        "0.5": 1.107643335155533,
+        "0.95": 1.393080830799107
+      }
+    },
+    {
+      "p": 0.58,
+      "fraction_at_risk": 0.01,
+      "probability_finish_below_start": 0.2502666559590136,
+      "mean_terminal_multiple": 1.2503105480052172,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.7608232861589858,
+        "0.5": 1.2038122010319017,
+        "0.95": 1.9047311533659401
+      }
+    },
+    {
+      "p": 0.58,
+      "fraction_at_risk": 0.01887964407465188,
+      "probability_finish_below_start": 0.29261079592893025,
+      "mean_terminal_multiple": 1.5245728085229022,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.5594403583365889,
+        "0.5": 1.3316812289586633,
+        "0.95": 3.1699087653127473
+      }
+    },
+    {
+      "p": 0.58,
+      "fraction_at_risk": 0.07551857629860752,
+      "probability_finish_below_start": 0.5880791597257387,
+      "mean_terminal_multiple": 5.396717899703418,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.01834426509009623,
+        "0.5": 0.6059683583457218,
+        "0.95": 20.017027093358703
+      }
+    },
+    {
+      "p": 0.6,
+      "fraction_at_risk": 0.005,
+      "probability_finish_below_start": 0.021322249312542337,
+      "mean_terminal_multiple": 1.3336676900629505,
+      "terminal_multiple_quantiles": {
+        "0.05": 1.0505597908015305,
+        "0.5": 1.321286970023097,
+        "0.95": 1.6471898940925656
+      }
+    },
+    {
+      "p": 0.6,
+      "fraction_at_risk": 0.01,
+      "probability_finish_below_start": 0.024816375829708852,
+      "mean_terminal_multiple": 1.7785220949389606,
+      "terminal_multiple_quantiles": {
+        "0.05": 1.082859759631326,
+        "0.5": 1.7133542234645291,
+        "0.95": 2.6635305529294535
+      }
+    },
+    {
+      "p": 0.6,
+      "fraction_at_risk": 0.01887964407465188,
+      "probability_finish_below_start": 0.033256129406724434,
+      "mean_terminal_multiple": 2.964711029006407,
+      "terminal_multiple_quantiles": {
+        "0.05": 1.0901389538790058,
+        "0.5": 2.5949461103481535,
+        "0.95": 5.974319227015643
+      }
+    },
+    {
+      "p": 0.6,
+      "fraction_at_risk": 0.07551857629860752,
+      "probability_finish_below_start": 0.14348270045756129,
+      "mean_terminal_multiple": 76.7113478417113,
+      "terminal_multiple_quantiles": {
+        "0.05": 0.27034796804241196,
+        "0.5": 8.930437582108842,
+        "0.95": 257.8702429569529
+      }
+    }
+  ],
+  "sample_collection": {
+    "calendar_30day_months_assumption": true,
+    "events_per_day": 96,
+    "six_month_events": 17280,
+    "eight_month_events": 23040,
+    "six_month_5pct_trade_filter": 864.0,
+    "eight_month_5pct_trade_filter": 1152.0,
+    "six_month_10pct_trade_filter": 1728.0,
+    "eight_month_10pct_trade_filter": 2304.0
+  },
+  "multiple_testing_null_at_least_one_false_positive": {
+    "20": 0.6415140775914581,
+    "100": 0.994079470779666,
+    "1000": 1.0
+  }
+}

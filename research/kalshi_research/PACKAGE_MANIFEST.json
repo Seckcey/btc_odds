@@ -1,0 +1,163 @@
+{
+  "purpose": "Private Kalshi KXBTC15M research and Codex handoff. Active strategy is Kalshi-only with a fixed 3% net exit. Actual observations and separately labeled hypothetical math. No live execution or persistent collector.",
+  "scope_updated_local_date": "2026-11-30",
+  "timezone": "America/Los_Angeles",
+  "entry_point": "CODEX_HANDOFF.txt",
+  "files": [
+    {
+      "path": "CODEX_HANDOFF.txt",
+      "size_bytes": 22156,
+      "sha256": "dd183e2c0e24a83f8ccf921c2980b5c9a62703b206344db2a78dbc2121d976c1"
+    },
+    {
+      "path": "DATA_SOURCES.md",
+      "size_bytes": 6463,
+      "sha256": "fc741c72a6bbfa67d30f87b869219e8738b350448e62ba2bbaf6ad03493828b8"
+    },
+    {
+      "path": "README.md",
+      "size_bytes": 7209,
+      "sha256": "1c5d984cc1e611011ed1786e1b7679190cf6bd150c9f84f32899091cc1307d26"
+    },
+    {
+      "path": "RESEARCH_DESIGN.md",
+      "size_bytes": 7014,
+      "sha256": "633ea3869ed9007259b6b2c6d4c97b01caf8e28fce5b1f9791e28c85510d73db"
+    },
+    {
+      "path": "SINGLE_MARKET_3PCT_PROTOCOL.md",
+      "size_bytes": 17749,
+      "sha256": "2b98dd3ad9a418ba170ac2f68144d65bb06636f5086b0ed27af07d5a7286c0dc"
+    },
+    {
+      "path": "action_values.py",
+      "size_bytes": 11371,
+      "sha256": "d41403eeb1853f21e9925d020c51e4bece7ca6a6f6aa6df9c53c5ac3014c62dc"
+    },
+    {
+      "path": "analyze_history.py",
+      "size_bytes": 17967,
+      "sha256": "ebe5cd23e9bd42b9c61ac95ded88d2d40fe27ba7474155f7ab3791d154a98c20"
+    },
+    {
+      "path": "archive/DATA_SOURCES.before_scope_change.md",
+      "size_bytes": 12969,
+      "sha256": "ec5e47b1d75b1b2281d10932d7a85ec3eb34cd64b772b1787e8288cc38f9e285"
+    },
+    {
+      "path": "archive/README.before_scope_change.md",
+      "size_bytes": 9850,
+      "sha256": "7a0377713fe2e41fb652da8e9821f91acfd25c7a5a7fc7470afd85246992ef49"
+    },
+    {
+      "path": "archive/RESEARCH_DESIGN.before_scope_change.md",
+      "size_bytes": 32768,
+      "sha256": "7a2d5221200ca8efc344dd9aaacfe824f10a356ff88cefb6dec914f01ab7d24e"
+    },
+    {
+      "path": "candidate_model.py",
+      "size_bytes": 7932,
+      "sha256": "6c16419ec0782dfbbf7a0fee51752837cb3e78549c13f1e9bc0a6ae02d5bbaa0"
+    },
+    {
+      "path": "collect_public_quotes.py",
+      "size_bytes": 16708,
+      "sha256": "cd58c19a08c509980fc4ed6f0f62d8dfdca5c8c211477b362ea14c853c8ac05c"
+    },
+    {
+      "path": "data/historical_markets.jsonl.gz",
+      "size_bytes": 2203990,
+      "sha256": "ca60fb29777ca0c9731cea864d547d37e948515eb192e91e0bbb553a6e28aa97"
+    },
+    {
+      "path": "data/markets.jsonl.gz",
+      "size_bytes": 595619,
+      "sha256": "cb69a0a3ac5e19b746654d81efd255402098ac424ef4575d3029a1bf026bbc02"
+    },
+    {
+      "path": "data/provenance.json",
+      "size_bytes": 10990,
+      "sha256": "069b290602095fbeb6fdea56081d88e8cddc6904e325970823bb27c2ede8035c"
+    },
+    {
+      "path": "data/recent_minute_paths.jsonl.gz",
+      "size_bytes": 490149,
+      "sha256": "b98246d37506dfa6cd902091c7ad3d77ca51012288e95d3933296bd7f3e80cd1"
+    },
+    {
+      "path": "data/settled_markets.csv",
+      "size_bytes": 18620694,
+      "sha256": "9eb2e8c7cd3466f52f2f1e0e8f94f85f0f1ee0a36173acb77f64f36c051cd796"
+    },
+    {
+      "path": "download_history.py",
+      "size_bytes": 4760,
+      "sha256": "cfbbcbc8c4825c7669322eddb9bb64da3008b46e8f6c564d3ef087cb5e8fcf39"
+    },
+    {
+      "path": "download_minute_paths.py",
+      "size_bytes": 3895,
+      "sha256": "ae1042504ad0693d8e0756ea031d220776d36fbdc6109f9dd19dba756d5116e6"
+    },
+    {
+      "path": "math/quant_checks.py",
+      "size_bytes": 5371,
+      "sha256": "ee5c5f7f48fd9816d080e758d37038a1dfd3936a1544e597dd27cd87d3ce4636"
+    },
+    {
+      "path": "math/quant_results.json",
+      "size_bytes": 14162,
+      "sha256": "7e8251f038975cf60831b1ce8c6961a09662d56f12675f59a8c2280485566001"
+    },
+    {
+      "path": "profit_target.py",
+      "size_bytes": 13240,
+      "sha256": "42123063333daa01dc3f57aa7c2aea356e11ddc01504635d79bb77b57aa720ed"
+    },
+    {
+      "path": "requirements.txt",
+      "size_bytes": 97,
+      "sha256": "727747983fd1961234f1edc665a77070e71ec70aaa7f610f600e19c47fef7223"
+    },
+    {
+      "path": "results/action_examples.json",
+      "size_bytes": 4249,
+      "sha256": "04f23475dcf75c69ea758d2505b3323b21b9e9d12568b3428bd00e3ae92e3d60"
+    },
+    {
+      "path": "results/analysis_run_summary.json",
+      "size_bytes": 4444,
+      "sha256": "e6904b867c30cfd6ba9f33b41c5592ca5ffceda7162b7fb4237a70cce47ea90d"
+    },
+    {
+      "path": "results/history_analysis.json",
+      "size_bytes": 30927,
+      "sha256": "1213e5d81f4f2d9caf66ae8596bc94afacf596cc071332a2381595ad5d8163de"
+    },
+    {
+      "path": "results/history_summary.tsv",
+      "size_bytes": 2976,
+      "sha256": "acc9cd8e38ca5e0ca0a908bed1149cc215ad43c5eb2dc1e802b151b12f362732"
+    },
+    {
+      "path": "results/live_sample/observations.jsonl",
+      "size_bytes": 28053,
+      "sha256": "abb2a556b59fa133eca3099087356455d204535e1ccb4bd5f92f141afbff6d37"
+    },
+    {
+      "path": "results/live_sample/summary.json",
+      "size_bytes": 1338,
+      "sha256": "831538e37fb82c01cf49be3220c446864481ccbae4adc49a183da37adbbd10fa"
+    },
+    {
+      "path": "results/minute_paths_summary.json",
+      "size_bytes": 449,
+      "sha256": "36827de43f4fd9faa923a1dba935cde6b151f32b23efdcc92e2dbebaf4660ffe"
+    },
+    {
+      "path": "results/profit_target_math.json",
+      "size_bytes": 14411,
+      "sha256": "6f61a080fb81d2094cb38d5372768feb49f72c69cb7a7591019102dfb82e4045"
+    }
+  ]
+}

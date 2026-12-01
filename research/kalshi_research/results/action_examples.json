@@ -1,0 +1,101 @@
+{
+  "assumptions": {
+    "hypothetical_only": true,
+    "payout_per_winning_contract_usd": "1",
+    "side": "YES",
+    "original_entry_price": "0.55",
+    "original_position_quantity": "100",
+    "original_all_in_entry_cost_usd": "56.7325",
+    "fees": "Current standard quadratic taker coefficient 0.07, multiplier 1, direct-member balance precision 0.0001; one fill per action.",
+    "liquidity": "Assumes the entire requested quantity fills at each stated bid or ask.",
+    "interpretation": "Myopic expected cash only; not an optimal policy or a live instruction."
+  },
+  "exit_at_loss_example": {
+    "probability_assumption": "0.33",
+    "position_quantity": "100",
+    "executable_bid_assumption": "0.40",
+    "executable_ask_assumption": "0.42",
+    "hold": {
+      "expected_settlement_cash_usd": "33.00",
+      "minimum_settlement_cash_usd": "0",
+      "maximum_settlement_cash_usd": "100"
+    },
+    "exit": {
+      "quantity_sold": "100",
+      "net_cash_received_usd": "38.3200"
+    },
+    "hold_minus_exit_expected_cash_usd": "-5.3200",
+    "incremental_purchase": {
+      "interpretation": "add",
+      "quantity": "0",
+      "all_in_cash_required_usd": "0.0000",
+      "expected_incremental_settlement_cash_usd": "0.00",
+      "expected_incremental_profit_usd": "0.0000",
+      "maximum_incremental_loss_usd": "0.0000",
+      "maximum_incremental_profit_usd": "0.0000",
+      "new_total_outcome_quantity": "100",
+      "affordable_with_supplied_cash": null
+    },
+    "reduce": {
+      "quantity_sold": "50",
+      "quantity_retained": "50",
+      "net_cash_received_usd": "19.1600",
+      "expected_remaining_settlement_cash_usd": "16.50",
+      "net_sale_plus_expected_remaining_settlement_usd": "35.6600",
+      "expected_cash_change_vs_holding_all_usd": "2.6600"
+    },
+    "wait_option_value": "Not estimated: future quotes, information, and execution opportunities are absent.",
+    "original_entry_accounting": {
+      "original_total_cash_debit_including_entry_fee_usd": "56.7325",
+      "hold_expected_trade_profit_usd": "-23.7325",
+      "full_exit_realized_round_trip_profit_usd": "-18.4125",
+      "original_cash_lost_if_held_to_zero_settlement_usd": "56.7325",
+      "hold_plus_incremental_purchase_total_cash_debit_usd": "56.7325",
+      "note": "Original entry cost is included in full-trade P&L; it cancels when comparing hold and exit from the current state."
+    }
+  },
+  "hold_but_do_not_add_example": {
+    "probability_assumption": "0.58",
+    "position_quantity": "100",
+    "executable_bid_assumption": "0.45",
+    "executable_ask_assumption": "0.57",
+    "hold": {
+      "expected_settlement_cash_usd": "58.00",
+      "minimum_settlement_cash_usd": "0",
+      "maximum_settlement_cash_usd": "100"
+    },
+    "exit": {
+      "quantity_sold": "100",
+      "net_cash_received_usd": "43.2675"
+    },
+    "hold_minus_exit_expected_cash_usd": "14.7325",
+    "incremental_purchase": {
+      "interpretation": "add",
+      "quantity": "100",
+      "all_in_cash_required_usd": "58.7157",
+      "expected_incremental_settlement_cash_usd": "58.00",
+      "expected_incremental_profit_usd": "-0.7157",
+      "maximum_incremental_loss_usd": "58.7157",
+      "maximum_incremental_profit_usd": "41.2843",
+      "new_total_outcome_quantity": "200",
+      "affordable_with_supplied_cash": null
+    },
+    "reduce": {
+      "quantity_sold": "50",
+      "quantity_retained": "50",
+      "net_cash_received_usd": "21.6337",
+      "expected_remaining_settlement_cash_usd": "29.00",
+      "net_sale_plus_expected_remaining_settlement_usd": "50.6337",
+      "expected_cash_change_vs_holding_all_usd": "-7.3663"
+    },
+    "wait_option_value": "Not estimated: future quotes, information, and execution opportunities are absent.",
+    "original_entry_accounting": {
+      "original_total_cash_debit_including_entry_fee_usd": "56.7325",
+      "hold_expected_trade_profit_usd": "1.2675",
+      "full_exit_realized_round_trip_profit_usd": "-13.4650",
+      "original_cash_lost_if_held_to_zero_settlement_usd": "56.7325",
+      "hold_plus_incremental_purchase_total_cash_debit_usd": "115.4482",
+      "note": "Original entry cost is included in full-trade P&L; it cancels when comparing hold and exit from the current state."
+    }
+  }
+}

@@ -1,0 +1,196 @@
+# Codex project handoff: Kalshi Bitcoin 15-minute research lab
+
+You are continuing my Kalshi Bitcoin project. I am Frankie, a network engineer. Work with me as a practical engineering and quantitative research partner. Read this entire brief, inspect the development environment, and begin implementing a working research application. Do not stop at another proposal.
+
+This is a consolidated handoff of my project requirements and the research completed in the previous ChatGPT session, updated November 30, 2026, America/Los_Angeles. It is not a verbatim transcript. My latest scope decisions below supersede conflicting older research notes. Follow applicable repository/server instructions and preserve unrelated work.
+
+## 1. What I want to build
+
+Specialize deeply in ONE market family: Kalshi's Bitcoin 15-minute up/down binary event contracts, series KXBTC15M. These are separate successive contracts, not a perpetual futures position.
+
+Continuously observe what happens inside each 15-minute window. Compare the path so far with comparable historical paths at the same time remaining. Decide when to WAIT, ENTER, ADD, HOLD, REDUCE, or EXIT, including exits at a loss. Study whether this market repeatedly offers small, executable profits after all costs.
+
+My preferred discipline comes from a trading book whose title/author I have not identified: enter an attractive opportunity and sell once it offers 3% profit AFTER fees, even if a model thinks a much larger gain is possible. Do not guess the book or author.
+
+We may make zero trades. We may eventually make many trades if distinct opportunities justify them. There is no daily trade quota. Hundreds of model evaluations, contracts, orders, or partial fills are not hundreds of independent winning bets.
+
+I initially turned a $25 starting amount into roughly $60 of profit over two bets. Treat that as motivation, not statistical evidence. I have described a few thousand dollars as a possible eventual experimental budget and a six-to-eight-month research horizon. Those statements are not an instruction to connect money or place live orders now.
+
+## 2. Scope decisions that must remain explicit
+
+- Kalshi KXBTC15M Bitcoin only. No other cryptocurrencies, perpetuals, or unrelated event markets.
+- No cross-exchange price discovery, arbitrage, or Coinbase/Kraken/other exchange feeds in the active strategy.
+- The actual BRTI settlement reference delivered through Kalshi is allowed. It supplies contract context, including volatility and averaging, without adding outside exchange trading signals.
+- Collect history and real-time Kalshi activity. Learn from winners, losers, skipped opportunities, attempted but unfilled orders, partial fills, timeouts, outages, and missing data.
+- The desired eventual policy supports additions, reductions, re-entry, and multiple round trips. Start with a fixed-position experimental baseline to identify what works; do not turn that baseline into a permanent one-trade-per-window product restriction.
+- Default to read-only data collection and paper trading. This session authorizes building and running an isolated research/paper application, subject to the existing server's rules. It does not authorize real-money orders, deposits, withdrawals, or creating an order-capable credential.
+- Use direct reasoning and measured evidence. Avoid generic liability boilerplate, promises of profit, and claims that model complexity or specialization alone creates an edge.
+
+## 3. Define the 3% target precisely
+
+Working definition: 3% return on the position's actual all-in committed cash, including entry fees, after exit fees and actual execution costs. Use this consistently unless I explicitly revise it.
+
+For a fixed position:
+
+C = total purchase cost + all entry fees
+R = realized net sale proceeds + executable net liquidation value of the remaining quantity
+net_return = (R - C) / C
+target is available when R >= 1.03 * C
+
+An available target means enough executable bid depth for our quantity under the actual market grid, fees, and execution delay. A midpoint, last trade, candle high, or tiny best-bid order is insufficient. Once the target is executable, initiate the prescribed exit. Do not increase the target because larger upside is predicted. Actual fills may differ from the triggering quote.
+
+After partial exits, retain original committed cash and cumulative net proceeds. Do not reset the target on the remainder or hide an unsold losing position. In a later adding policy, track all additional committed cash and proceeds within one explicitly defined position episode. Predefine its total exposure and loss budget; do not let adding reset a losing trade's history or postpone an otherwise available take-profit.
+
+Use the first valid executable price that meets or exceeds 3%. Tick sizes can make the realized target overshoot 3%.
+
+Predefine loss exits, maximum holding time, a buffer before market close, partial-fill handling, and what happens when an exit fails. A stop is an instruction, not a guaranteed execution price. Start by auditing trading friction before selecting a small registered set of loss/time parameters. Do not assume a symmetric +3%/-3% policy is feasible.
+
+Useful numerical regression fixtures from the prior work, assuming 100 contracts, standard 0.07 quadratic taker fees on both legs, direct-account cash precision of $0.0001, and the inspected market grid:
+
+- Buying at $0.50 costs $51.7500 including fees.
+- Selling at $0.53 yields $51.2563 net: approximately -0.954%.
+- Selling at $0.55 yields $53.2675 net: +2.9324%, which misses the target.
+- Selling at $0.56 yields $54.2752 net: +4.8796%, the first qualifying level on the inspected grid.
+- Buying and selling at the same $0.50 yields $48.25 against $51.75 committed: -6.7633%, even before a bid/ask spread. A -3% net stop could already be breached immediately after entry.
+- At a $0.969 entry, the all-in cost for 100 is $97.1103; even a $100 settlement is below +3%. Reject mathematically unreachable targets.
+
+These are arithmetic fixtures, not live quotes or universally applicable fee assumptions. Refresh market/account rules and reconcile actual fills. Consume each market's price_ranges dynamically. Use Decimal or exact scaled integers for cash and prices.
+
+## 4. The research question
+
+The main forecast is: given only information available NOW, how likely is this position to reach an executable 3% net target BEFORE its loss condition or time deadline, and what do failures cost?
+
+Predict target exits, loss exits, time exits, and execution failures with their return distributions. Final YES/NO settlement prediction is supporting context, not the complete objective. A contract can settle YES after an unsuccessful earlier YES round trip, or settle NO after a profitable earlier YES round trip.
+
+Do not optimize win percentage alone. With equal committed cash, +3% winners and -5% average losers require a 62.5% hit rate just to break even; a 60% hit rate loses 0.2% per trade on average under those assumptions. Actual outcomes include varying grid returns, timeouts, fees, and larger tail losses.
+
+The card-counting analogy means estimating conditional odds and acting selectively. There is no assumption of a finite deck, stationary probabilities, or a built-in exploitable advantage.
+
+## 5. Data and access boundaries
+
+Collect and version:
+
+1. Market identifiers, opening/closing times, official strike, rules, settlement comparator, price ranges, fee configuration, and outcomes.
+2. Kalshi order-book snapshots and deltas, bid/ask depth, spreads, public trades, sizes, aggressor-side fields where documented, volume, and open interest where available.
+3. BRTI values and averaging fields delivered through Kalshi, including distance from strike, past realized volatility, jumps, and the observed part of the closing average.
+4. Our own decisions, features, model versions, hypothetical orders, paper fills, positions, fees, and reconciliation events. Add authorized own-account history later if configured.
+5. Data-health evidence: sequence numbers, gaps, stale data, source and receipt times, request/response timing, reconnects, and errors.
+
+Store source/publication times when supplied, local UTC receipt times, and decision times separately. Never use information that was only published or backfilled after a historical decision. Keep local display timezone configurable, initially America/Los_Angeles.
+
+The inspected contracts compare opening and closing 60-second BRTI averages; the inspected rules assign ties to YES and round the final average to two decimals. Verify each current contract's actual rules. The documented trailing average and quarter-hour final average use different interval boundaries; do not substitute one blindly for the other.
+
+Kalshi public books expose YES bids and NO bids. Derive the complementary ask correctly: YES ask = 1 - NO bid, with corresponding size, and vice versa. Keep each owned side's executable liquidation price distinct from its purchase price.
+
+Public REST supports market/history/book collection. Streaming books/trades/BRTI require authenticated WebSocket access; historical benchmark access may require entitlement. If credentials are missing, implement the public REST path and configurable streaming adapter, show the limitation, and continue useful work. Do not claim a BRTI or tick-level history exists when it does not.
+
+I asked about other users' betting histories. The public trade tape does not supply a stable trader identity: trade IDs are not trader IDs. Kalshi Social has optional public information, but no complete bulk user-history feed was established. An optional later experiment may use legitimately public documented fields if accessible and useful. Do not infer private identities, private positions, or complete personal histories from anonymous flow. Do not make individual-user tracking a prerequisite.
+
+More data is useful only if it adds measurable predictive value at decision time. Check freshness, coverage, dependence, and incremental value instead of adding feeds indiscriminately.
+
+## 6. Models and coordinator
+
+Start with transparent baselines, then compare a small specialized ensemble:
+
+- Historical path model: compare past path prefixes at matched seconds remaining, entry price, spread, size, volatility, and distance from strike. Estimate target/loss/timeout outcomes with uncertainty.
+- Kalshi book/flow model: predict short-term executable quote changes and liquidity using imbalance, trade flow, replenishment, quote persistence, and spread/depth changes.
+- Benchmark/volatility model: characterize BRTI uncertainty, jumps, regimes, and the remaining closing-average uncertainty using Kalshi-delivered data.
+- Execution model: estimate order-arrival prices, available quantity, partial fills, cancellation races, fee rounding, latency, and adverse selection.
+- Risk/data-health module: enforce cash, pending commitments, maximum position/episode exposure, drawdown/turnover limits, deadlines, and feed-health requirements.
+
+Use a deterministic, versioned coordinator. It chooses WAIT, ENTER, ADD, HOLD, REDUCE, or EXIT from calibrated net expected values, uncertainty, execution feasibility, and risk constraints. Waiting has value; a positive point estimate alone is insufficient.
+
+Do not count correlated models as independent votes. Fit ensemble weights using past out-of-sample predictions. Compare each additional model against the same baseline and opportunity set. LLMs can assist offline research and explanations; do not put free-form LLM deliberation in the per-tick order loop.
+
+For historical analogues, use only the path prefix available at decision time. A window's final volatility, eventual high/low, outcome, or hindsight-best exit is not an input.
+
+## 7. Research already completed
+
+I can attach Kalshi_Bitcoin_Research.zip from the prior session. If available, inspect its manifest and read README.md, SINGLE_MARKET_3PCT_PROTOCOL.md, RESEARCH_DESIGN.md, DATA_SOURCES.md, and CODEX_HANDOFF.txt. Import useful code and data into the project with provenance. Do not assume the previous ChatGPT workspace exists on this server. If the attachment is unavailable, continue building the public collector and mark the historical import as pending.
+
+The package contains GET-only backfill/collection scripts, a data audit, a simple uncalibrated diagnostic model, fee/action calculations, a 3%-target calculator, raw historical records, recent minute candles, and research results. It is not a deployed trading application.
+
+Recorded findings:
+
+- 33,252 unique settled market records were downloaded across current and historical API endpoints.
+- The selected interval from 2026-04-01 00:00 UTC inclusive to 2026-12-01 00:00 UTC exclusive contains 23,087 settled 15-minute markets against 23,424 expected slots: 337 missing slots across 35 gaps.
+- There are 27 selected records lacking numeric strike/expiration data and two apparent 10,000-fold strike scale errors. Preserve and flag anomalies rather than silently correcting them.
+- Settlement timing matters. An analysis excluded 483 prior-outcome candidates that were not settled by the tested decision time. Do not treat all eventual settlements as instantly known.
+- Five simple retrospective directional rules were examined. The strongest-looking one, reversing after at least three matching prior outcomes, was 53.571% correct over 1,344 October-November observations; a day-cluster bootstrap interval was approximately 50.540%-56.662%. This was exploratory, without a pristine holdout or multiple-testing correction, and without executable entry/exit P&L. It is not proof of an edge or the proposed complete strategy.
+- A recent subset has 664 markets and 9,960 one-minute within-window observations. These are candles, not historical full-depth books, tick-level BRTI, queue positions, or proof of fills.
+- A bounded collector test ran about 25 seconds and stopped. Its limited observations and request latencies do not establish exchange execution performance.
+- The active collector was revised to Kalshi-only. Older archive notes and a historical sample include an outside-feed experiment; preserve them as provenance and exclude those inputs from the active strategy.
+
+No profitable strategy, live account integration, continuously running collector, or server deployment was established by that research. Verify current server state independently.
+
+## 8. Implementation on the development server
+
+First inspect the current host, workspace, applicable AGENTS.md files, repositories, Docker workloads, disk capacity, and occupied ports. A prior session referred to a server alias 8west-lab; treat that only as a hint and verify where you are. Do not overwrite an existing application, reset another repository, stop unrelated containers, or expose secrets.
+
+Use an isolated project/repository and Docker Compose namespace such as kalshi-btc-lab if available. Respect existing project conventions. Make ordinary reversible engineering choices autonomously.
+
+Suggested simple stack, adaptable to the environment:
+
+- Python asynchronous collectors and a small API service.
+- Append-only raw event storage, partitioned by date/market, with Parquet and DuckDB for research.
+- SQLite for initial operational metadata, or existing PostgreSQL if justified.
+- A simple dashboard for collection health, market state, positions, experiment results, and decisions.
+- Explicit dependency versions, sample environment configuration, persistent volumes, bounded log retention, and documented start/stop/backup commands.
+
+Keep secrets in environment variables or restricted key files, excluded from source control and logs. Prefer read-only API scopes for collection. Never ask me to paste private keys into chat. Missing credentials should block only the features that need them.
+
+Build these components:
+
+1. Market discovery/rotation and read-only collectors with timestamped raw storage, reconnect handling, deduplication, rate-limit handling, and coverage audits.
+2. Feature generation that can run identically on received live events and deterministic historical replay.
+3. Fee, grid, depth, target, and position accounting using exact arithmetic.
+4. A paper broker with latency, partial fills, outstanding-order commitments, cancellations, and conservative fill assumptions. A touched passive quote is not automatically a fill.
+5. A position/order state machine with idempotent intents and complete reconciliation. After a sequence gap, rebuild the book before relying on it. Do not silently assume an unacknowledged order never existed.
+6. A versioned strategy/experiment registry and chronological evaluation pipeline.
+7. The coordinator and dashboard. Show current eligibility, skip reasons, modeled target probability, expected net return, target exit price, loss/time limits, open exposure, fees, data freshness, and observed paper outcomes. Clearly distinguish measured, simulated, and unavailable values.
+
+Persist separate counters for evaluations, submitted orders, fills, contracts, completed position episodes, and distinct 15-minute markets. Never manufacture an inflated statistical sample from correlated events.
+
+## 9. Phased delivery and testing
+
+Phase A: Deliver a running isolated collector, storage, coverage audit, configuration, and minimal health dashboard. Use public REST immediately when possible. Record its polling limitations; authenticated streaming is a separate capability, not something to pretend REST reproduces.
+
+Phase B: Implement exact economics and deterministic replay. First map where a 3% net target is reachable, what quote movement is required, and how much immediate liquidation friction exists. Then produce target/loss/time outcomes for registered hypothetical entries. Candles may support exploratory analysis, but must not certify tradable fills.
+
+Phase C: Establish a fixed-size, single-entry-per-window baseline with reduction/loss/time exits. Compare simple conditional tables and calibrated statistical models before complex models. Then test separately registered policies for additions, re-entry, and multiple round trips against the baseline. An unchanged signal immediately after taking profit does not automatically justify buying again.
+
+Phase D: Freeze candidate rules and run forward paper/shadow evaluation over the planned six-to-eight-month research horizon. Keep all attempted variants in the experiment registry. Make model updates in development branches and evaluate them on fresh future data; do not repeatedly tune on a supposedly untouched test set.
+
+Split chronologically by complete markets, with separation sufficient for overlapping feature/label horizons. Keep all rows from one market together. Account for dependence across markets and days when estimating uncertainty. Report cash P&L, fees, target-hit rate, average and tail losses, timeouts, drawdown, turnover, eligible-opportunity coverage, and unique markets. Include confidence intervals and stress tests for worse latency, thinner depth, fewer fills, and data gaps. Compare against doing nothing.
+
+An edge requires favorable complete-policy net results across forward periods, robustness to reasonable execution stress, and adequate evidence rather than a few lucky trades. If the fixed 3% discipline fails, say exactly why. Do not quietly replace it with holding for a $1 settlement or increasing risk to recover losses.
+
+A later live execution experiment would require a separate explicit decision and bounded configuration. Do not enable live trading as a side effect of adding credentials or passing a backtest.
+
+## 10. Meaningful verification and working style
+
+Verify money conservation, fee rounding, changing tick grids, YES/NO complements, target eligibility, partial exits/addition accounting, insufficient depth, duplicate/out-of-order events, sequence gaps, stale feeds, pending orders, loss/deadline behavior, and exclusion of future information. Include the numerical fixtures above. Use meaningful tests for concrete risks; avoid building a large test suite that merely repeats the implementation.
+
+Begin with environment inspection and a short implementation plan, then implement and run the first useful milestone. Keep concise progress updates. Do not stop for approval on routine reversible work already authorized here. Ask only when a missing fact, credential, destructive action, or existing access policy genuinely blocks the next necessary step; continue independent work in the meantime.
+
+At each milestone, report what works, how it was verified, the commands/location to run it, what evidence was collected, and the remaining limitations. Distinguish planned features from implemented ones. Do not claim a service runs continuously unless you have verified it is actually running with durable storage and restart behavior.
+
+## 11. Primary references to verify at implementation time
+
+Use current official Kalshi documentation because fees, grids, API schemas, permissions, and contract rules can change:
+
+- Series: https://external-api.kalshi.com/trade-api/v2/series/KXBTC15M
+- Contract explanation: https://help.kalshi.com/en/articles/13823838-crypto-markets
+- Contract terms: https://assets.kalshi.com/contract_terms/CRYPTO.pdf
+- Fees: https://kalshi.com/docs/kalshi-fee-schedule.pdf
+- Fee rounding: https://docs.kalshi.com/getting_started/fee_rounding
+- Price grids/fixed point: https://docs.kalshi.com/getting_started/fixed_point_migration
+- Order books: https://docs.kalshi.com/api-reference/market/get-market-orderbook
+- Historical data: https://docs.kalshi.com/getting_started/historical_data
+- Book stream: https://docs.kalshi.com/websockets/orderbook-updates
+- Public trade stream: https://docs.kalshi.com/websockets/public-trades
+- BRTI stream: https://docs.kalshi.com/websockets/cfbenchmarks-value
+- Historical benchmark access: https://docs.kalshi.com/cfbenchmarks/rest-passthrough
+- API scopes: https://docs.kalshi.com/api-reference/api-keys/create-api-key
+
+Start now by inspecting the environment, locating the research attachment if present, and building the first working read-only/paper milestone.

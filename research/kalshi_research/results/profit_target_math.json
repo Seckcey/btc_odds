@@ -1,0 +1,319 @@
+{
+  "assumptions": {
+    "scope": "KXBTC15M only. No external exchange price discovery.",
+    "hypothetical_calculations_not_live_quotes": true,
+    "policy_input": "Take profit once net sale proceeds reach at least +3% on all-in entry cash, regardless of modeled future upside.",
+    "contracts_per_example": 100,
+    "entry_and_exit_fee_type": "taker quadratic",
+    "fee_multiplier": "1",
+    "taker_coefficient": "0.07",
+    "balance_precision_usd": "0.0001",
+    "fee_precision_usd": "0.000001",
+    "price_range_snapshot_market": "KXBTC15M-26DEC010030-30",
+    "price_ranges": [
+      {
+        "start": "0.0000",
+        "end": "0.1000",
+        "step": "0.0010"
+      },
+      {
+        "start": "0.1000",
+        "end": "0.9000",
+        "step": "0.0100"
+      },
+      {
+        "start": "0.9000",
+        "end": "1.0000",
+        "step": "0.0010"
+      }
+    ],
+    "continuous_threshold_note": "Solves the continuous bid using rounded entry cash, but before exit fee/alignment rounding. Grid thresholds use exact cash rounding on both sides.",
+    "grid_note": "Interior grid study excludes 0 and 1 endpoints as an availability-conservative choice; the absolute $1 settlement bound is separate.",
+    "sources": [
+      "https://docs.kalshi.com/getting_started/fee_rounding",
+      "https://docs.kalshi.com/getting_started/fixed_point_migration",
+      "https://external-api.kalshi.com/trade-api/v2/series/KXBTC15M",
+      "https://external-api.kalshi.com/trade-api/v2/markets/KXBTC15M-26DEC010030-30"
+    ]
+  },
+  "profit_target_thresholds": [
+    {
+      "entry_price": "0.20",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "21.1200",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "21.753600",
+      "continuous_bid_threshold_before_exit_rounding": "0.2299303675541390291408515471159921632664",
+      "first_interior_grid_bid_meeting_target": "0.2300",
+      "net_sale_cash_at_threshold_usd": "21.7603",
+      "net_profit_at_threshold_usd": "0.6403",
+      "actual_net_roi_at_threshold": "0.030317234848484848484848485",
+      "previous_grid_bid": "0.2200",
+      "net_sale_cash_at_previous_bid_usd": "20.7988",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.1060606060606060606060606061",
+      "maximum_net_roi_at_one_dollar_settlement": "3.734848484848484848484848485"
+    },
+    {
+      "entry_price": "0.40",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "41.6800",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "42.930400",
+      "continuous_bid_threshold_before_exit_rounding": "0.4466044238714933394766567704276595258556",
+      "first_interior_grid_bid_meeting_target": "0.4500",
+      "net_sale_cash_at_threshold_usd": "43.2675",
+      "net_profit_at_threshold_usd": "1.5875",
+      "actual_net_roi_at_threshold": "0.038087811900191938579654511",
+      "previous_grid_bid": "0.4400",
+      "net_sale_cash_at_previous_bid_usd": "42.2752",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.0806142034548944337811900192",
+      "maximum_net_roi_at_one_dollar_settlement": "1.399232245681381957773512476"
+    },
+    {
+      "entry_price": "0.50",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "51.7500",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "53.302500",
+      "continuous_bid_threshold_before_exit_rounding": "0.5503475586337733130823857366818853855106",
+      "first_interior_grid_bid_meeting_target": "0.5600",
+      "net_sale_cash_at_threshold_usd": "54.2752",
+      "net_profit_at_threshold_usd": "2.5252",
+      "actual_net_roi_at_threshold": "0.048796135265700483091787440",
+      "previous_grid_bid": "0.5500",
+      "net_sale_cash_at_previous_bid_usd": "53.2675",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.0676328502415458937198067633",
+      "maximum_net_roi_at_one_dollar_settlement": "0.932367149758454106280193237"
+    },
+    {
+      "entry_price": "0.55",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "56.7325",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "58.434475",
+      "continuous_bid_threshold_before_exit_rounding": "0.6011288568025269794866694031450830957212",
+      "first_interior_grid_bid_meeting_target": "0.6100",
+      "net_sale_cash_at_threshold_usd": "59.3347",
+      "net_profit_at_threshold_usd": "2.6022",
+      "actual_net_roi_at_threshold": "0.045867888776274622130172300",
+      "previous_grid_bid": "0.6000",
+      "net_sale_cash_at_previous_bid_usd": "58.3200",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.0610761027629665535627726612",
+      "maximum_net_roi_at_one_dollar_settlement": "0.762658088397303133124752126"
+    },
+    {
+      "entry_price": "0.60",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "61.6800",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "63.530400",
+      "continuous_bid_threshold_before_exit_rounding": "0.6512036225176282606018851774281047868085",
+      "first_interior_grid_bid_meeting_target": "0.6600",
+      "net_sale_cash_at_threshold_usd": "64.4292",
+      "net_profit_at_threshold_usd": "2.7492",
+      "actual_net_roi_at_threshold": "0.044571984435797665369649805",
+      "previous_grid_bid": "0.6500",
+      "net_sale_cash_at_previous_bid_usd": "63.4075",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.0544747081712062256809338521",
+      "maximum_net_roi_at_one_dollar_settlement": "0.621271076523994811932555123"
+    },
+    {
+      "entry_price": "0.80",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "81.1200",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "83.553600",
+      "continuous_bid_threshold_before_exit_rounding": "0.8447178712470053146584640705051013789423",
+      "first_interior_grid_bid_meeting_target": "0.8500",
+      "net_sale_cash_at_threshold_usd": "84.1075",
+      "net_profit_at_threshold_usd": "2.9875",
+      "actual_net_roi_at_threshold": "0.036828155818540433925049310",
+      "previous_grid_bid": "0.8400",
+      "net_sale_cash_at_previous_bid_usd": "83.0592",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.0276134122287968441814595661",
+      "maximum_net_roi_at_one_dollar_settlement": "0.232741617357001972386587771"
+    },
+    {
+      "entry_price": "0.90",
+      "contracts": "100",
+      "all_in_entry_cost_usd": "90.6300",
+      "target_net_roi": "0.03",
+      "required_net_sale_cash_usd": "93.348900",
+      "continuous_bid_threshold_before_exit_rounding": "0.9375853352087191054894409155699259478035",
+      "first_interior_grid_bid_meeting_target": "0.9380",
+      "net_sale_cash_at_threshold_usd": "93.3929",
+      "net_profit_at_threshold_usd": "2.7629",
+      "actual_net_roi_at_threshold": "0.030485490455698995917466623",
+      "previous_grid_bid": "0.9370",
+      "net_sale_cash_at_previous_bid_usd": "93.2867",
+      "previous_grid_bid_below_target": true,
+      "same_price_immediate_round_trip_net_roi": "-0.0139026812313803376365441907",
+      "maximum_net_roi_at_one_dollar_settlement": "0.103387399315899812424142116"
+    }
+  ],
+  "fifty_cent_entry_exit_comparisons": [
+    {
+      "exit_bid": "0.50",
+      "net_sale_proceeds_usd": "48.2500",
+      "net_roi": "-0.0676328502415458937198067633",
+      "three_percent_target_met": false
+    },
+    {
+      "exit_bid": "0.53",
+      "net_sale_proceeds_usd": "51.2563",
+      "net_roi": "-0.0095400966183574879227053140",
+      "three_percent_target_met": false
+    },
+    {
+      "exit_bid": "0.55",
+      "net_sale_proceeds_usd": "53.2675",
+      "net_roi": "0.029323671497584541062801932",
+      "three_percent_target_met": false
+    },
+    {
+      "exit_bid": "0.56",
+      "net_sale_proceeds_usd": "54.2752",
+      "net_roi": "0.048796135265700483091787440",
+      "three_percent_target_met": true
+    }
+  ],
+  "loss_budget_break_even_rates": [
+    {
+      "net_gain_fraction": "0.03",
+      "net_loss_fraction": "0.03",
+      "break_even_win_rate": "0.5"
+    },
+    {
+      "net_gain_fraction": "0.03",
+      "net_loss_fraction": "0.05",
+      "break_even_win_rate": "0.625"
+    },
+    {
+      "net_gain_fraction": "0.03",
+      "net_loss_fraction": "0.06",
+      "break_even_win_rate": "0.6666666666666666666666666667"
+    },
+    {
+      "net_gain_fraction": "0.03",
+      "net_loss_fraction": "0.10",
+      "break_even_win_rate": "0.7692307692307692307692307692"
+    },
+    {
+      "net_gain_fraction": "0.03",
+      "net_loss_fraction": "0.20",
+      "break_even_win_rate": "0.8695652173913043478260869565"
+    },
+    {
+      "net_gain_fraction": "0.03",
+      "net_loss_fraction": "1.00",
+      "break_even_win_rate": "0.9708737864077669902912621359"
+    }
+  ],
+  "payout_ceiling": {
+    "maximum_all_in_entry_cost_per_contract_for_three_percent_at_one_dollar_payout": "0.9708737864077669902912621359",
+    "continuous_maximum_entry_quote_ignoring_entry_rounding": "0.9687549720770541793258069782114585116257",
+    "high_price_examples": [
+      {
+        "entry_price": "0.967",
+        "contracts": "100",
+        "all_in_entry_cost_usd": "96.9234",
+        "target_net_roi": "0.03",
+        "required_net_sale_cash_usd": "99.831102",
+        "continuous_bid_threshold_before_exit_rounding": "0.9984213509819714499295529209600391654816",
+        "first_interior_grid_bid_meeting_target": "0.9990",
+        "net_sale_cash_at_threshold_usd": "99.8930",
+        "net_profit_at_threshold_usd": "2.9696",
+        "actual_net_roi_at_threshold": "0.030638628029970058829962630",
+        "previous_grid_bid": "0.9980",
+        "net_sale_cash_at_previous_bid_usd": "99.7860",
+        "previous_grid_bid_below_target": true,
+        "same_price_immediate_round_trip_net_roi": "-0.0046098259037549239915232029",
+        "maximum_net_roi_at_one_dollar_settlement": "0.031742592604056399177082108"
+      },
+      {
+        "entry_price": "0.968",
+        "contracts": "100",
+        "all_in_entry_cost_usd": "97.0169",
+        "target_net_roi": "0.03",
+        "required_net_sale_cash_usd": "99.927407",
+        "continuous_bid_threshold_before_exit_rounding": "0.9993215306332264341040712358039427936209",
+        "first_interior_grid_bid_meeting_target": null,
+        "net_sale_cash_at_threshold_usd": null,
+        "net_profit_at_threshold_usd": null,
+        "actual_net_roi_at_threshold": null,
+        "previous_grid_bid": null,
+        "net_sale_cash_at_previous_bid_usd": null,
+        "previous_grid_bid_below_target": null,
+        "same_price_immediate_round_trip_net_roi": "-0.0044713859131759518187037516",
+        "maximum_net_roi_at_one_dollar_settlement": "0.030748251077904983564719137"
+      },
+      {
+        "entry_price": "0.969",
+        "contracts": "100",
+        "all_in_entry_cost_usd": "97.1103",
+        "target_net_roi": "0.03",
+        "required_net_sale_cash_usd": "100.023609",
+        "continuous_bid_threshold_before_exit_rounding": null,
+        "first_interior_grid_bid_meeting_target": null,
+        "net_sale_cash_at_threshold_usd": null,
+        "net_profit_at_threshold_usd": null,
+        "actual_net_roi_at_threshold": null,
+        "previous_grid_bid": null,
+        "net_sale_cash_at_previous_bid_usd": null,
+        "previous_grid_bid_below_target": null,
+        "same_price_immediate_round_trip_net_roi": "-0.0043311574570359683782255847",
+        "maximum_net_roi_at_one_dollar_settlement": "0.029756884697091863581926943"
+      },
+      {
+        "entry_price": "0.970",
+        "contracts": "100",
+        "all_in_entry_cost_usd": "97.2037",
+        "target_net_roi": "0.03",
+        "required_net_sale_cash_usd": "100.119811",
+        "continuous_bid_threshold_before_exit_rounding": null,
+        "first_interior_grid_bid_meeting_target": null,
+        "net_sale_cash_at_threshold_usd": null,
+        "net_profit_at_threshold_usd": null,
+        "actual_net_roi_at_threshold": null,
+        "previous_grid_bid": null,
+        "net_sale_cash_at_previous_bid_usd": null,
+        "previous_grid_bid_below_target": null,
+        "same_price_immediate_round_trip_net_roi": "-0.0041911984831853108472208362",
+        "maximum_net_roi_at_one_dollar_settlement": "0.028767423462275612965350084"
+      },
+      {
+        "entry_price": "0.990",
+        "contracts": "100",
+        "all_in_entry_cost_usd": "99.0693",
+        "target_net_roi": "0.03",
+        "required_net_sale_cash_usd": "102.041379",
+        "continuous_bid_threshold_before_exit_rounding": null,
+        "first_interior_grid_bid_meeting_target": null,
+        "net_sale_cash_at_threshold_usd": null,
+        "net_profit_at_threshold_usd": null,
+        "actual_net_roi_at_threshold": null,
+        "previous_grid_bid": null,
+        "net_sale_cash_at_previous_bid_usd": null,
+        "previous_grid_bid_below_target": null,
+        "same_price_immediate_round_trip_net_roi": "-0.0013990206855201359048665934",
+        "maximum_net_roi_at_one_dollar_settlement": "0.009394433997212052573299700"
+      }
+    ],
+    "interpretation": "An all-in entry cost above 1/1.03 cannot earn 3% even with a certain $1 payout. An executable exit bid may impose a stricter bound."
+  },
+  "limitations": [
+    "This is cash arithmetic, not evidence that +3% targets will be reached, that a strategy has positive expectation, or that quoted size will fill.",
+    "A target trigger requires actual executable bid depth for the position size; stale quotes, partial fills, canceled liquidity, latency, and price changes can prevent the modeled cash receipt.",
+    "Actual entry cash debits and prior sales must be tracked from fills; multiple fills, inventory additions, reductions, and fee accumulators require a complete cash-flow ledger.",
+    "Stopping at a specified loss is not guaranteed. Immediate round-trip fees plus spread may already exceed a nominal 3% loss threshold.",
+    "The constant +3% winner / fixed L% loser break-even formula is an illustration. Actual grid-triggered wins can exceed 3%; actual losses can exceed an intended stop.",
+    "Fee settings and price_ranges are market metadata, not permanent constants. Refresh them before using any arithmetic for a different market.",
+    "There is no optimal-policy claim and no automated execution in this module."
+  ]
+}

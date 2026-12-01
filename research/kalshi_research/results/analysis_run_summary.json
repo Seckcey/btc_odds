@@ -1,0 +1,169 @@
+{
+  "rows": 23087,
+  "eligible": 23087,
+  "missing_grid_slots": 337,
+  "non_15m_rows": 0,
+  "mismatches": 1,
+  "ties": 0,
+  "rule_types": [
+    {
+      "strike_type": "greater_or_equal",
+      "text_comparator": "at_least",
+      "rows": 23062
+    },
+    {
+      "strike_type": "",
+      "text_comparator": "at_least",
+      "rows": 25
+    }
+  ],
+  "availability_audit": [
+    {
+      "strategy": "always_yes",
+      "candidate_count": 23087,
+      "strict_timing_accepted": 23087,
+      "known_late_prior_settlement_rejected": 0,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 0
+    },
+    {
+      "strategy": "follow_previous_result",
+      "candidate_count": 23051,
+      "strict_timing_accepted": 22568,
+      "known_late_prior_settlement_rejected": 483,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 36
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "candidate_count": 23051,
+      "strict_timing_accepted": 22568,
+      "known_late_prior_settlement_rejected": 483,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 36
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "candidate_count": 5314,
+      "strict_timing_accepted": 5197,
+      "known_late_prior_settlement_rejected": 117,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 108
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "candidate_count": 5314,
+      "strict_timing_accepted": 5197,
+      "known_late_prior_settlement_rejected": 117,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 108
+    }
+  ],
+  "summary": [
+    {
+      "strategy": "always_yes",
+      "period": "initial_apr_sep",
+      "n": 17303,
+      "correct": 8619,
+      "accuracy": 0.49812171299774605
+    },
+    {
+      "strategy": "always_yes",
+      "period": "chronological_check_oct_nov",
+      "n": 5784,
+      "correct": 2798,
+      "accuracy": 0.48374827109266944
+    },
+    {
+      "strategy": "always_yes",
+      "period": "all_apr_nov",
+      "n": 23087,
+      "correct": 11417,
+      "accuracy": 0.49452072594966867
+    },
+    {
+      "strategy": "follow_previous_result",
+      "period": "initial_apr_sep",
+      "n": 16806,
+      "correct": 8183,
+      "accuracy": 0.48690943710579554
+    },
+    {
+      "strategy": "follow_previous_result",
+      "period": "chronological_check_oct_nov",
+      "n": 5762,
+      "correct": 2825,
+      "accuracy": 0.49028115237764663
+    },
+    {
+      "strategy": "follow_previous_result",
+      "period": "all_apr_nov",
+      "n": 22568,
+      "correct": 11008,
+      "accuracy": 0.48777029422190715
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "period": "initial_apr_sep",
+      "n": 16806,
+      "correct": 8623,
+      "accuracy": 0.5130905628942044
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "period": "chronological_check_oct_nov",
+      "n": 5762,
+      "correct": 2937,
+      "accuracy": 0.5097188476223533
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "period": "all_apr_nov",
+      "n": 22568,
+      "correct": 11560,
+      "accuracy": 0.5122297057780929
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "period": "initial_apr_sep",
+      "n": 3853,
+      "correct": 1833,
+      "accuracy": 0.47573319491305477
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "period": "chronological_check_oct_nov",
+      "n": 1344,
+      "correct": 624,
+      "accuracy": 0.4642857142857143
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "period": "all_apr_nov",
+      "n": 5197,
+      "correct": 2457,
+      "accuracy": 0.47277275351164133
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "period": "initial_apr_sep",
+      "n": 3853,
+      "correct": 2020,
+      "accuracy": 0.5242668050869452
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "period": "chronological_check_oct_nov",
+      "n": 1344,
+      "correct": 720,
+      "accuracy": 0.5357142857142857
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "period": "all_apr_nov",
+      "n": 5197,
+      "correct": 2740,
+      "accuracy": 0.5272272464883586
+    }
+  ]
+}

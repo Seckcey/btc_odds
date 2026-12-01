@@ -1,0 +1,12 @@
+{
+  "description": "Actual historical minute OHLC bid/ask paths; no intraminute timing/depth or guaranteed fills.",
+  "start_close_inclusive": "2026-11-24T00:00:00Z",
+  "end_close_exclusive": "2026-12-01T00:00:00Z",
+  "markets_requested": 664,
+  "markets_returned": 664,
+  "markets_with_candles": 664,
+  "in_window_candles": 9960,
+  "in_window_bidask_close_observations": 9960,
+  "missing_tickers": [],
+  "source_endpoint": "/markets/candlesticks"
+}

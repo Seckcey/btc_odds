@@ -1,0 +1,51 @@
+name: kalshi-btc-lab
+
+services:
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kalshi-btc-lab:0.1.0
+    container_name: kalshi-btc-lab-collector
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    env_file:
+      - path: ${KALSHI_ENV_FILE:-./.env}
+        required: false
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+    ports:
+      - "${KALSHI_BIND_ADDR:-127.0.0.1:14415}:8000"
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/raw:/data/raw
+      - ${KALSHI_DATA_ROOT:-./var/data}/state:/data/state
+      - ${KALSHI_DATA_ROOT:-./var/data}/parquet:/data/parquet
+      - ${KALSHI_DATA_ROOT:-./var/data}/logs:/data/logs
+      - ${KALSHI_RESEARCH_ROOT:-./research}:/data/research:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1024m
+    cpus: 1.0
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).read(1)"
+      interval: 15s
+      timeout: 7s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

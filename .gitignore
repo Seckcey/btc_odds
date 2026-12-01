@@ -1,0 +1,33 @@
+# Secrets and local environment files
+.env
+*.env
+*.pem
+*.key
+secrets/
+
+# Raw research archive and bulky imported datasets (tracked via research/PROVENANCE_IMPORT.md)
+Kalshi_Bitcoin_Research.zip
+research/kalshi_research/data/*.gz
+research/kalshi_research/data/*.csv
+
+# Runtime data, logs, Parquet, SQLite state
+var/
+data/
+logs/
+parquet/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/

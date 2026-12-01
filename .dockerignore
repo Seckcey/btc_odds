@@ -1,0 +1,14 @@
+.git
+.pytest_cache
+__pycache__
+*.pyc
+*.pyo
+.env
+*.env
+secrets
+Kalshi_Bitcoin_Research.zip
+research/kalshi_research/data
+var
+data
+logs
+parquet

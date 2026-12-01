@@ -1,0 +1,882 @@
+{
+  "study": {
+    "series": "KXBTC15M",
+    "start_close_inclusive": "2026-04-01T00:00:00+00:00",
+    "end_close_exclusive": "2026-12-01T00:00:00+00:00",
+    "split": "2026-10-01T00:00:00+00:00",
+    "decision_seconds_after_target_open": 30,
+    "source_file": "data/settled_markets.csv",
+    "source_sha256": "9eb2e8c7cd3466f52f2f1e0e8f94f85f0f1ee0a36173acb77f64f36c051cd796",
+    "selected_strategy_family": "Five fixed directional diagnostics; no optimized parameters or five-streak variants.",
+    "status": "Retrospective descriptive analysis, including a chronological check. Not untouched confirmatory evidence."
+  },
+  "data_audit": {
+    "input_csv_rows": 23087,
+    "study_rows_after_basic_validation": 23087,
+    "diagnostic_universe_standard_unique_close_rows": 23087,
+    "validation_counts": {},
+    "expected_15m_grid_slots": 23424,
+    "unique_close_times": 23087,
+    "missing_grid_slots": 337,
+    "missing_grid_slot_examples": [
+      "2026-04-02T06:15:00+00:00",
+      "2026-04-02T06:30:00+00:00",
+      "2026-04-02T06:45:00+00:00",
+      "2026-04-02T07:00:00+00:00",
+      "2026-04-02T07:15:00+00:00",
+      "2026-04-02T07:30:00+00:00",
+      "2026-04-02T07:45:00+00:00",
+      "2026-04-02T08:00:00+00:00",
+      "2026-04-02T08:15:00+00:00",
+      "2026-04-02T08:30:00+00:00",
+      "2026-04-02T08:45:00+00:00",
+      "2026-04-02T09:00:00+00:00",
+      "2026-04-09T06:15:00+00:00",
+      "2026-04-09T06:30:00+00:00",
+      "2026-04-09T06:45:00+00:00",
+      "2026-04-09T07:00:00+00:00",
+      "2026-04-09T07:15:00+00:00",
+      "2026-04-09T07:30:00+00:00",
+      "2026-04-09T07:45:00+00:00",
+      "2026-04-09T08:00:00+00:00",
+      "2026-04-09T08:15:00+00:00",
+      "2026-04-09T08:30:00+00:00",
+      "2026-04-09T08:45:00+00:00",
+      "2026-04-09T09:00:00+00:00",
+      "2026-04-16T06:15:00+00:00",
+      "2026-04-16T06:30:00+00:00",
+      "2026-04-16T06:45:00+00:00",
+      "2026-04-16T07:00:00+00:00",
+      "2026-04-16T07:15:00+00:00",
+      "2026-04-16T07:30:00+00:00"
+    ],
+    "non_grid_close_times": [],
+    "duplicate_close_times": {},
+    "gap_runs": 35,
+    "gaps": [
+      {
+        "previous_close": "2026-04-02T06:00:00+00:00",
+        "next_close": "2026-04-02T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-04-09T06:00:00+00:00",
+        "next_close": "2026-04-09T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-04-16T06:00:00+00:00",
+        "next_close": "2026-04-16T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-04-23T06:00:00+00:00",
+        "next_close": "2026-04-23T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-04-30T06:00:00+00:00",
+        "next_close": "2026-04-30T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-05-07T06:00:00+00:00",
+        "next_close": "2026-05-07T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-05-14T06:00:00+00:00",
+        "next_close": "2026-05-14T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-05-21T06:00:00+00:00",
+        "next_close": "2026-05-21T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-05-28T06:00:00+00:00",
+        "next_close": "2026-05-28T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-06-04T06:00:00+00:00",
+        "next_close": "2026-06-04T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-06-11T06:00:00+00:00",
+        "next_close": "2026-06-11T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-06-18T06:00:00+00:00",
+        "next_close": "2026-06-18T09:15:00+00:00",
+        "seconds_between": 11700.0,
+        "missing_15m_slots_between": 12
+      },
+      {
+        "previous_close": "2026-06-25T06:45:00+00:00",
+        "next_close": "2026-06-25T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-07-02T06:45:00+00:00",
+        "next_close": "2026-07-02T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-07-09T06:45:00+00:00",
+        "next_close": "2026-07-09T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-07-16T06:45:00+00:00",
+        "next_close": "2026-07-16T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-07-23T06:45:00+00:00",
+        "next_close": "2026-07-23T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-07-30T06:45:00+00:00",
+        "next_close": "2026-07-30T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-08-06T06:45:00+00:00",
+        "next_close": "2026-08-06T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-08-13T06:45:00+00:00",
+        "next_close": "2026-08-13T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-08-20T06:45:00+00:00",
+        "next_close": "2026-08-20T09:15:00+00:00",
+        "seconds_between": 9000.0,
+        "missing_15m_slots_between": 9
+      },
+      {
+        "previous_close": "2026-08-27T07:00:00+00:00",
+        "next_close": "2026-08-27T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-09-03T07:00:00+00:00",
+        "next_close": "2026-09-03T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-09-10T07:00:00+00:00",
+        "next_close": "2026-09-10T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-09-17T07:00:00+00:00",
+        "next_close": "2026-09-17T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-09-24T07:00:00+00:00",
+        "next_close": "2026-09-24T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-10-01T07:00:00+00:00",
+        "next_close": "2026-10-01T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-10-08T07:00:00+00:00",
+        "next_close": "2026-10-08T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-10-15T07:00:00+00:00",
+        "next_close": "2026-10-15T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-10-22T07:00:00+00:00",
+        "next_close": "2026-10-22T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-10-29T07:00:00+00:00",
+        "next_close": "2026-10-29T09:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-11-05T08:00:00+00:00",
+        "next_close": "2026-11-05T10:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-11-12T08:00:00+00:00",
+        "next_close": "2026-11-12T10:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-11-19T08:00:00+00:00",
+        "next_close": "2026-11-19T10:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      },
+      {
+        "previous_close": "2026-11-26T08:00:00+00:00",
+        "next_close": "2026-11-26T10:15:00+00:00",
+        "seconds_between": 8100.0,
+        "missing_15m_slots_between": 8
+      }
+    ],
+    "monthly_counts": {
+      "2026-04": {
+        "rows": 2820,
+        "yes": 1435,
+        "no": 1385,
+        "non_15m": 0,
+        "yes_fraction": 0.5088652482269503
+      },
+      "2026-05": {
+        "rows": 2928,
+        "yes": 1448,
+        "no": 1480,
+        "non_15m": 0,
+        "yes_fraction": 0.49453551912568305
+      },
+      "2026-06": {
+        "rows": 2835,
+        "yes": 1357,
+        "no": 1478,
+        "non_15m": 0,
+        "yes_fraction": 0.4786596119929453
+      },
+      "2026-07": {
+        "rows": 2931,
+        "yes": 1477,
+        "no": 1454,
+        "non_15m": 0,
+        "yes_fraction": 0.5039235755714773
+      },
+      "2026-08": {
+        "rows": 2941,
+        "yes": 1472,
+        "no": 1469,
+        "non_15m": 0,
+        "yes_fraction": 0.5005100306018361
+      },
+      "2026-09": {
+        "rows": 2848,
+        "yes": 1430,
+        "no": 1418,
+        "non_15m": 0,
+        "yes_fraction": 0.5021067415730337
+      },
+      "2026-10": {
+        "rows": 2936,
+        "yes": 1445,
+        "no": 1491,
+        "non_15m": 0,
+        "yes_fraction": 0.49216621253405995
+      },
+      "2026-11": {
+        "rows": 2848,
+        "yes": 1353,
+        "no": 1495,
+        "non_15m": 0,
+        "yes_fraction": 0.4750702247191011
+      }
+    },
+    "strike_and_result_comparable_rows": 23060,
+    "strike_result_mismatches": 1,
+    "strike_result_mismatch_examples": [
+      {
+        "ticker": "KXBTC15M-26APR131115-15",
+        "result": "no",
+        "strike_type": "greater_or_equal",
+        "floor_strike": "7.243729",
+        "expiration_value": "71987.73"
+      }
+    ],
+    "missing_numeric_strike_or_expiration": 27,
+    "ties": 0,
+    "tie_examples": [],
+    "metadata_vs_text_comparator_disagreements": 0,
+    "rule_types": [
+      {
+        "strike_type": "greater_or_equal",
+        "text_comparator": "at_least",
+        "rows": 23062
+      },
+      {
+        "strike_type": "",
+        "text_comparator": "at_least",
+        "rows": 25
+      }
+    ],
+    "rules_secondary_versions": [
+      {
+        "text": "Not all cryptocurrency price data is the same. While checking a source like Google or Coinbase may help guide your decision, the price used to determine this market is based on CF Benchmarks' corresponding Real Time Index (RTI). At the last minute before expiration, 60 RTI prices are collected. The official and final value is the average of these prices.",
+        "rows": 2753
+      },
+      {
+        "text": "Not all cryptocurrency price data is the same. While checking a source like Google or Coinbase may help guide your decision, the price used to determine this market is based on CF Benchmarks' corresponding Real Time Index (RTI). At the last minute before expiration, 60 RTI prices are collected. The official and final value is the average of these prices, rounded to the nearest 2 decimal places.",
+        "rows": 20334
+      }
+    ],
+    "unit_plausibility": {
+      "method": "Broad USD level check 500\u20132,000,000 and expiration/strike ratio 0.5\u20132. These heuristics detect gross unit problems, not source correctness.",
+      "level_flag_count": 2,
+      "level_flag_examples": [
+        {
+          "ticker": "KXBTC15M-26APR131115-15",
+          "floor_strike": "7.243729",
+          "expiration_value": "71987.73"
+        },
+        {
+          "ticker": "KXBTC15M-26APR131130-30",
+          "floor_strike": "7.198773",
+          "expiration_value": "72020.28"
+        }
+      ],
+      "ratio_flag_count": 2,
+      "ratio_flag_examples": [
+        {
+          "ticker": "KXBTC15M-26APR131115-15",
+          "expiration_to_strike_ratio": 9937.93804268492
+        },
+        {
+          "ticker": "KXBTC15M-26APR131130-30",
+          "expiration_to_strike_ratio": 10004.521603889996
+        }
+      ],
+      "floor_strike": {
+        "n": 23060,
+        "min": 7.198773,
+        "p01": 58884.043699999995,
+        "median": 74703.66,
+        "p99": 85962.7386,
+        "max": 87284.95
+      },
+      "expiration_value": {
+        "n": 23060,
+        "min": 55587.93,
+        "p01": 58894.7617,
+        "median": 74704.86499999999,
+        "p99": 85962.7386,
+        "max": 87284.95
+      },
+      "expiration_to_strike_ratio": {
+        "n": 23060,
+        "min": 0.9673958933633054,
+        "p01": 0.9941946626500998,
+        "median": 0.9999842812095472,
+        "p99": 1.0062697829596532,
+        "max": 10004.521603889996
+      }
+    },
+    "recorded_settlement_lag_seconds": {
+      "n": 23087,
+      "min": 1.062383,
+      "p01": 1.2356719200000001,
+      "median": 6.81465,
+      "p99": 105.9024767,
+      "max": 51637.056855
+    }
+  },
+  "availability_audit": [
+    {
+      "strategy": "always_yes",
+      "candidate_count": 23087,
+      "strict_timing_accepted": 23087,
+      "known_late_prior_settlement_rejected": 0,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 0
+    },
+    {
+      "strategy": "follow_previous_result",
+      "candidate_count": 23051,
+      "strict_timing_accepted": 22568,
+      "known_late_prior_settlement_rejected": 483,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 36
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "candidate_count": 23051,
+      "strict_timing_accepted": 22568,
+      "known_late_prior_settlement_rejected": 483,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 36
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "candidate_count": 5314,
+      "strict_timing_accepted": 5197,
+      "known_late_prior_settlement_rejected": 117,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 108
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "candidate_count": 5314,
+      "strict_timing_accepted": 5197,
+      "known_late_prior_settlement_rejected": 117,
+      "missing_prior_settlement_timestamp": 0,
+      "target_rows_without_contiguous_standard_history": 108
+    }
+  ],
+  "directional_diagnostics": [
+    {
+      "strategy": "always_yes",
+      "period": "initial_apr_sep",
+      "availability": "no_prior_result_needed",
+      "n": 17303,
+      "correct": 8619,
+      "incorrect": 8684,
+      "accuracy": 0.49812171299774605,
+      "wilson_95_iid_diagnostic": [
+        0.4906729901204655,
+        0.5055712696912014
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.49170366768716894,
+          0.5048852825946876
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 183,
+        "days_with_observations": 183,
+        "seed": 20261130,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "always_yes",
+      "period": "chronological_check_oct_nov",
+      "availability": "no_prior_result_needed",
+      "n": 5784,
+      "correct": 2798,
+      "incorrect": 2986,
+      "accuracy": 0.48374827109266944,
+      "wilson_95_iid_diagnostic": [
+        0.4708845566334648,
+        0.49663355848119733
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.4720486111111111,
+          0.49514563106796117
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 61,
+        "days_with_observations": 61,
+        "seed": 20261131,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "always_yes",
+      "period": "all_apr_nov",
+      "availability": "no_prior_result_needed",
+      "n": 23087,
+      "correct": 11417,
+      "incorrect": 11670,
+      "accuracy": 0.49452072594966867,
+      "wilson_95_iid_diagnostic": [
+        0.48807293797771883,
+        0.5009703370172098
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.4888190622896816,
+          0.5004540540540541
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 244,
+        "days_with_observations": 244,
+        "seed": 20261132,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "follow_previous_result",
+      "period": "initial_apr_sep",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 16806,
+      "correct": 8183,
+      "incorrect": 8623,
+      "accuracy": 0.48690943710579554,
+      "wilson_95_iid_diagnostic": [
+        0.4793565073192839,
+        0.49446834991819366
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.47977557944947097,
+          0.4942830733684772
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 183,
+        "days_with_observations": 183,
+        "seed": 20261230,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "follow_previous_result",
+      "period": "chronological_check_oct_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 5762,
+      "correct": 2825,
+      "incorrect": 2937,
+      "accuracy": 0.49028115237764663,
+      "wilson_95_iid_diagnostic": [
+        0.47738421020110905,
+        0.5031910448072194
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.4791476414701004,
+          0.5019990615227886
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 61,
+        "days_with_observations": 61,
+        "seed": 20261231,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "follow_previous_result",
+      "period": "all_apr_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 22568,
+      "correct": 11008,
+      "incorrect": 11560,
+      "accuracy": 0.48777029422190715,
+      "wilson_95_iid_diagnostic": [
+        0.48125151863994636,
+        0.4942932325046578
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.48171231553097904,
+          0.494008521214273
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 244,
+        "days_with_observations": 244,
+        "seed": 20261232,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "period": "initial_apr_sep",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 16806,
+      "correct": 8623,
+      "incorrect": 8183,
+      "accuracy": 0.5130905628942044,
+      "wilson_95_iid_diagnostic": [
+        0.5055316500818062,
+        0.5206434926807161
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.50572379304654,
+          0.5204949799037175
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 183,
+        "days_with_observations": 183,
+        "seed": 20261330,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "period": "chronological_check_oct_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 5762,
+      "correct": 2937,
+      "incorrect": 2825,
+      "accuracy": 0.5097188476223533,
+      "wilson_95_iid_diagnostic": [
+        0.4968089551927806,
+        0.522615789798891
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.4982620634469436,
+          0.5207973137669257
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 61,
+        "days_with_observations": 61,
+        "seed": 20261331,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "reverse_previous_result",
+      "period": "all_apr_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 22568,
+      "correct": 11560,
+      "incorrect": 11008,
+      "accuracy": 0.5122297057780929,
+      "wilson_95_iid_diagnostic": [
+        0.5057067674953422,
+        0.5187484813600536
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.506077517183631,
+          0.5183099613335931
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 244,
+        "days_with_observations": 244,
+        "seed": 20261332,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "period": "initial_apr_sep",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 3853,
+      "correct": 1833,
+      "incorrect": 2020,
+      "accuracy": 0.47573319491305477,
+      "wilson_95_iid_diagnostic": [
+        0.4599961164320648,
+        0.4915186134326212
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.4608713204700737,
+          0.4901656413856564
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 183,
+        "days_with_observations": 183,
+        "seed": 20261430,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "period": "chronological_check_oct_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 1344,
+      "correct": 624,
+      "incorrect": 720,
+      "accuracy": 0.4642857142857143,
+      "wilson_95_iid_diagnostic": [
+        0.43776240991647686,
+        0.4910125959480882
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.4331048044217687,
+          0.4946545024261686
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 61,
+        "days_with_observations": 61,
+        "seed": 20261431,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "follow_after_three_same_results",
+      "period": "all_apr_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 5197,
+      "correct": 2457,
+      "incorrect": 2740,
+      "accuracy": 0.47277275351164133,
+      "wilson_95_iid_diagnostic": [
+        0.45922420594540236,
+        0.48636152239476294
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.45897327296145324,
+          0.4861565742057631
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 244,
+        "days_with_observations": 244,
+        "seed": 20261432,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "period": "initial_apr_sep",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 3853,
+      "correct": 2020,
+      "incorrect": 1833,
+      "accuracy": 0.5242668050869452,
+      "wilson_95_iid_diagnostic": [
+        0.5084813865673787,
+        0.5400038835679353
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.5095723326377724,
+          0.5391282083485568
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 183,
+        "days_with_observations": 183,
+        "seed": 20261530,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "period": "chronological_check_oct_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 1344,
+      "correct": 720,
+      "incorrect": 624,
+      "accuracy": 0.5357142857142857,
+      "wilson_95_iid_diagnostic": [
+        0.5089874040519117,
+        0.5622375900835231
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.5053993739451239,
+          0.5666175540973541
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 61,
+        "days_with_observations": 61,
+        "seed": 20261531,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    },
+    {
+      "strategy": "reverse_after_three_same_results",
+      "period": "all_apr_nov",
+      "availability": "verified_from_recorded_settlement_timestamps",
+      "n": 5197,
+      "correct": 2740,
+      "incorrect": 2457,
+      "accuracy": 0.5272272464883586,
+      "wilson_95_iid_diagnostic": [
+        0.5136384776052371,
+        0.5407757940545975
+      ],
+      "day_cluster_bootstrap": {
+        "confidence_level": 0.95,
+        "percentile_interval": [
+          0.5138596325420981,
+          0.5410522429092602
+        ],
+        "replicates": 10000,
+        "nonempty_replicates": 10000,
+        "calendar_days": 244,
+        "days_with_observations": 244,
+        "seed": 20261532,
+        "interpretation": "UTC-day cluster percentile bootstrap; descriptive, not corrected for model search or cross-day dependence."
+      },
+      "note": "Directional accuracy only. 50% is a descriptive direction benchmark, not a trading break-even threshold."
+    }
+  ],
+  "limitations": [
+    "No executable entry quotes, L2 depth, receipt timestamps, latency, fills, or spread data are present. This analysis cannot establish profitability or an executable edge.",
+    "Final floor_strike and expiration_value are audited as settlement metadata only. They are not used as historical decision-time features.",
+    "Recorded settlement_ts must precede target open+30s for all referenced outcomes; this is weaker than proof that a real client received the result before its decision.",
+    "All lagged targets and referenced windows must have exact 900-second durations and consecutive 900-second closes; duplicate close times are excluded.",
+    "Wilson intervals assume independent observations and are only diagnostics. Day-cluster bootstrap preserves within-day dependence, not arbitrary cross-day dependence.",
+    "Five strategies and multiple periods are inspected. Intervals are unadjusted for multiple comparisons; chronological checks here are not pristine preregistered validation.",
+    "Official outcomes can include exact ties resolving Yes. Win frequency is not a cash-flow break-even probability when contract prices and fees vary.",
+    "Missing grid slots can represent unlisted, unavailable, filtered, or nonstandard markets; the CSV alone does not establish their cause."
+  ]
+}
