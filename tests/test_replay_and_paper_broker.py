@@ -10,6 +10,7 @@ from kalshi_btc_lab.paper_broker import PaperBroker
 from kalshi_btc_lab.replay import (
     ReplayProtocol,
     assert_not_candle_dataset,
+    get_cached_or_run_replay,
     replay_market_window,
     run_recorded_l2_replay,
 )
@@ -215,5 +216,83 @@ def test_replay_rejects_candles_and_stop_loss_trap_and_simulates_latency(tmp_pat
         assert summary["settled_l2_markets_available"] == 1
         assert summary["minute_candles_excluded"] is True
         assert summary["protocols"][0]["target_hits"] == 1
+    finally:
+        store.close()
+
+
+def test_incremental_replay_cache_matches_uncached_and_serves_fast(tmp_path: Path) -> None:
+    ticker = "KXBTC15M-26DEC011800-00"
+    market_meta = {
+        "ticker": ticker,
+        "open_time": "2026-12-01T22:45:00Z",
+        "close_time": "2026-12-01T23:00:00Z",
+        "settlement_ts": "2026-12-01T23:00:05Z",
+        "result": "yes",
+    }
+    snapshots = [
+        ("2026-12-01T22:46:00Z", _book(ticker, "2026-12-01T22:46:00Z", "0.5900", "300.00", "0.4000", "300.00")),
+        ("2026-12-01T22:46:01Z", _book(ticker, "2026-12-01T22:46:01Z", "0.5900", "300.00", "0.4000", "300.00")),
+        ("2026-12-01T22:46:10Z", _book(ticker, "2026-12-01T22:46:10Z", "0.6200", "300.00", "0.3700", "300.00")),
+        ("2026-12-01T22:46:20Z", _book(ticker, "2026-12-01T22:46:20Z", "0.6600", "300.00", "0.3300", "300.00")),
+        ("2026-12-01T22:46:21Z", _book(ticker, "2026-12-01T22:46:21Z", "0.6700", "300.00", "0.3200", "300.00")),
+    ]
+    store = OperationalStore(tmp_path / "lab.sqlite3")
+    raw = RawEventWriter(tmp_path / "raw", "r-cache")
+    cache_dir = tmp_path / "parquet"
+    try:
+        store.upsert_markets([{**market_meta, "source_kind": "live_collector", "anomaly_flags_json": "[]"}])
+        store.insert_public_trades(
+            [
+                {
+                    "trade_id": "t-1",
+                    "ticker": ticker,
+                    "created_time": "2026-12-01T22:45:50Z",
+                    "received_at_utc": "2026-12-01T22:45:50Z",
+                    "count_fp": "12.00",
+                    "yes_price_dollars": "0.59",
+                    "no_price_dollars": "0.41",
+                    "taker_side": "yes",
+                },
+                {
+                    "trade_id": "t-2",
+                    "ticker": ticker,
+                    "created_time": "2026-12-01T22:46:10Z",
+                    "received_at_utc": "2026-12-01T22:46:10Z",
+                    "count_fp": "99.00",
+                    "yes_price_dollars": "0.63",
+                    "no_price_dollars": "0.37",
+                    "taker_side": "yes",
+                },
+            ],
+            source_mode="rest_trades",
+        )
+        for ts, bk in snapshots:
+            raw.append(
+                stream="orderbook_rest",
+                ticker=ticker,
+                received_at_utc=ts,
+                payload={
+                    "data": {
+                        "orderbook_fp": {
+                            "yes_dollars": [[format(p, "f"), format(s, "f")] for p, s in bk.yes_bids.items()],
+                            "no_dollars": [[format(p, "f"), format(s, "f")] for p, s in bk.no_bids.items()],
+                        }
+                    }
+                },
+            )
+
+        uncached = run_recorded_l2_replay(store=store, raw_dir=tmp_path / "raw")
+        cached_1 = run_recorded_l2_replay(store=store, raw_dir=tmp_path / "raw", cache_dir=cache_dir)
+        assert (cache_dir / "replay_summary.json").exists()
+        assert (cache_dir / "replay_outcomes_cache.json").exists()
+        assert cached_1["protocols"] == uncached["protocols"]
+
+        # Second call hits outcomes cache cleanly; get_cached_or_run_replay returns summary directly
+        cached_2 = run_recorded_l2_replay(store=store, raw_dir=tmp_path / "raw", cache_dir=cache_dir)
+        assert cached_2["protocols"] == uncached["protocols"]
+
+        served = get_cached_or_run_replay(store=store, raw_dir=tmp_path / "raw", cache_dir=cache_dir)
+        assert served["generated_at_utc"] == cached_2["generated_at_utc"]
+        assert served["protocols"] == uncached["protocols"]
     finally:
         store.close()

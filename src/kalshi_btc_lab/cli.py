@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run-replay":
         store = OperationalStore(config.db_path)
         try:
-            summary = run_recorded_l2_replay(store=store, raw_dir=config.raw_dir)
+            summary = run_recorded_l2_replay(store=store, raw_dir=config.raw_dir, cache_dir=config.parquet_dir)
             print(json.dumps(summary, indent=2))
             return 0
         finally:

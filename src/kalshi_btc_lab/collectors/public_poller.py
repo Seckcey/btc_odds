@@ -14,6 +14,7 @@ from ..config import ALLOWED_SERIES, LabConfig
 from ..economics import audit_entry_friction
 from ..importer import market_payload_to_row
 from ..orderbook import OrderBookState
+from ..replay import run_recorded_l2_replay
 from ..storage import OperationalStore, RawEventWriter
 from ..time_utils import parse_utc, utc_iso, utc_now
 from .kalshi_http import KalshiPublicClient, parse_series_fee_multiplier
@@ -420,6 +421,12 @@ class PublicRestCollector:
                     await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
                     self._compressed_tickers.add(closed_ticker)
             await asyncio.to_thread(self.parquet_analytics.export_all, self.store)
+            await asyncio.to_thread(
+                run_recorded_l2_replay,
+                store=self.store,
+                raw_dir=self.config.raw_dir,
+                cache_dir=self.config.parquet_dir,
+            )
             self._last_parquet_refresh = time.monotonic()
 
         self.last_poll_completed_utc = utc_iso()

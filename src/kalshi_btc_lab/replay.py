@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import gzip
 import json
+import os
 from pathlib import Path
 import random
 from typing import Any, Sequence
@@ -165,6 +167,14 @@ def replay_market_window(
     candidate_evaluations = 0
     best_seen_skip_reasons: list[str] = []
 
+    parsed_trades: list[tuple[datetime, dict[str, Any]]] = []
+    for t in trades_for_market:
+        tdt = parse_utc(t.get("received_at_utc") or t.get("created_time"))
+        if tdt is not None:
+            parsed_trades.append((tdt, t))
+    parsed_trades.sort(key=lambda item: item[0])
+    trade_dts = [item[0] for item in parsed_trades]
+
     for idx, (ts_utc, book) in enumerate(snapshots):
         ts_dt = parse_utc(ts_utc)
         assert ts_dt is not None
@@ -178,12 +188,15 @@ def replay_market_window(
             if sec_to_close < protocol.min_seconds_remaining_to_enter or not book.is_usable or book.crossed_book:
                 continue
             candidate_evaluations += 1
+            t_lo = bisect_left(trade_dts, ts_dt - timedelta(seconds=31))
+            t_hi = bisect_right(trade_dts, ts_dt)
+            window_trades = [item[1] for item in parsed_trades[t_lo:t_hi]]
             feat = PointInTimeFeatureBuilder.extract(
                 market_meta=market_meta,
                 current_book=book,
                 decision_utc=ts_utc,
                 book_history=snapshots[: idx + 1],
-                recent_trades=trades_for_market,
+                recent_trades=window_trades,
                 prior_settled_markets=prior_settled_markets,
                 contracts=protocol.contracts,
             )
@@ -355,47 +368,145 @@ def summarize_replay_outcomes(protocol: ReplayProtocol, outcomes: Sequence[dict[
     }
 
 
+def _protocol_signature(p: ReplayProtocol) -> str:
+    return (
+        f"{p.name}:{p.contracts}:{p.target_roi}:{p.loss_stop_net_roi}:"
+        f"{p.max_hold_seconds}:{p.close_buffer_seconds}:{p.max_entry_drag}:"
+        f"{p.min_seconds_remaining_to_enter}:{p.execution_latency_ms}:{p.depth_haircut_fraction}"
+    )
+
+
+def _raw_files_signature(raw_dir: Path, ticker: str) -> str:
+    safe = _safe_segment(ticker)
+    paths = sorted(raw_dir.glob(f"date=*/market={safe}/orderbook_rest.jsonl*"))
+    return "|".join(f"{p.parent.parent.name}/{p.name}:{p.stat().st_size}" for p in paths)
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def run_recorded_l2_replay(
     *,
     store: OperationalStore,
     raw_dir: Path,
     protocols: Sequence[ReplayProtocol] = DEFAULT_REPLAY_PROTOCOLS,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run baseline + stress deterministic L2 replay across all recorded settled live windows."""
     observed = store.get_observed_market_tickers()
-    settled_windows: list[tuple[dict[str, Any], list[tuple[str, OrderBookState]], list[dict[str, Any]]]] = []
+    settled_candidates: list[tuple[str, dict[str, Any], str]] = []
     all_settled_meta: list[dict[str, Any]] = []
 
     for ticker in observed:
         mkt = store.get_market(ticker)
         if not mkt or mkt.get("result") not in ("yes", "no"):
             continue
-        snaps = load_raw_l2_observations(raw_dir, ticker)
-        if not snaps:
+        raw_sig = _raw_files_signature(raw_dir, ticker)
+        if not raw_sig:
             continue
-        trades = store.iter_market_public_trades(ticker)
-        settled_windows.append((mkt, snaps, trades))
+        settled_candidates.append((ticker, mkt, raw_sig))
         all_settled_meta.append(mkt)
 
+    outcomes_cache: dict[str, Any] = {}
+    cache_path = (cache_dir / "replay_outcomes_cache.json") if cache_dir else None
+    summary_path = (cache_dir / "replay_summary.json") if cache_dir else None
+    if cache_path and cache_path.exists():
+        try:
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                outcomes_cache = loaded
+        except (OSError, ValueError):
+            outcomes_cache = {}
+
+    proto_sigs = [_protocol_signature(proto) for proto in protocols]
+    loaded_windows: dict[str, tuple[list[tuple[str, OrderBookState]], list[dict[str, Any]]]] = {}
+    cache_dirty = False
+    active_market_count = 0
+
+    for ticker, mkt, raw_sig in settled_candidates:
+        settle_ts = mkt.get("settlement_ts") or ""
+        result = mkt.get("result") or ""
+        missing_any = any(
+            f"{ps}|{ticker}|{result}|{settle_ts}|{raw_sig}" not in outcomes_cache
+            for ps in proto_sigs
+        )
+        if missing_any:
+            snaps = load_raw_l2_observations(raw_dir, ticker)
+            trades = store.iter_market_public_trades(ticker) if snaps else []
+            loaded_windows[ticker] = (snaps, trades)
+
     results = []
-    for proto in protocols:
-        outcomes = [
-            replay_market_window(
-                market_meta=mkt,
-                snapshots=snaps,
-                protocol=proto,
-                trades_for_market=trades,
-                prior_settled_markets=all_settled_meta,
-            )
-            for mkt, snaps, trades in settled_windows
-        ]
+    for proto, ps in zip(protocols, proto_sigs):
+        outcomes = []
+        valid_markets_for_proto = 0
+        for ticker, mkt, raw_sig in settled_candidates:
+            cache_key = f"{ps}|{ticker}|{mkt.get('result') or ''}|{mkt.get('settlement_ts') or ''}|{raw_sig}"
+            cached = outcomes_cache.get(cache_key)
+            if cached is None:
+                snaps, trades = loaded_windows[ticker]
+                if not snaps:
+                    outcomes_cache[cache_key] = {"_empty": True}
+                    cache_dirty = True
+                    continue
+                outcome = replay_market_window(
+                    market_meta=mkt,
+                    snapshots=snaps,
+                    protocol=proto,
+                    trades_for_market=trades,
+                    prior_settled_markets=all_settled_meta,
+                )
+                outcomes_cache[cache_key] = outcome
+                cache_dirty = True
+                cached = outcome
+            if cached.get("_empty"):
+                continue
+            valid_markets_for_proto += 1
+            outcomes.append(cached)
+        active_market_count = valid_markets_for_proto
         results.append(summarize_replay_outcomes(proto, outcomes))
 
-    return {
+    summary = {
         "generated_at_utc": utc_iso(),
         "data_source": "recorded_l2_orderbook_rest_snapshots",
         "minute_candles_excluded": True,
-        "settled_l2_markets_available": len(settled_windows),
+        "settled_l2_markets_available": active_market_count,
         "do_nothing_control": {"net_pnl_usd": "0.0000", "fees_usd": "0.0000"},
         "protocols": results,
     }
+    if cache_path and summary_path:
+        if cache_dirty or not cache_path.exists():
+            _atomic_write_json(cache_path, outcomes_cache)
+        _atomic_write_json(summary_path, summary)
+    return summary
+
+
+def get_cached_or_run_replay(
+    *,
+    store: OperationalStore,
+    raw_dir: Path,
+    cache_dir: Path,
+    max_age_seconds: float = 600.0,
+    protocols: Sequence[ReplayProtocol] = DEFAULT_REPLAY_PROTOCOLS,
+) -> dict[str, Any]:
+    """Return cached replay summary instantaneously when fresh, otherwise compute & cache incrementally."""
+    summary_path = cache_dir / "replay_summary.json"
+    if summary_path.exists():
+        try:
+            cached = json.loads(summary_path.read_text(encoding="utf-8"))
+            gen_dt = parse_utc(cached.get("generated_at_utc"))
+            if gen_dt is not None:
+                now_dt = parse_utc(utc_iso())
+                if now_dt is not None and (now_dt - gen_dt).total_seconds() <= max_age_seconds:
+                    return cached
+        except (OSError, ValueError):
+            pass
+    return run_recorded_l2_replay(
+        store=store,
+        raw_dir=raw_dir,
+        protocols=protocols,
+        cache_dir=cache_dir,
+    )

@@ -19,7 +19,7 @@ from .auth import (
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
-from .replay import run_recorded_l2_replay
+from .replay import get_cached_or_run_replay
 from .storage import OperationalStore
 from .time_utils import format_local, parse_utc, utc_iso, utc_now
 
@@ -560,6 +560,12 @@ def create_app(
 
     @app.get("/api/replay-summary")
     def api_replay_summary() -> Response:
-        return jsonify(run_recorded_l2_replay(store=store, raw_dir=config.raw_dir))
+        return jsonify(
+            get_cached_or_run_replay(
+                store=store,
+                raw_dir=config.raw_dir,
+                cache_dir=config.parquet_dir,
+            )
+        )
 
     return app
