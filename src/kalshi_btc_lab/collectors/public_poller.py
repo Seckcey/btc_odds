@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 import logging
 import time
@@ -94,6 +94,9 @@ class PublicRestCollector:
         self._last_settled_refresh = 0.0
         self._last_parquet_refresh = 0.0
         self._last_series_refresh = 0.0
+        self._last_open_markets_mono = 0.0
+        self._cached_open_markets: list[dict[str, Any]] = []
+        self._compressed_tickers: set[str] = set()
 
     async def refresh_series_metadata(self) -> None:
         resp = await self.client.get_series()
@@ -149,38 +152,56 @@ class PublicRestCollector:
         if time.monotonic() - self._last_series_refresh > 3600.0 or self.series_metadata is None:
             await self.refresh_series_metadata()
 
-        markets_resp = await self.client.get_markets(status="open", limit=100)
+        now_dt = utc_now()
+        active_close_dt = parse_utc(self.active_market.get("close_time")) if self.active_market else None
+        active_remaining = (active_close_dt - now_dt).total_seconds() if active_close_dt else 0.0
+        need_market_refresh = (
+            self.active_market is None
+            or active_remaining <= 30.0
+            or (time.monotonic() - self._last_open_markets_mono) >= 15.0
+        )
+
         selected_market: dict[str, Any] | None = None
-        if markets_resp["ok"] and isinstance(markets_resp.get("data"), dict):
-            raw_markets = markets_resp["data"].get("markets", [])
-            live_rows = [
-                market_payload_to_row(m, source_kind="live_collector", fee_multiplier=self.fee_multiplier)
-                for m in raw_markets
-                if str(m.get("ticker", "")).startswith(ALLOWED_SERIES + "-")
-            ]
-            if live_rows:
-                self.store.upsert_markets(live_rows)
-            selected_market = choose_active_market(raw_markets, utc_now())
+        markets_resp_ok = True
+        if need_market_refresh:
+            markets_resp = await self.client.get_markets(status="open", limit=100)
+            markets_resp_ok = bool(markets_resp["ok"])
+            if markets_resp_ok and isinstance(markets_resp.get("data"), dict):
+                raw_markets = markets_resp["data"].get("markets", [])
+                self._cached_open_markets = raw_markets
+                self._last_open_markets_mono = time.monotonic()
+                live_rows = [
+                    market_payload_to_row(m, source_kind="live_collector", fee_multiplier=self.fee_multiplier)
+                    for m in raw_markets
+                    if str(m.get("ticker", "")).startswith(ALLOWED_SERIES + "-")
+                ]
+                if live_rows:
+                    self.store.upsert_markets(live_rows)
+                selected_market = choose_active_market(raw_markets, now_dt)
+            else:
+                self.errors_session += 1
+                self.consecutive_errors += 1
+                self.last_error = str(markets_resp.get("error"))
+                self.store.record_health_event(
+                    session_id=self.session_id,
+                    severity="error",
+                    event_type="open_markets_poll_error",
+                    source="kalshi_open_markets",
+                    message=self.last_error,
+                    details={k: v for k, v in markets_resp.items() if k != "data"},
+                )
         else:
-            self.errors_session += 1
-            self.consecutive_errors += 1
-            self.last_error = str(markets_resp.get("error"))
-            self.store.record_health_event(
-                session_id=self.session_id,
-                severity="error",
-                event_type="open_markets_poll_error",
-                source="kalshi_open_markets",
-                message=self.last_error,
-                details={k: v for k, v in markets_resp.items() if k != "data"},
-            )
+            selected_market = choose_active_market(self._cached_open_markets, now_dt)
 
         rotated = False
+        previous_rotated_ticker: str | None = None
         if selected_market:
             ticker = selected_market["ticker"]
             if ticker != self.active_ticker:
                 previous = self.active_ticker
                 self.active_ticker = ticker
                 rotated = previous is not None
+                previous_rotated_ticker = previous
                 self.store.record_health_event(
                     session_id=self.session_id,
                     severity="info",
@@ -198,7 +219,7 @@ class PublicRestCollector:
             self.active_market = selected_market
         else:
             self.active_market = None
-            if markets_resp["ok"]:
+            if markets_resp_ok:
                 self.store.record_health_event(
                     session_id=self.session_id,
                     severity="warning",
@@ -364,13 +385,22 @@ class PublicRestCollector:
                     message=str(trades_resp.get("error")),
                 )
 
+        if rotated and previous_rotated_ticker and previous_rotated_ticker not in self._compressed_tickers:
+            await asyncio.to_thread(self.raw_writer.compress_market_raw_files, previous_rotated_ticker)
+            self._compressed_tickers.add(previous_rotated_ticker)
+
         if rotated or (time.monotonic() - self._last_settled_refresh >= self.config.settled_refresh_seconds):
             await self.refresh_settled_markets(limit=20)
 
         if (
             self._last_parquet_refresh == 0.0 and self.valid_books_session >= 1
         ) or (time.monotonic() - self._last_parquet_refresh >= self.config.parquet_refresh_seconds):
-            self.parquet_analytics.export_all(self.store)
+            closed_before = utc_iso(utc_now() - timedelta(seconds=120))
+            for closed_ticker in self.store.get_closed_observed_tickers(closed_before):
+                if closed_ticker != self.active_ticker and closed_ticker not in self._compressed_tickers:
+                    await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
+                    self._compressed_tickers.add(closed_ticker)
+            await asyncio.to_thread(self.parquet_analytics.export_all, self.store)
             self._last_parquet_refresh = time.monotonic()
 
         self.last_poll_completed_utc = utc_iso()

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import gzip
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import threading
 import time
@@ -67,6 +69,29 @@ class RawEventWriter:
                 handle.write(line)
                 handle.flush()
         return rel_path.as_posix()
+
+    def compress_market_raw_files(self, ticker: str) -> list[str]:
+        """Atomically gzip uncompressed .jsonl files for a closed market ticker."""
+        market_part = _safe_segment(ticker)
+        compressed: list[str] = []
+        with self._lock:
+            for jsonl_path in sorted(self.raw_dir.glob(f"date=*/market={market_part}/*.jsonl")):
+                gz_path = jsonl_path.with_name(jsonl_path.name + ".gz")
+                tmp_path = jsonl_path.with_name(jsonl_path.name + ".gz.tmp")
+                with gzip.open(tmp_path, "wb", compresslevel=6) as dst:
+                    if gz_path.exists():
+                        with gzip.open(gz_path, "rb") as prev_gz:
+                            shutil.copyfileobj(prev_gz, dst)
+                    with jsonl_path.open("rb") as src:
+                        shutil.copyfileobj(src, dst)
+                # Verify gzip stream readability before replacing
+                with gzip.open(tmp_path, "rb") as check:
+                    while check.read(65536):
+                        pass
+                tmp_path.replace(gz_path)
+                jsonl_path.unlink()
+                compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
+        return compressed
 
 
 class OperationalStore:
@@ -770,6 +795,57 @@ class OperationalStore:
                 "recent_200_book_latency_ms_max": round(max_lat, 2) if max_lat is not None else None,
                 "experiments": experiments,
             }
+
+    def get_observed_market_tickers(self) -> list[str]:
+        """Return distinct tickers present in book_observations or public_trades."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT ticker FROM (
+                    SELECT DISTINCT ticker FROM book_observations
+                    UNION
+                    SELECT DISTINCT ticker FROM public_trades
+                ) ORDER BY ticker
+                """
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def get_closed_observed_tickers(self, closed_before_utc: str) -> list[str]:
+        """Return observed tickers whose close_time <= closed_before_utc."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT DISTINCT m.ticker
+                FROM markets m
+                WHERE m.close_time IS NOT NULL
+                  AND m.close_time <= ?
+                  AND (
+                      EXISTS (SELECT 1 FROM book_observations b WHERE b.ticker = m.ticker)
+                      OR EXISTS (SELECT 1 FROM public_trades t WHERE t.ticker = m.ticker)
+                  )
+                ORDER BY m.close_time
+                """,
+                (closed_before_utc,),
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def iter_market_book_observations(self, ticker: str) -> list[dict[str, Any]]:
+        """Return all raw book_observations rows for one market ticker."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM book_observations WHERE ticker = ? ORDER BY id ASC",
+                (ticker,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def iter_market_public_trades(self, ticker: str) -> list[dict[str, Any]]:
+        """Return all raw public_trades rows for one market ticker."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM public_trades WHERE ticker = ? ORDER BY created_time ASC, trade_id ASC",
+                (ticker,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def iter_table_rows(self, table: str) -> list[dict[str, Any]]:
         allowed = {
