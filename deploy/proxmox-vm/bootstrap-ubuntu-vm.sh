@@ -9,6 +9,7 @@ BASE_DIR="/srv/kalshi-btc-lab"
 APP_DIR="${BASE_DIR}/app"
 DATA_DIR="${BASE_DIR}/data"
 SECRETS_DIR="${BASE_DIR}/secrets"
+KEYS_DIR="${BASE_DIR}/keys"
 CADDY_DIR="${BASE_DIR}/caddy"
 REPO_URL="${REPO_URL:-https://github.com/Seckcey/btc_odds.git}"
 REPO_BRANCH="${REPO_BRANCH:-main}"
@@ -115,10 +116,10 @@ ${SUDO} ufw allow 443/udp
 ${SUDO} ufw --force enable
 
 echo "==> Preparing /srv/kalshi-btc-lab directory layout..."
-${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research} "${SECRETS_DIR}" "${CADDY_DIR}"
+${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R "${TARGET_USER}:${TARGET_GROUP}" "${BASE_DIR}" "${SECRETS_DIR}" "${CADDY_DIR}"
-${SUDO} chown -R 1000:1000 "${DATA_DIR}"
-chmod 700 "${SECRETS_DIR}"
+${SUDO} chown -R 1000:1000 "${DATA_DIR}" "${KEYS_DIR}"
+${SUDO} chmod 700 "${SECRETS_DIR}" "${KEYS_DIR}"
 
 echo "==> Fetching Kalshi Research Lab source (${REPO_URL} @ ${REPO_BRANCH})..."
 if [ ! -d "${APP_DIR}/.git" ]; then
@@ -273,6 +274,7 @@ BASE_DIR="/srv/kalshi-btc-lab"
 APP_DIR="${BASE_DIR}/app"
 DATA_DIR="${BASE_DIR}/data"
 SECRETS_DIR="${BASE_DIR}/secrets"
+KEYS_DIR="${BASE_DIR}/keys"
 CADDY_DIR="${BASE_DIR}/caddy"
 COMPOSE_FILE="${APP_DIR}/deploy/proxmox-vm/compose.public.yaml"
 
@@ -283,6 +285,72 @@ fi
 
 compose() {
   "${DOCKER[@]}" compose -f "${COMPOSE_FILE}" "$@"
+}
+
+set_kalshi_key() {
+  local api_key_id="${1:-}"
+  local key_src="${2:-}"
+  local sudo_cmd=""
+  if [ "$(id -u)" -ne 0 ]; then
+    sudo_cmd="sudo"
+  fi
+  if [ -z "${api_key_id}" ]; then
+    read -r -p "Kalshi Read-Only API Key ID: " api_key_id
+  fi
+  if [ -z "${api_key_id}" ]; then
+    echo "ERROR: API Key ID is required." >&2
+    exit 1
+  fi
+
+  local tmp_key
+  tmp_key="$(mktemp)"
+  chmod 600 "${tmp_key}"
+  trap 'rm -f "${tmp_key}"' RETURN
+
+  if [ -n "${key_src}" ]; then
+    if [ ! -r "${key_src}" ]; then
+      echo "ERROR: Cannot read key file: ${key_src}" >&2
+      exit 1
+    fi
+    cp "${key_src}" "${tmp_key}"
+  else
+    echo "Paste your Kalshi Private Key PEM block now (starts with -----BEGIN ...----- and ends with -----END ...-----):"
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      printf '%s\n' "${line}" >> "${tmp_key}"
+      case "${line}" in
+        *"-----END "*) break ;;
+      esac
+    done
+  fi
+
+  "${DOCKER[@]}" run --rm -i --user 1000:1000 kalshi-btc-lab:0.2.0 \
+    python -c "import sys; from kalshi_btc_lab.collectors.ws_adapter import sign_ws_handshake; pem=sys.stdin.buffer.read(); sign_ws_handshake(api_key_id=sys.argv[1], private_key_pem=pem, ws_url='wss://external-api-ws.kalshi.com/trade-api/ws/v2'); print('Verified Kalshi key signature format OK')" "${api_key_id}" < "${tmp_key}"
+
+  ${sudo_cmd} mkdir -p "${KEYS_DIR}"
+  ${sudo_cmd} install -o 1000 -g 1000 -m 600 "${tmp_key}" "${KEYS_DIR}/kalshi_readonly.pem"
+  ${sudo_cmd} chown 1000:1000 "${KEYS_DIR}"
+  ${sudo_cmd} chmod 700 "${KEYS_DIR}"
+
+  local env_write_cmd=(python3)
+  if [ ! -w "${SECRETS_DIR}/runtime.env" ] && [ -n "${sudo_cmd}" ]; then
+    env_write_cmd=(sudo python3)
+  fi
+  "${env_write_cmd[@]}" - "${SECRETS_DIR}/runtime.env" "${api_key_id}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+key_id = sys.argv[2].strip()
+lines = [
+    ln for ln in p.read_text().splitlines()
+    if not ln.startswith("KALSHI_API_KEY_ID=") and not ln.startswith("KALSHI_PRIVATE_KEY_PATH=")
+]
+lines.append(f"KALSHI_API_KEY_ID={key_id}")
+lines.append("KALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/kalshi_readonly.pem")
+p.write_text("\n".join(lines) + "\n")
+PY
+  chmod 600 "${SECRETS_DIR}/runtime.env" 2>/dev/null || ${sudo_cmd} chmod 600 "${SECRETS_DIR}/runtime.env"
+  compose up -d --force-recreate collector
+  echo "Saved key to ${KEYS_DIR}/kalshi_readonly.pem and restarted collector with WebSocket/BRTI enabled."
 }
 
 cmd="${1:-help}"
@@ -320,6 +388,9 @@ case "${cmd}" in
     chmod 600 "${APP_DIR}/deploy/proxmox-vm/.env"
     compose up -d --force-recreate caddy
     echo "Updated HTTPS domain to https://${new_domain}"
+    ;;
+  set-kalshi-key)
+    set_kalshi_key "$@"
     ;;
   reset-password)
     read -r -s -p "New dashboard password (min 12 chars): " p1
@@ -367,6 +438,7 @@ Usage: kalshi-lab <command>
   logs [service]      Follow container logs (collector or caddy)
   replay              Run incremental L2 first-passage replay on collected windows
   set-domain <host>   Switch from IP-only TLS to a real domain with Let's Encrypt HTTPS
+  set-kalshi-key      Install a read-only Kalshi API Key ID + PEM private key for WS/BRTI
   reset-password      Set a new dashboard password in runtime.env
   update              Pull latest main branch from GitHub, rebuild, and restart
 USAGE

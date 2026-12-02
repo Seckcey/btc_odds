@@ -57,6 +57,6 @@ jobs:
       - name: Validate Docker Compose manifests
         run: |
           docker compose -f compose.yaml config -q
-          sudo mkdir -p /srv/kalshi-btc-lab/secrets
+          sudo mkdir -p /srv/kalshi-btc-lab/secrets /srv/kalshi-btc-lab/keys
           sudo touch /srv/kalshi-btc-lab/secrets/runtime.env
           KALSHI_PUBLIC_DOMAIN=btc-odds.example.com docker compose -f deploy/proxmox-vm/compose.public.yaml config -q

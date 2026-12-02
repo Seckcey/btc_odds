@@ -45,6 +45,7 @@ Based on measured 2-hour live production telemetry (`3,467` L2 book snapshots, `
 - `kalshi-lab status` — container health & disk growth
 - `kalshi-lab logs collector` — follow live collector logs
 - `kalshi-lab set-domain btc-odds.yourdomain.com` — enable Let's Encrypt HTTPS once DNS points to the VM
+- `kalshi-lab set-kalshi-key` — install a read-only Kalshi API key (`/srv/kalshi-btc-lab/keys/kalshi_readonly.pem`) for WebSocket order-book deltas & BRTI
 - `kalshi-lab replay` — run Phase B L2 replay in CLI
 - `kalshi-lab reset-password` — rotate dashboard password
 - `kalshi-lab update` — pull latest code from GitHub, rebuild, and restart

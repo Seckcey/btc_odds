@@ -23,6 +23,7 @@ services:
       - /srv/kalshi-btc-lab/data/parquet:/data/parquet
       - /srv/kalshi-btc-lab/data/logs:/data/logs
       - /srv/kalshi-btc-lab/data/research:/data/research:ro
+      - /srv/kalshi-btc-lab/keys:/run/kalshi-keys:ro
     networks:
       - kalshi_internal
     read_only: true
