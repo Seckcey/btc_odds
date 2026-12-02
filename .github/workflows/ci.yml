@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock.txt
+
+      - name: Secret hygiene check
+        run: |
+          python - <<'EOF'
+          import pathlib, re, sys
+
+          patterns = [
+              re.compile(r"BEGIN [A-Z0-9 ]*PRIVATE KEY"),
+              re.compile(r"scrypt:[0-9]+:[0-9]+:[0-9]+\$"),
+              re.compile(r"DASHBOARD_SESSION_SECRET=\S+"),
+              re.compile(r"KALSHI_API_KEY_ID=\S+"),
+          ]
+          bad = []
+          for base in ["src", "tests", "deploy", ".env.example", "README.md"]:
+              p = pathlib.Path(base)
+              files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file()]
+              for f in files:
+                  text = f.read_text(encoding="utf-8", errors="ignore")
+                  for i, line in enumerate(text.splitlines(), 1):
+                      if any(pat.search(line) for pat in patterns):
+                          bad.append(f"{f}:{i}: {line}")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("Secret hygiene check passed.")
+          EOF
+
+      - name: Run unit test suite
+        env:
+          PYTHONPATH: src
+        run: pytest -v
+
+      - name: Validate Docker Compose manifests
+        run: |
+          docker compose -f compose.yaml config -q
+          sudo mkdir -p /srv/kalshi-btc-lab/secrets
+          sudo touch /srv/kalshi-btc-lab/secrets/runtime.env
+          KALSHI_PUBLIC_DOMAIN=btc-odds.example.com docker compose -f deploy/proxmox-vm/compose.public.yaml config -q

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import httpx
+import pytest
 
 from kalshi_btc_lab.analytics import ParquetAnalytics
 from kalshi_btc_lab.collectors.kalshi_http import KalshiPublicClient
@@ -20,6 +21,8 @@ from kalshi_btc_lab.web import create_app
 
 def test_historical_research_package_import_and_audit(tmp_path: Path) -> None:
     research_dir = Path(os.environ.get("RESEARCH_DIR") or "research/kalshi_research").resolve()
+    if not (research_dir / "data" / "markets.jsonl.gz").exists():
+        pytest.skip("Large research .gz datasets are gitignored in GitHub CI; full import runs locally and in container.")
     assert (research_dir / "PACKAGE_MANIFEST.json").exists()
 
     db_path = tmp_path / "state" / "lab.sqlite3"
