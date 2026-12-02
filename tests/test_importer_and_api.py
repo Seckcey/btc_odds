@@ -59,6 +59,7 @@ def test_flask_health_status_and_dashboard_endpoints(tmp_path: Path) -> None:
     cfg = LabConfig(
         data_dir=tmp_path / "data",
         research_dir=None,
+        auth_enabled=False,
     )
     cfg.ensure_directories()
     store = OperationalStore(cfg.db_path)
@@ -171,7 +172,7 @@ def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> N
             )
         return httpx.Response(404, json={"error": "not found"})
 
-    cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None)
+    cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None, auth_enabled=False)
     cfg.ensure_directories()
     store = OperationalStore(cfg.db_path)
     raw = RawEventWriter(cfg.raw_dir, "mock-sess")

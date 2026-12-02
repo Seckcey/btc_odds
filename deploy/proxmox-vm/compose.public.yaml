@@ -1,0 +1,93 @@
+name: kalshi-btc-lab-public
+
+services:
+  collector:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: kalshi-btc-lab:0.2.0
+    container_name: kalshi-btc-lab-collector
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    env_file:
+      - /srv/kalshi-btc-lab/secrets/runtime.env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+    expose:
+      - "8000"
+    volumes:
+      - /srv/kalshi-btc-lab/data/raw:/data/raw
+      - /srv/kalshi-btc-lab/data/state:/data/state
+      - /srv/kalshi-btc-lab/data/parquet:/data/parquet
+      - /srv/kalshi-btc-lab/data/logs:/data/logs
+      - /srv/kalshi-btc-lab/data/research:/data/research:ro
+    networks:
+      - kalshi_internal
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2048m
+    cpus: 2.0
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).read(1)"
+      interval: 15s
+      timeout: 7s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    container_name: kalshi-btc-lab-caddy
+    restart: unless-stopped
+    depends_on:
+      collector:
+        condition: service_healthy
+    environment:
+      KALSHI_PUBLIC_DOMAIN: ${KALSHI_PUBLIC_DOMAIN:?Set KALSHI_PUBLIC_DOMAIN in .env next to compose.public.yaml}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - /srv/kalshi-btc-lab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - kalshi_internal
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  kalshi_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

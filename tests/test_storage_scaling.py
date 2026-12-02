@@ -83,7 +83,7 @@ def test_per_market_parquet_export_and_open_market_discovery_cache(tmp_path: Pat
             return httpx.Response(200, json={"trades": []})
         return httpx.Response(404, json={"error": "not found"})
 
-    cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None)
+    cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None, auth_enabled=False)
     cfg.ensure_directories()
     store = OperationalStore(cfg.db_path)
     raw = RawEventWriter(cfg.raw_dir, "scale-sess")

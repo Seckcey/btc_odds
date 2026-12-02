@@ -158,8 +158,8 @@ def test_kalshi_only_and_readonly_safety_guards() -> None:
     assert not allowed_kalshi_url("http://external-api.kalshi.com/trade-api/v2/series/KXBTC15M")
 
     with pytest.raises(ValueError):
-        LabConfig(execution_mode="live")
+        LabConfig(execution_mode="live", auth_enabled=False)
     with pytest.raises(ValueError):
-        LabConfig(series_ticker="KXETH15M")
+        LabConfig(series_ticker="KXETH15M", auth_enabled=False)
     with pytest.raises(ValueError):
-        LabConfig(kalshi_api_base="https://api.exchange.coinbase.com")
+        LabConfig(kalshi_api_base="https://api.exchange.coinbase.com", auth_enabled=False)

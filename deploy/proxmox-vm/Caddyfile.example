@@ -1,0 +1,16 @@
+# Replace {$KALSHI_PUBLIC_DOMAIN} via .env (for example: btc-odds.example.com)
+# For temporary pre-DNS testing by IP/Tailscale only, replace the site block header
+# with ":443" and add "tls internal" inside the block.
+
+{$KALSHI_PUBLIC_DOMAIN} {
+	encode gzip zstd
+
+	request_body {
+		max_size 1MB
+	}
+
+	reverse_proxy collector:8000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+}

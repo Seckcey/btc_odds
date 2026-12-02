@@ -48,6 +48,15 @@ class LabConfig:
     balance_precision: Decimal = Decimal("0.0001")
     log_level: str = "INFO"
 
+    # Dashboard & API authentication (fail-closed by default)
+    auth_enabled: bool = True
+    dashboard_username: str = "admin"
+    dashboard_password_hash: str | None = None
+    dashboard_session_secret: str | None = None
+    cookie_secure: bool = True
+    session_ttl_seconds: int = 43200
+    trusted_proxy_count: int = 0
+
     def __post_init__(self) -> None:
         if self.execution_mode != ALLOWED_EXECUTION_MODE:
             raise ValueError(
@@ -82,6 +91,23 @@ class LabConfig:
             raise ValueError("ORDERBOOK_DEPTH must be between 0 and 100")
         if self.balance_precision not in (Decimal("0.0001"), Decimal("0.01")):
             raise ValueError("BALANCE_PRECISION must be 0.0001 or 0.01")
+
+        if self.session_ttl_seconds < 60:
+            raise ValueError("SESSION_TTL_SECONDS must be at least 60")
+        if self.trusted_proxy_count < 0:
+            raise ValueError("TRUSTED_PROXY_COUNT must be >= 0")
+
+        if self.auth_enabled:
+            if not self.dashboard_username.strip():
+                raise ValueError("DASHBOARD_USERNAME must be non-empty when AUTH_ENABLED=true")
+            if not self.dashboard_password_hash or "$" not in self.dashboard_password_hash:
+                raise ValueError(
+                    "DASHBOARD_PASSWORD_HASH (scrypt/werkzeug hash) is required when AUTH_ENABLED=true"
+                )
+            if not self.dashboard_session_secret or len(self.dashboard_session_secret) < 32:
+                raise ValueError(
+                    "DASHBOARD_SESSION_SECRET (at least 32 characters) is required when AUTH_ENABLED=true"
+                )
 
     @property
     def raw_dir(self) -> Path:
@@ -133,6 +159,9 @@ class LabConfig:
             "ws_enable_brti": self.ws_enable_brti,
             "default_audit_contracts": format(self.default_audit_contracts, "f"),
             "balance_precision": format(self.balance_precision, "f"),
+            "auth_enabled": self.auth_enabled,
+            "cookie_secure": self.cookie_secure,
+            "trusted_proxy_count": self.trusted_proxy_count,
             "data_dir": str(self.data_dir),
             "research_dir": str(self.research_dir) if self.research_dir else None,
         }
@@ -171,4 +200,11 @@ class LabConfig:
             default_audit_contracts=Decimal((source.get("DEFAULT_AUDIT_CONTRACTS") or "100").strip()),
             balance_precision=Decimal((source.get("BALANCE_PRECISION") or "0.0001").strip()),
             log_level=(source.get("LOG_LEVEL") or "INFO").strip().upper(),
+            auth_enabled=_parse_bool(source.get("AUTH_ENABLED"), True),
+            dashboard_username=(source.get("DASHBOARD_USERNAME") or "admin").strip(),
+            dashboard_password_hash=(source.get("DASHBOARD_PASSWORD_HASH") or "").strip() or None,
+            dashboard_session_secret=(source.get("DASHBOARD_SESSION_SECRET") or "").strip() or None,
+            cookie_secure=_parse_bool(source.get("COOKIE_SECURE"), True),
+            session_ttl_seconds=int(source.get("SESSION_TTL_SECONDS") or 43200),
+            trusted_proxy_count=int(source.get("TRUSTED_PROXY_COUNT") or 0),
         )

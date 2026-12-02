@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 from decimal import Decimal
+import getpass
 import json
 import logging
+import secrets
 import signal
 import sys
 import threading
@@ -15,6 +17,7 @@ import uuid
 from waitress import serve as waitress_serve
 
 from .analytics import ParquetAnalytics
+from .auth import hash_password
 from .collectors.public_poller import PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
@@ -202,8 +205,27 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("collect-once", help="Execute a single public REST poll cycle")
     fric = sub.add_parser("friction-report", help="Print 3%% net target friction table")
     fric.add_argument("--contracts", default="100", help="Number of contracts")
+    hp = sub.add_parser("hash-password", help="Generate scrypt password hash for DASHBOARD_PASSWORD_HASH")
+    hp.add_argument("--stdin", action="store_true", help="Read plaintext password from stdin")
+    sub.add_parser("generate-secret", help="Generate a 64-hex-char secret for DASHBOARD_SESSION_SECRET")
 
     args = parser.parse_args(argv)
+    if args.command == "hash-password":
+        if args.stdin:
+            pw = sys.stdin.read().rstrip("\r\n")
+        else:
+            pw1 = getpass.getpass("Dashboard password (min 12 chars): ")
+            pw2 = getpass.getpass("Confirm password: ")
+            if pw1 != pw2:
+                print("Passwords do not match.", file=sys.stderr)
+                return 2
+            pw = pw1
+        print(hash_password(pw))
+        return 0
+    if args.command == "generate-secret":
+        print(secrets.token_hex(32))
+        return 0
+
     config = LabConfig.from_env()
 
     if args.command == "serve":

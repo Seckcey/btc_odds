@@ -1,19 +1,66 @@
-"""Flask + Waitress health dashboard and JSON telemetry API for Kalshi KXBTC15M lab."""
+"""Flask + Waitress health dashboard, authenticated session routes, and JSON telemetry API."""
 
 from __future__ import annotations
 
-from datetime import datetime
+import hmac
+import secrets
 import time
 from typing import Any
 
-from flask import Flask, Response, jsonify, render_template_string, request
+from flask import Flask, Response, g, jsonify, redirect, render_template_string, request
 
 from .analytics import ParquetAnalytics
+from .auth import (
+    LOGIN_CSRF_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    AuthManager,
+    extract_client_ip,
+)
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
 from .storage import OperationalStore
 from .time_utils import format_local, parse_utc, utc_iso, utc_now
+
+CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign In — Kalshi KXBTC15M Research Lab</title>
+<link rel="stylesheet" href="/static/login.css">
+</head>
+<body>
+  <main class="login-card">
+    <h1>Kalshi KXBTC15M Lab</h1>
+    <p class="subtitle">PAPER / READ-ONLY RESEARCH CONSOLE</p>
+    {% if error_message %}
+    <div class="error-banner">{{ error_message }}</div>
+    {% endif %}
+    <form method="post" action="/login" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" required autofocus autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required autocomplete="current-password">
+      <button type="submit">Sign In</button>
+    </form>
+    <p class="footer-note">Authorized access only.</p>
+  </main>
+</body>
+</html>
+"""
 
 DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -21,117 +68,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kalshi KXBTC15M Research Lab</title>
-<style>
-  :root {
-    --bg: #0b1018;
-    --panel: #121a26;
-    --border: #233044;
-    --text: #e6edf5;
-    --muted: #8ea0b8;
-    --accent: #38bdf8;
-    --good: #22c55e;
-    --warn: #f59e0b;
-    --bad: #ef4444;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    padding: 20px;
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--sans);
-    font-size: 14px;
-    line-height: 1.45;
-  }
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 14px;
-    margin-bottom: 18px;
-  }
-  h1 { margin: 0; font-size: 20px; letter-spacing: 0.2px; }
-  .badges { display: flex; flex-wrap: wrap; gap: 8px; }
-  .badge {
-    font-family: var(--mono);
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-  }
-  .badge.good { border-color: #166534; color: #86efac; background: #052e16; }
-  .badge.warn { border-color: #92400e; color: #fcd34d; background: #2d1603; }
-  .badge.info { border-color: #075985; color: #7dd3fc; background: #082f49; }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-    gap: 16px;
-    margin-bottom: 16px;
-  }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 16px;
-  }
-  .card h2 {
-    margin: 0 0 12px 0;
-    font-size: 14px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--accent);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  .tag {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    padding: 2px 6px;
-    border-radius: 4px;
-    text-transform: none;
-    letter-spacing: 0;
-  }
-  .kv { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; }
-  .kv .k { color: var(--muted); }
-  .kv .v { font-family: var(--mono); text-align: right; }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-family: var(--mono);
-    font-size: 12px;
-  }
-  th, td {
-    text-align: left;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-  th { color: var(--muted); font-weight: 600; }
-  .num { text-align: right; }
-  .notice {
-    border-left: 3px solid var(--warn);
-    background: #1a150b;
-    padding: 10px 12px;
-    border-radius: 4px;
-    font-size: 12px;
-    color: #fde68a;
-    margin-top: 10px;
-  }
-  ul { margin: 6px 0 0 18px; padding: 0; }
-  .mono { font-family: var(--mono); }
-  .muted { color: var(--muted); }
-  .ok { color: var(--good); }
-  .warn-text { color: var(--warn); }
-  .bad-text { color: var(--bad); }
-</style>
+<link rel="stylesheet" href="/static/dashboard.css">
 </head>
 <body>
 <header>
@@ -139,7 +76,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <h1>Kalshi KXBTC15M Research Lab</h1>
     <div class="muted mono" id="clock-line">Loading telemetry...</div>
   </div>
-  <div class="badges" id="status-badges"></div>
+  <div class="header-actions">
+    <div class="badges" id="status-badges"></div>
+    {% if auth_enabled %}
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn-signout">Sign Out ({{ username }})</button>
+    </form>
+    {% endif %}
+  </div>
 </header>
 
 <div class="grid">
@@ -165,7 +110,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <section class="card">
     <h2>Sample Integrity Counters <span class="tag">SEPARATED COUNTS</span></h2>
     <div class="kv" id="counters-kv"></div>
-    <div class="muted" style="margin-top:10px;font-size:12px;">
+    <div class="muted note-sub">
       Evaluations, orders, fills, contracts, completed episodes, and distinct markets are always tracked independently.
     </div>
   </section>
@@ -195,168 +140,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </section>
 </div>
 
-<script>
-function fmt(v, fallback="--") { return (v === null || v === undefined || v === "") ? fallback : String(v); }
-function kvHtml(rows) {
-  return rows.map(([k, v, cls]) => `<div class="k">${k}</div><div class="v ${cls || ''}">${fmt(v)}</div>`).join("");
-}
-
-async function refresh() {
-  try {
-    const res = await fetch("/api/status", { cache: "no-store" });
-    const d = await res.json();
-    const m = d.measured;
-    const c = m.collector;
-    const mk = m.active_market;
-    const bk = m.latest_book;
-    const ws = d.unavailable_or_pending.authenticated_websocket;
-
-    document.getElementById("clock-line").textContent =
-      `Local (${d.config.display_timezone}): ${fmt(d.timestamps.now_local)}  |  UTC: ${fmt(d.timestamps.now_utc)}`;
-
-    const badges = [
-      `<span class="badge info">SERIES: ${d.config.series_ticker} ONLY</span>`,
-      `<span class="badge good">MODE: ${d.config.execution_mode.toUpperCase()}</span>`,
-      `<span class="badge ${c.running ? 'good' : 'warn'}">REST POLLER: ${c.running ? 'RUNNING' : 'IDLE'}</span>`,
-      `<span class="badge ${ws.enabled ? 'good' : 'warn'}">AUTH WS / BRTI: ${ws.state.toUpperCase()}</span>`,
-    ];
-    document.getElementById("status-badges").innerHTML = badges.join("");
-
-    document.getElementById("active-market-kv").innerHTML = kvHtml([
-      ["Active Ticker", mk ? mk.ticker : "No open window"],
-      ["Official Strike", mk && mk.floor_strike !== null ? "$" + mk.floor_strike : "--"],
-      ["Comparator / Precision", mk ? `${mk.strike_type || '--'} (round ${mk.round_digits || '2'})` : "--"],
-      ["Window Open (PT)", mk ? mk.open_time_local : "--"],
-      ["Window Close (PT)", mk ? mk.close_time_local : "--"],
-      ["Seconds to Close", mk && mk.seconds_to_close !== null ? mk.seconds_to_close.toFixed(1) + "s" : "--"],
-      ["YES Bid / Ask", bk ? `${fmt(bk.yes.bid_dollars)} (${fmt(bk.yes.bid_size_contracts)}) / ${fmt(bk.yes.ask_dollars)} (${fmt(bk.yes.ask_size_contracts)})` : "--"],
-      ["NO Bid / Ask", bk ? `${fmt(bk.no.bid_dollars)} (${fmt(bk.no.bid_size_contracts)}) / ${fmt(bk.no.ask_dollars)} (${fmt(bk.no.ask_size_contracts)})` : "--"],
-      ["YES Spread", bk ? fmt(bk.yes.spread_dollars) : "--"],
-      ["Total Bid Depth (YES / NO)", bk ? `${fmt(bk.yes.bid_depth_contracts)} / ${fmt(bk.no.bid_depth_contracts)}` : "--"],
-      ["Crossed / Gap Flag", bk ? `${bk.crossed_book} / ${bk.degraded_gap_detected}` : "--"],
-    ]);
-
-    document.getElementById("health-kv").innerHTML = kvHtml([
-      ["Polls (session)", c.polls_completed],
-      ["Valid Books (session / total)", `${c.valid_books_session} / ${m.storage.valid_books_total}`],
-      ["Last Receipt (PT)", c.last_poll_completed_local],
-      ["Last Poll Age", c.last_poll_age_seconds !== null ? c.last_poll_age_seconds.toFixed(1) + "s" : "--"],
-      ["Median / Max Book Latency", `${fmt(m.storage.recent_200_book_latency_ms_median)} ms / ${fmt(m.storage.recent_200_book_latency_ms_max)} ms`],
-      ["Exchange Quote Timestamp", "Unavailable over public REST", "warn-text"],
-      ["Deduplicated Public Trades", m.storage.public_trades_total],
-      ["BRTI Observations", m.storage.brti_observations_total],
-      ["Errors (session / health total)", `${c.errors_session} / ${m.storage.health_warnings_and_errors_total}`],
-    ]);
-
-    document.getElementById("limitations-list").innerHTML =
-      d.limitations.map(item => `<li>${item}</li>`).join("");
-
-    const fr = d.hypothetical_arithmetic.latest_100_contract_friction;
-    if (!fr || (!fr.yes && !fr.no)) {
-      document.getElementById("friction-table-wrap").innerHTML = `<div class="muted">Waiting for first live book observation...</div>`;
-    } else {
-      const rows = [fr.yes, fr.no].filter(Boolean);
-      document.getElementById("friction-table-wrap").innerHTML = `
-        <table>
-          <thead>
-            <tr>
-              <th>Side</th><th class="num">Ask</th><th class="num">Cost C</th>
-              <th class="num">1.03*C</th><th class="num">+3% Bid</th>
-              <th class="num">Move / Ticks</th><th class="num">Immed Drag</th><th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(r => `
-              <tr>
-                <td>${r.side.toUpperCase()}</td>
-                <td class="num">${fmt(r.best_ask_dollars)}</td>
-                <td class="num">$${fmt(r.committed_cash_C_usd)}</td>
-                <td class="num">$${fmt(r.required_net_proceeds_usd)}</td>
-                <td class="num">${fmt(r.first_qualifying_grid_bid, "UNREACHABLE")}</td>
-                <td class="num">${r.required_bid_move_dollars ? "+" + r.required_bid_move_dollars + " (" + r.ticks_above_best_bid + "t)" : "--"}</td>
-                <td class="num">${r.immediate_liquidation_drag ? (Number(r.immediate_liquidation_drag)*100).toFixed(2) + "%" : "--"}</td>
-                <td>${r.eligible_for_study_entry ? '<span class="ok">ELIGIBLE</span>' : '<span class="warn-text">' + r.ineligible_reasons.join(", ") + '</span>'}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>`;
-    }
-
-    const cnt = d.statistical_counters;
-    document.getElementById("counters-kv").innerHTML = kvHtml([
-      ["Model Evaluations", cnt.model_evaluations],
-      ["Paper Orders Submitted", cnt.orders_submitted],
-      ["Paper Fills Recorded", cnt.fills_recorded],
-      ["Contracts Traded", cnt.contracts_traded],
-      ["Completed Position Episodes", cnt.completed_position_episodes],
-      ["Distinct Live Markets Observed", cnt.distinct_markets_observed],
-    ]);
-
-    const h = d.historical_provenance;
-    const p = d.parquet_analytics;
-    const hSum = h && h.summary ? h.summary : null;
-    document.getElementById("historical-kv").innerHTML = kvHtml([
-      ["Manifest Files Verified", h ? `${h.files_verified} (${h.manifest_verified ? 'OK' : 'FAIL'})` : "Not imported"],
-      ["Historical Settled Markets", hSum ? hSum.total_unique_settled_records : 0],
-      ["Apr-Nov Study / Missing Slots", hSum ? `${hSum.study_rows} / ${hSum.missing_grid_slots} across ${hSum.gap_runs} gaps` : "--"],
-      ["Flagged Anomalies", hSum ? JSON.stringify(hSum.anomaly_counts) : "--"],
-      ["Descriptive Minute Candles", m.storage.minute_candles_descriptive_total + " (non-executable)"],
-      ["Excluded Legacy Coinbase Rows", hSum ? hSum.excluded_legacy_coinbase_rows : 0],
-      ["Live Settled Windows Captured", m.storage.markets_live_settled],
-      ["Parquet / DuckDB", p ? `pyarrow=${p.pyarrow_available}, duckdb=${p.duckdb_available}` : "--"],
-    ]);
-
-    const trades = m.recent_trades || [];
-    document.getElementById("trades-wrap").innerHTML = trades.length ? `
-      <table>
-        <thead><tr><th>Time (PT)</th><th>Ticker</th><th>Taker</th><th class="num">YES</th><th class="num">Qty</th></tr></thead>
-        <tbody>${trades.slice(0, 8).map(t => `
-          <tr>
-            <td>${fmt(t.created_time_local)}</td>
-            <td>${t.ticker.replace("KXBTC15M-", "")}</td>
-            <td>${fmt(t.taker_side)}</td>
-            <td class="num">${t.yes_price_dollars}</td>
-            <td class="num">${t.count_fp}</td>
-          </tr>`).join("")}
-        </tbody>
-      </table>` : `<div class="muted">No public trades recorded yet.</div>`;
-
-    const settled = m.recent_settled_markets || [];
-    document.getElementById("settled-wrap").innerHTML = settled.length ? `
-      <table>
-        <thead><tr><th>Ticker</th><th>Close (PT)</th><th class="num">Strike</th><th class="num">Exp</th><th>Result</th></tr></thead>
-        <tbody>${settled.slice(0, 8).map(s => `
-          <tr>
-            <td>${s.ticker.replace("KXBTC15M-", "")}</td>
-            <td>${fmt(s.close_time_local)}</td>
-            <td class="num">${fmt(s.floor_strike_text)}</td>
-            <td class="num">${fmt(s.expiration_value_text)}</td>
-            <td>${s.result.toUpperCase()}</td>
-          </tr>`).join("")}
-        </tbody>
-      </table>` : `<div class="muted">No settled records yet.</div>`;
-
-    const events = m.recent_health_events || [];
-    document.getElementById("events-wrap").innerHTML = events.length ? `
-      <table>
-        <thead><tr><th>Time (PT)</th><th>Severity</th><th>Type</th><th>Message</th></tr></thead>
-        <tbody>${events.slice(0, 8).map(e => `
-          <tr>
-            <td>${fmt(e.created_at_local)}</td>
-            <td>${e.severity}</td>
-            <td>${e.event_type}</td>
-            <td>${e.message}</td>
-          </tr>`).join("")}
-        </tbody>
-      </table>` : `<div class="muted">No events recorded yet.</div>`;
-  } catch (err) {
-    document.getElementById("clock-line").textContent = "Error loading /api/status: " + err;
-  }
-}
-
-refresh();
-setInterval(refresh, 3000);
-</script>
+<script src="/static/dashboard.js" defer></script>
 </body>
 </html>
 """
@@ -534,12 +318,150 @@ def create_app(
     collector: PublicRestCollector | None = None,
     ws_adapter: KalshiWebSocketAdapter | None = None,
 ) -> Flask:
-    """Create the Flask application serving the health API and dashboard."""
-    app = Flask(__name__)
+    """Create the hardened Flask application serving authentication, dashboard, and telemetry API."""
+    app = Flask(__name__, static_folder="static", static_url_path="/static")
+    auth_manager = AuthManager(config, store)
+
+    @app.before_request
+    def _enforce_authentication() -> Any:
+        g.auth_session = None
+        if not config.auth_enabled:
+            return None
+        if request.path in ("/healthz", "/login", "/static/login.css"):
+            return None
+        session = auth_manager.verify_session(request.cookies.get(SESSION_COOKIE_NAME))
+        if session is not None:
+            g.auth_session = session
+            return None
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "authentication_required"}), 401
+        return redirect("/login")
+
+    @app.after_request
+    def _apply_security_headers(response: Response) -> Response:
+        response.headers["Content-Security-Policy"] = CSP_HEADER
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        response.headers["Cache-Control"] = "no-store"
+        proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        if request.is_secure or proto == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        return response
+
+    @app.get("/login")
+    def login_get() -> Response:
+        if config.auth_enabled:
+            existing = auth_manager.verify_session(request.cookies.get(SESSION_COOKIE_NAME))
+            if existing is not None:
+                return redirect("/")
+        csrf = secrets.token_hex(24)
+        html = render_template_string(LOGIN_HTML, error_message=None, csrf_token=csrf)
+        resp = Response(html, mimetype="text/html")
+        resp.set_cookie(
+            LOGIN_CSRF_COOKIE_NAME,
+            csrf,
+            httponly=True,
+            secure=config.cookie_secure,
+            samesite="Lax",
+            max_age=900,
+            path="/",
+        )
+        return resp
+
+    @app.post("/login")
+    def login_post() -> tuple[Response, int] | Response:
+        if not config.auth_enabled:
+            return redirect("/")
+
+        form_csrf = request.form.get("csrf_token", "")
+        cookie_csrf = request.cookies.get(LOGIN_CSRF_COOKIE_NAME, "")
+        if not form_csrf or not cookie_csrf or not hmac.compare_digest(form_csrf, cookie_csrf):
+            next_csrf = secrets.token_hex(24)
+            html = render_template_string(
+                LOGIN_HTML,
+                error_message="Session verification failed. Please try signing in again.",
+                csrf_token=next_csrf,
+            )
+            resp = Response(html, status=403, mimetype="text/html")
+            resp.set_cookie(
+                LOGIN_CSRF_COOKIE_NAME,
+                next_csrf,
+                httponly=True,
+                secure=config.cookie_secure,
+                samesite="Lax",
+                max_age=900,
+                path="/",
+            )
+            return resp
+
+        client_ip = extract_client_ip(
+            request.remote_addr,
+            request.headers.get("X-Forwarded-For"),
+            config.trusted_proxy_count,
+        )
+        ok, err_code, session_info = auth_manager.authenticate(
+            username=request.form.get("username", ""),
+            password=request.form.get("password", ""),
+            client_ip=client_ip,
+        )
+        if not ok or session_info is None:
+            next_csrf = secrets.token_hex(24)
+            status_code = 429 if err_code == "rate_limited" else 401
+            msg = (
+                "Too many failed attempts. Please wait 15 minutes before retrying."
+                if err_code == "rate_limited"
+                else "Invalid username or password."
+            )
+            html = render_template_string(LOGIN_HTML, error_message=msg, csrf_token=next_csrf)
+            resp = Response(html, status=status_code, mimetype="text/html")
+            resp.set_cookie(
+                LOGIN_CSRF_COOKIE_NAME,
+                next_csrf,
+                httponly=True,
+                secure=config.cookie_secure,
+                samesite="Lax",
+                max_age=900,
+                path="/",
+            )
+            return resp
+
+        resp = redirect("/")
+        resp.set_cookie(
+            SESSION_COOKIE_NAME,
+            session_info["raw_token"],
+            httponly=True,
+            secure=config.cookie_secure,
+            samesite="Lax",
+            max_age=config.session_ttl_seconds,
+            path="/",
+        )
+        resp.delete_cookie(LOGIN_CSRF_COOKIE_NAME, path="/")
+        return resp
+
+    @app.post("/logout")
+    def logout_post() -> Response:
+        if config.auth_enabled:
+            session = getattr(g, "auth_session", None)
+            form_csrf = request.form.get("csrf_token", "")
+            if not session or not form_csrf or not hmac.compare_digest(form_csrf, session["csrf_token"]):
+                return Response("Forbidden", status=403, mimetype="text/plain")
+            auth_manager.revoke_session(request.cookies.get(SESSION_COOKIE_NAME))
+        resp = redirect("/login")
+        resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return resp
 
     @app.get("/")
     def index() -> Response:
-        return Response(render_template_string(DASHBOARD_HTML), mimetype="text/html")
+        session = getattr(g, "auth_session", None)
+        html = render_template_string(
+            DASHBOARD_HTML,
+            auth_enabled=config.auth_enabled,
+            csrf_token=session["csrf_token"] if session else "",
+            username=session["username"] if session else config.dashboard_username,
+        )
+        return Response(html, mimetype="text/html")
 
     @app.get("/healthz")
     def healthz() -> tuple[Response, int]:
@@ -559,6 +481,11 @@ def create_app(
             collector_ok = collector.running and (last_age is None or last_age <= max_allowed_age)
 
         healthy = db_ok and collector_ok
+        if config.auth_enabled:
+            authed = auth_manager.verify_session(request.cookies.get(SESSION_COOKIE_NAME)) is not None
+            if not authed:
+                return jsonify({"ok": healthy}), (200 if healthy else 503)
+
         payload = {
             "ok": healthy,
             "execution_mode": config.execution_mode,

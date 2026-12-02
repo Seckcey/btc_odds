@@ -1,0 +1,178 @@
+function fmt(v, fallback = "--") {
+  return (v === null || v === undefined || v === "") ? fallback : String(v);
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function kvHtml(rows) {
+  return rows
+    .map(([k, v, cls]) => `<div class="k">${escapeHtml(k)}</div><div class="v ${escapeHtml(cls || "")}">${escapeHtml(fmt(v))}</div>`)
+    .join("");
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/status", { cache: "no-store", credentials: "same-origin" });
+    if (res.status === 401) {
+      window.location.assign("/login");
+      return;
+    }
+    const d = await res.json();
+    const m = d.measured;
+    const c = m.collector;
+    const mk = m.active_market;
+    const bk = m.latest_book;
+    const ws = d.unavailable_or_pending.authenticated_websocket;
+
+    document.getElementById("clock-line").textContent =
+      `Local (${d.config.display_timezone}): ${fmt(d.timestamps.now_local)}  |  UTC: ${fmt(d.timestamps.now_utc)}`;
+
+    const badges = [
+      `<span class="badge info">SERIES: ${escapeHtml(d.config.series_ticker)} ONLY</span>`,
+      `<span class="badge good">MODE: ${escapeHtml(d.config.execution_mode.toUpperCase())}</span>`,
+      `<span class="badge ${c.running ? "good" : "warn"}">REST POLLER: ${c.running ? "RUNNING" : "IDLE"}</span>`,
+      `<span class="badge ${ws.enabled ? "good" : "warn"}">AUTH WS / BRTI: ${escapeHtml(ws.state.toUpperCase())}</span>`,
+    ];
+    document.getElementById("status-badges").innerHTML = badges.join("");
+
+    document.getElementById("active-market-kv").innerHTML = kvHtml([
+      ["Active Ticker", mk ? mk.ticker : "No open window"],
+      ["Official Strike", mk && mk.floor_strike !== null ? "$" + mk.floor_strike : "--"],
+      ["Comparator / Precision", mk ? `${mk.strike_type || "--"} (round ${mk.round_digits || "2"})` : "--"],
+      ["Window Open (PT)", mk ? mk.open_time_local : "--"],
+      ["Window Close (PT)", mk ? mk.close_time_local : "--"],
+      ["Seconds to Close", mk && mk.seconds_to_close !== null ? mk.seconds_to_close.toFixed(1) + "s" : "--"],
+      ["YES Bid / Ask", bk ? `${fmt(bk.yes.bid_dollars)} (${fmt(bk.yes.bid_size_contracts)}) / ${fmt(bk.yes.ask_dollars)} (${fmt(bk.yes.ask_size_contracts)})` : "--"],
+      ["NO Bid / Ask", bk ? `${fmt(bk.no.bid_dollars)} (${fmt(bk.no.bid_size_contracts)}) / ${fmt(bk.no.ask_dollars)} (${fmt(bk.no.ask_size_contracts)})` : "--"],
+      ["YES Spread", bk ? fmt(bk.yes.spread_dollars) : "--"],
+      ["Total Bid Depth (YES / NO)", bk ? `${fmt(bk.yes.bid_depth_contracts)} / ${fmt(bk.no.bid_depth_contracts)}` : "--"],
+      ["Crossed / Gap Flag", bk ? `${bk.crossed_book} / ${bk.degraded_gap_detected}` : "--"],
+    ]);
+
+    document.getElementById("health-kv").innerHTML = kvHtml([
+      ["Polls (session)", c.polls_completed],
+      ["Valid Books (session / total)", `${c.valid_books_session} / ${m.storage.valid_books_total}`],
+      ["Last Receipt (PT)", c.last_poll_completed_local],
+      ["Last Poll Age", c.last_poll_age_seconds !== null ? c.last_poll_age_seconds.toFixed(1) + "s" : "--"],
+      ["Median / Max Book Latency", `${fmt(m.storage.recent_200_book_latency_ms_median)} ms / ${fmt(m.storage.recent_200_book_latency_ms_max)} ms`],
+      ["Exchange Quote Timestamp", "Unavailable over public REST", "warn-text"],
+      ["Deduplicated Public Trades", m.storage.public_trades_total],
+      ["BRTI Observations", m.storage.brti_observations_total],
+      ["Errors (session / health total)", `${c.errors_session} / ${m.storage.health_warnings_and_errors_total}`],
+    ]);
+
+    document.getElementById("limitations-list").innerHTML =
+      d.limitations.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+
+    const fr = d.hypothetical_arithmetic.latest_100_contract_friction;
+    if (!fr || (!fr.yes && !fr.no)) {
+      document.getElementById("friction-table-wrap").innerHTML = `<div class="muted">Waiting for first live book observation...</div>`;
+    } else {
+      const rows = [fr.yes, fr.no].filter(Boolean);
+      document.getElementById("friction-table-wrap").innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>Side</th><th class="num">Ask</th><th class="num">Cost C</th>
+              <th class="num">1.03*C</th><th class="num">+3% Bid</th>
+              <th class="num">Move / Ticks</th><th class="num">Immed Drag</th><th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((r) => `
+              <tr>
+                <td>${escapeHtml(r.side.toUpperCase())}</td>
+                <td class="num">${escapeHtml(fmt(r.best_ask_dollars))}</td>
+                <td class="num">$${escapeHtml(fmt(r.committed_cash_C_usd))}</td>
+                <td class="num">$${escapeHtml(fmt(r.required_net_proceeds_usd))}</td>
+                <td class="num">${escapeHtml(fmt(r.first_qualifying_grid_bid, "UNREACHABLE"))}</td>
+                <td class="num">${r.required_bid_move_dollars ? "+" + escapeHtml(r.required_bid_move_dollars) + " (" + escapeHtml(r.ticks_above_best_bid) + "t)" : "--"}</td>
+                <td class="num">${r.immediate_liquidation_drag ? (Number(r.immediate_liquidation_drag) * 100).toFixed(2) + "%" : "--"}</td>
+                <td>${r.eligible_for_study_entry ? '<span class="ok">ELIGIBLE</span>' : '<span class="warn-text">' + escapeHtml(r.ineligible_reasons.join(", ")) + "</span>"}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    }
+
+    const cnt = d.statistical_counters;
+    document.getElementById("counters-kv").innerHTML = kvHtml([
+      ["Model Evaluations", cnt.model_evaluations],
+      ["Paper Orders Submitted", cnt.orders_submitted],
+      ["Paper Fills Recorded", cnt.fills_recorded],
+      ["Contracts Traded", cnt.contracts_traded],
+      ["Completed Position Episodes", cnt.completed_position_episodes],
+      ["Distinct Live Markets Observed", cnt.distinct_markets_observed],
+    ]);
+
+    const h = d.historical_provenance;
+    const p = d.parquet_analytics;
+    const hSum = h && h.summary ? h.summary : null;
+    document.getElementById("historical-kv").innerHTML = kvHtml([
+      ["Manifest Files Verified", h ? `${h.files_verified} (${h.manifest_verified ? "OK" : "FAIL"})` : "Not imported"],
+      ["Historical Settled Markets", hSum ? hSum.total_unique_settled_records : 0],
+      ["Apr-Nov Study / Missing Slots", hSum ? `${hSum.study_rows} / ${hSum.missing_grid_slots} across ${hSum.gap_runs} gaps` : "--"],
+      ["Flagged Anomalies", hSum ? JSON.stringify(hSum.anomaly_counts) : "--"],
+      ["Descriptive Minute Candles", m.storage.minute_candles_descriptive_total + " (non-executable)"],
+      ["Excluded Legacy Coinbase Rows", hSum ? hSum.excluded_legacy_coinbase_rows : 0],
+      ["Live Settled Windows Captured", m.storage.markets_live_settled],
+      ["Parquet / DuckDB", p ? `pyarrow=${p.pyarrow_available}, duckdb=${p.duckdb_available}, finalized=${p.finalized_market_partitions || 0}` : "--"],
+    ]);
+
+    const trades = m.recent_trades || [];
+    document.getElementById("trades-wrap").innerHTML = trades.length ? `
+      <table>
+        <thead><tr><th>Time (PT)</th><th>Ticker</th><th>Taker</th><th class="num">YES</th><th class="num">Qty</th></tr></thead>
+        <tbody>${trades.slice(0, 8).map((t) => `
+          <tr>
+            <td>${escapeHtml(fmt(t.created_time_local))}</td>
+            <td>${escapeHtml(t.ticker.replace("KXBTC15M-", ""))}</td>
+            <td>${escapeHtml(fmt(t.taker_side))}</td>
+            <td class="num">${escapeHtml(t.yes_price_dollars)}</td>
+            <td class="num">${escapeHtml(t.count_fp)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>` : `<div class="muted">No public trades recorded yet.</div>`;
+
+    const settled = m.recent_settled_markets || [];
+    document.getElementById("settled-wrap").innerHTML = settled.length ? `
+      <table>
+        <thead><tr><th>Ticker</th><th>Close (PT)</th><th class="num">Strike</th><th class="num">Exp</th><th>Result</th></tr></thead>
+        <tbody>${settled.slice(0, 8).map((s) => `
+          <tr>
+            <td>${escapeHtml(s.ticker.replace("KXBTC15M-", ""))}</td>
+            <td>${escapeHtml(fmt(s.close_time_local))}</td>
+            <td class="num">${escapeHtml(fmt(s.floor_strike_text))}</td>
+            <td class="num">${escapeHtml(fmt(s.expiration_value_text))}</td>
+            <td>${escapeHtml(s.result.toUpperCase())}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>` : `<div class="muted">No settled records yet.</div>`;
+
+    const events = m.recent_health_events || [];
+    document.getElementById("events-wrap").innerHTML = events.length ? `
+      <table>
+        <thead><tr><th>Time (PT)</th><th>Severity</th><th>Type</th><th>Message</th></tr></thead>
+        <tbody>${events.slice(0, 8).map((e) => `
+          <tr>
+            <td>${escapeHtml(fmt(e.created_at_local))}</td>
+            <td>${escapeHtml(e.severity)}</td>
+            <td>${escapeHtml(e.event_type)}</td>
+            <td>${escapeHtml(e.message)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>` : `<div class="muted">No events recorded yet.</div>`;
+  } catch (err) {
+    document.getElementById("clock-line").textContent = "Error loading /api/status: " + err;
+  }
+}
+
+refresh();
+setInterval(refresh, 3000);

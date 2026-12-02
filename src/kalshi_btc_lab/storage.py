@@ -298,6 +298,25 @@ class OperationalStore:
                     files_verified INTEGER NOT NULL,
                     summary_json TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS auth_sessions (
+                    session_token_hash TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    csrf_token TEXT NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    expires_at_utc TEXT NOT NULL,
+                    client_ip TEXT,
+                    revoked INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at_utc);
+
+                CREATE TABLE IF NOT EXISTS auth_login_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    client_ip TEXT NOT NULL,
+                    attempted_at_epoch INTEGER NOT NULL,
+                    succeeded INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_auth_attempts_ip_time ON auth_login_attempts(client_ip, attempted_at_epoch);
                 """
             )
             now = utc_iso()
@@ -846,6 +865,69 @@ class OperationalStore:
                 (ticker,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def create_auth_session(
+        self,
+        *,
+        session_token_hash: str,
+        username: str,
+        csrf_token: str,
+        created_at_utc: str,
+        expires_at_utc: str,
+        client_ip: str | None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO auth_sessions (
+                    session_token_hash, username, csrf_token, created_at_utc, expires_at_utc, client_ip, revoked
+                ) VALUES (?, ?, ?, ?, ?, ?, 0)
+                """,
+                (session_token_hash, username, csrf_token, created_at_utc, expires_at_utc, client_ip),
+            )
+            self._conn.commit()
+
+    def get_valid_auth_session(self, session_token_hash: str, now_utc: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT session_token_hash, username, csrf_token, created_at_utc, expires_at_utc, client_ip
+                FROM auth_sessions
+                WHERE session_token_hash = ? AND revoked = 0 AND expires_at_utc > ?
+                """,
+                (session_token_hash, now_utc),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def revoke_auth_session(self, session_token_hash: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE auth_sessions SET revoked = 1 WHERE session_token_hash = ?",
+                (session_token_hash,),
+            )
+            self._conn.commit()
+
+    def record_login_attempt(self, *, client_ip: str, attempted_at_epoch: int, succeeded: bool) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO auth_login_attempts (client_ip, attempted_at_epoch, succeeded)
+                VALUES (?, ?, ?)
+                """,
+                (client_ip, attempted_at_epoch, int(succeeded)),
+            )
+            self._conn.commit()
+
+    def count_recent_failed_logins(self, client_ip: str, since_epoch: int) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) FROM auth_login_attempts
+                WHERE client_ip = ? AND attempted_at_epoch >= ? AND succeeded = 0
+                """,
+                (client_ip, since_epoch),
+            ).fetchone()
+            return int(row[0]) if row else 0
 
     def iter_table_rows(self, table: str) -> list[dict[str, Any]]:
         allowed = {
