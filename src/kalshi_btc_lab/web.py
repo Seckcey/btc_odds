@@ -347,7 +347,7 @@ def create_app(
         g.auth_session = None
         if not config.auth_enabled:
             return None
-        if request.path in ("/healthz", "/login", "/static/login.css"):
+        if request.path in ("/healthz", "/login", "/static/login.css", "/favicon.ico"):
             return None
         session = auth_manager.verify_session(request.cookies.get(SESSION_COOKIE_NAME))
         if session is not None:
@@ -370,13 +370,21 @@ def create_app(
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response("", status=204, mimetype="image/x-icon")
+
     @app.get("/login")
     def login_get() -> Response:
         if config.auth_enabled:
             existing = auth_manager.verify_session(request.cookies.get(SESSION_COOKIE_NAME))
             if existing is not None:
                 return redirect("/")
-        csrf = secrets.token_hex(24)
+        existing_csrf = request.cookies.get(LOGIN_CSRF_COOKIE_NAME, "")
+        if len(existing_csrf) == 48 and all(ch in "0123456789abcdef" for ch in existing_csrf):
+            csrf = existing_csrf
+        else:
+            csrf = secrets.token_hex(24)
         html = render_template_string(LOGIN_HTML, error_message=None, csrf_token=csrf)
         resp = Response(html, mimetype="text/html")
         resp.set_cookie(

@@ -417,6 +417,10 @@ case "${cmd}" in
     set_kalshi_key "$@"
     ;;
   reset-password)
+    curr_user="$(grep -E '^DASHBOARD_USERNAME=' "${SECRETS_DIR}/runtime.env" 2>/dev/null | head -n 1 | cut -d= -f2- || echo 'admin')"
+    curr_user="${curr_user:-admin}"
+    read -r -p "New dashboard username [${curr_user}]: " new_user
+    new_user="${new_user:-${curr_user}}"
     read -r -s -p "New dashboard password (min 12 chars): " p1
     echo ""
     if [ "${#p1}" -lt 12 ]; then
@@ -435,17 +439,22 @@ case "${cmd}" in
       scrypt:*) ;;
       *) echo "ERROR: Failed to generate scrypt hash." >&2; exit 1 ;;
     esac
-    python3 - "${SECRETS_DIR}/runtime.env" "${new_hash}" <<'PY'
+    python3 - "${SECRETS_DIR}/runtime.env" "${new_user}" "${new_hash}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-h = sys.argv[2]
-lines = [ln for ln in p.read_text().splitlines() if not ln.startswith("DASHBOARD_PASSWORD_HASH=")]
+u = sys.argv[2].strip()
+h = sys.argv[3]
+lines = [
+    ln for ln in p.read_text().splitlines()
+    if not ln.startswith("DASHBOARD_USERNAME=") and not ln.startswith("DASHBOARD_PASSWORD_HASH=")
+]
+lines.append(f"DASHBOARD_USERNAME={u}")
 lines.append(f"DASHBOARD_PASSWORD_HASH='{h}'")
 p.write_text("\n".join(lines) + "\n")
 PY
     chmod 600 "${SECRETS_DIR}/runtime.env"
     compose up -d --force-recreate collector
-    echo "Password updated and active sessions remain in SQLite."
+    echo "Updated dashboard login for user '${new_user}'."
     ;;
   update)
     git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" pull --ff-only
@@ -463,7 +472,7 @@ Usage: kalshi-lab <command>
   replay              Run incremental L2 first-passage replay on collected windows
   set-domain <host>   Switch from IP-only TLS to a real domain with Let's Encrypt HTTPS
   set-kalshi-key      Install a read-only Kalshi API Key ID + PEM private key for WS/BRTI
-  reset-password      Set a new dashboard password in runtime.env
+  reset-password      Change dashboard username and/or password in runtime.env
   update              Pull latest main branch from GitHub, rebuild, and restart
 USAGE
     ;;

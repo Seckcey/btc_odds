@@ -171,3 +171,33 @@ def test_login_brute_force_rate_limit(tmp_path: Path) -> None:
         assert res_other_ip.status_code == 302
     finally:
         store.close()
+
+
+def test_browser_favicon_and_multitab_login_do_not_clobber_csrf_cookie(tmp_path: Path) -> None:
+    cfg, store, app = _make_auth_app(tmp_path)
+    try:
+        client = app.test_client()
+
+        tab1 = client.get("/login")
+        assert tab1.status_code == 200
+        csrf_tab1 = _extract_csrf(tab1.data)
+
+        # Chrome automatic /favicon.ico fetch must not 302 -> /login or overwrite CSRF cookie
+        fav = client.get("/favicon.ico")
+        assert fav.status_code == 204
+
+        # Opening /login in a second tab must not invalidate tab 1's CSRF token
+        tab2 = client.get("/login")
+        assert tab2.status_code == 200
+        csrf_tab2 = _extract_csrf(tab2.data)
+        assert csrf_tab2 == csrf_tab1
+
+        ok = client.post(
+            "/login",
+            data={"username": "admin", "password": "correct-horse-battery-staple-99", "csrf_token": csrf_tab1},
+        )
+        assert ok.status_code == 302
+        assert ok.headers["Location"].endswith("/")
+        assert client.get("/api/status").status_code == 200
+    finally:
+        store.close()
