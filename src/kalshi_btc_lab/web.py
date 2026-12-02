@@ -19,6 +19,7 @@ from .auth import (
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
+from .replay import run_recorded_l2_replay
 from .storage import OperationalStore
 from .time_utils import format_local, parse_utc, utc_iso, utc_now
 
@@ -536,5 +537,9 @@ def create_app(
                 "health_events": store.get_recent_health_events(limit=limit),
             }
         )
+
+    @app.get("/api/replay-summary")
+    def api_replay_summary() -> Response:
+        return jsonify(run_recorded_l2_replay(store=store, raw_dir=config.raw_dir))
 
     return app

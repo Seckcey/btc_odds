@@ -23,6 +23,7 @@ from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
 from .economics import DEFAULT_TAPERED_PRICE_RANGES, minimum_exit_grid_bid, net_buy_cost, net_sell_proceeds
 from .importer import import_research_package
+from .replay import run_recorded_l2_replay
 from .storage import OperationalStore, RawEventWriter
 from .web import create_app
 
@@ -208,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     hp = sub.add_parser("hash-password", help="Generate scrypt password hash for DASHBOARD_PASSWORD_HASH")
     hp.add_argument("--stdin", action="store_true", help="Read plaintext password from stdin")
     sub.add_parser("generate-secret", help="Generate a 64-hex-char secret for DASHBOARD_SESSION_SECRET")
+    sub.add_parser("run-replay", help="Run deterministic Phase B L2 replay on recorded settled markets")
 
     args = parser.parse_args(argv)
     if args.command == "hash-password":
@@ -236,6 +238,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_collect_once(config)
     if args.command == "friction-report":
         return cmd_friction_report(Decimal(args.contracts))
+    if args.command == "run-replay":
+        store = OperationalStore(config.db_path)
+        try:
+            summary = run_recorded_l2_replay(store=store, raw_dir=config.raw_dir)
+            print(json.dumps(summary, indent=2))
+            return 0
+        finally:
+            store.close()
     return 1
 
 

@@ -317,6 +317,39 @@ class OperationalStore:
                     succeeded INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_auth_attempts_ip_time ON auth_login_attempts(client_ip, attempted_at_epoch);
+
+                CREATE TABLE IF NOT EXISTS paper_orders (
+                    intent_id TEXT PRIMARY KEY,
+                    experiment_id TEXT NOT NULL,
+                    episode_id TEXT NOT NULL,
+                    ticker TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    side_action TEXT NOT NULL,
+                    requested_qty TEXT NOT NULL,
+                    filled_qty TEXT NOT NULL DEFAULT '0',
+                    limit_price TEXT,
+                    state TEXT NOT NULL,
+                    submitted_at_utc TEXT NOT NULL,
+                    arrival_due_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    details_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS coordinator_decisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    experiment_id TEXT NOT NULL,
+                    coordinator_version TEXT NOT NULL,
+                    ticker TEXT NOT NULL,
+                    decision_utc TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    side TEXT,
+                    skip_reason TEXT,
+                    p_target REAL,
+                    expected_net_return REAL,
+                    details_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_coord_decisions_time ON coordinator_decisions(id DESC);
                 """
             )
             now = utc_iso()
@@ -928,6 +961,178 @@ class OperationalStore:
                 (client_ip, since_epoch),
             ).fetchone()
             return int(row[0]) if row else 0
+
+    def increment_counter(self, counter_name: str, delta: int = 1) -> None:
+        if delta == 0:
+            return
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE system_counters
+                SET value = value + ?, updated_at_utc = ?
+                WHERE counter_name = ?
+                """,
+                (delta, utc_iso(), counter_name),
+            )
+            self._conn.commit()
+
+    def register_experiment(
+        self,
+        *,
+        experiment_id: str,
+        name: str,
+        phase: str,
+        status: str,
+        config_dict: dict[str, Any],
+        notes: str,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO experiment_registry
+                    (experiment_id, name, phase, status, created_at_utc, config_json, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (experiment_id, name, phase, status, utc_iso(), json.dumps(config_dict), notes),
+            )
+            self._conn.commit()
+
+    def upsert_paper_order(self, order: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO paper_orders (
+                    intent_id, experiment_id, episode_id, ticker, side, side_action,
+                    requested_qty, filled_qty, limit_price, state,
+                    submitted_at_utc, arrival_due_utc, updated_at_utc, reason, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(intent_id) DO UPDATE SET
+                    filled_qty = excluded.filled_qty,
+                    state = excluded.state,
+                    updated_at_utc = excluded.updated_at_utc,
+                    details_json = excluded.details_json
+                """,
+                (
+                    order["intent_id"],
+                    order["experiment_id"],
+                    order["episode_id"],
+                    order["ticker"],
+                    order["side"],
+                    order["side_action"],
+                    order["requested_qty"],
+                    order["filled_qty"],
+                    order.get("limit_price"),
+                    order["state"],
+                    order["submitted_at_utc"],
+                    order["arrival_due_utc"],
+                    order["updated_at_utc"],
+                    order["reason"],
+                    json.dumps(order.get("details", {})),
+                ),
+            )
+            self._conn.commit()
+
+    def upsert_paper_episode(self, ep: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO paper_episodes (
+                    episode_id, experiment_id, ticker, side, state,
+                    opened_at_utc, closed_at_utc, committed_cash_usd,
+                    realized_net_proceeds_usd, open_quantity, total_fees_usd,
+                    exit_reason, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(episode_id) DO UPDATE SET
+                    state = excluded.state,
+                    closed_at_utc = excluded.closed_at_utc,
+                    committed_cash_usd = excluded.committed_cash_usd,
+                    realized_net_proceeds_usd = excluded.realized_net_proceeds_usd,
+                    open_quantity = excluded.open_quantity,
+                    total_fees_usd = excluded.total_fees_usd,
+                    exit_reason = excluded.exit_reason,
+                    details_json = excluded.details_json
+                """,
+                (
+                    ep["episode_id"],
+                    ep["experiment_id"],
+                    ep["ticker"],
+                    ep["side"],
+                    ep["state"],
+                    ep["opened_at_utc"],
+                    ep.get("closed_at_utc"),
+                    ep["committed_cash_usd"],
+                    ep["realized_net_proceeds_usd"],
+                    ep["open_quantity"],
+                    ep["total_fees_usd"],
+                    ep.get("exit_reason"),
+                    json.dumps(ep.get("details", {})),
+                ),
+            )
+            self._conn.commit()
+
+    def get_recent_paper_episodes(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM paper_episodes ORDER BY opened_at_utc DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                item = dict(r)
+                item["details"] = json.loads(item.pop("details_json"))
+                out.append(item)
+            return out
+
+    def insert_coordinator_decision(self, row: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO coordinator_decisions (
+                    experiment_id, coordinator_version, ticker, decision_utc,
+                    action, side, skip_reason, p_target, expected_net_return, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["experiment_id"],
+                    row["coordinator_version"],
+                    row["ticker"],
+                    row["decision_utc"],
+                    row["action"],
+                    row.get("side"),
+                    row.get("skip_reason"),
+                    row.get("p_target"),
+                    row.get("expected_net_return"),
+                    json.dumps(row.get("details", {})),
+                ),
+            )
+            self._conn.commit()
+
+    def get_recent_coordinator_decisions(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM coordinator_decisions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                item = dict(r)
+                item["details"] = json.loads(item.pop("details_json"))
+                out.append(item)
+            return out
+
+    def get_recent_settled_for_features(self, before_utc: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT ticker, open_time, close_time, settlement_ts, result
+                FROM markets
+                WHERE close_time IS NOT NULL AND close_time <= ?
+                ORDER BY close_time DESC
+                LIMIT ?
+                """,
+                (before_utc, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def iter_table_rows(self, table: str) -> list[dict[str, Any]]:
         allowed = {
