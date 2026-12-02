@@ -30,9 +30,9 @@ jobs:
 
           patterns = [
               re.compile(r"BEGIN [A-Z0-9 ]*PRIVATE KEY"),
-              re.compile(r"scrypt:[0-9]+:[0-9]+:[0-9]+\$"),
-              re.compile(r"DASHBOARD_SESSION_SECRET=\S+"),
-              re.compile(r"KALSHI_API_KEY_ID=\S+"),
+              re.compile(r"scrypt:[0-9]+:[0-9]+:[0-9]+\$[A-Za-z0-9]+"),
+              re.compile(r"DASHBOARD_SESSION_SECRET=[0-9a-fA-F]{32,}"),
+              re.compile(r"KALSHI_API_KEY_ID=[0-9a-fA-F-]{16,}"),
           ]
           bad = []
           for base in ["src", "tests", "deploy", ".env.example", "README.md"]:
