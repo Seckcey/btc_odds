@@ -9,8 +9,5 @@
 		max_size 1MB
 	}
 
-	reverse_proxy collector:8000 {
-		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-For {remote_host}
-	}
+	reverse_proxy collector:8000
 }

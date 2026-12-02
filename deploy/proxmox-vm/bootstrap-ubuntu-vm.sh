@@ -145,8 +145,35 @@ fi
 write_caddy_config() {
   local dom="$1"
   if [ -z "${dom}" ] || [ "${dom}" = ":443" ]; then
-    cat <<'EOF' > "${CADDY_DIR}/Caddyfile"
-:443 {
+    local primary_ip=""
+    local host_short=""
+    local site_addrs=""
+    local ip=""
+    for ip in $(hostname -I 2>/dev/null || true); do
+      case "${ip}" in
+        *.*)
+          site_addrs="${site_addrs}https://${ip}, "
+          if [ -z "${primary_ip}" ]; then
+            primary_ip="${ip}"
+          fi
+          case "${ip}" in
+            100.*) primary_ip="${ip}" ;;
+          esac
+          ;;
+      esac
+    done
+    primary_ip="${primary_ip:-127.0.0.1}"
+    host_short="$(hostname -s 2>/dev/null || true)"
+    site_addrs="${site_addrs}https://127.0.0.1, https://localhost"
+    if [ -n "${host_short}" ] && [ "${host_short}" != "localhost" ]; then
+      site_addrs="${site_addrs}, https://${host_short}"
+    fi
+    cat <<EOF > "${CADDY_DIR}/Caddyfile"
+{
+	default_sni ${primary_ip}
+}
+
+${site_addrs} {
 	tls internal
 	encode gzip zstd
 
@@ -154,10 +181,7 @@ write_caddy_config() {
 		max_size 1MB
 	}
 
-	reverse_proxy collector:8000 {
-		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-For {remote_host}
-	}
+	reverse_proxy collector:8000
 }
 EOF
     cat <<'EOF' > "${APP_DIR}/deploy/proxmox-vm/.env"
