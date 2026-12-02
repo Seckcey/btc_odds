@@ -119,6 +119,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 <div class="grid">
   <section class="card">
+    <h2>Coordinator &amp; Shadow Paper Policy <span class="tag">PHASE C BASELINE</span></h2>
+    <div class="kv" id="coordinator-kv"></div>
+  </section>
+
+  <section class="card">
+    <h2>Recorded L2 First-Passage Replay <span class="tag">PHASE B EMPIRICAL</span></h2>
+    <div id="replay-wrap"><div class="muted">Loading L2 replay summary...</div></div>
+  </section>
+</div>
+
+<div class="grid">
+  <section class="card">
     <h2>Historical Import &amp; Storage Audit <span class="tag">PROVENANCE + PARQUET</span></h2>
     <div class="kv" id="historical-kv"></div>
   </section>
@@ -154,6 +166,7 @@ def build_status_payload(
     parquet_analytics: ParquetAnalytics,
     collector: PublicRestCollector | None = None,
     ws_adapter: KalshiWebSocketAdapter | None = None,
+    coordinator: Any | None = None,
 ) -> dict[str, Any]:
     """Assemble provenance-separated telemetry payload for /api/status."""
     now_dt = utc_now()
@@ -292,6 +305,11 @@ def build_status_payload(
             },
         },
         "statistical_counters": counters,
+        "coordinator": coordinator.status_dict() if coordinator is not None else {
+            "latest_decision": None,
+            "recent_decisions": store.get_recent_coordinator_decisions(limit=12),
+            "recent_paper_episodes": store.get_recent_paper_episodes(limit=12),
+        },
         "historical_provenance": import_audit,
         "parquet_analytics": parquet_analytics.last_status,
         "unavailable_or_pending": {
@@ -318,6 +336,7 @@ def create_app(
     parquet_analytics: ParquetAnalytics,
     collector: PublicRestCollector | None = None,
     ws_adapter: KalshiWebSocketAdapter | None = None,
+    coordinator: Any | None = None,
 ) -> Flask:
     """Create the hardened Flask application serving authentication, dashboard, and telemetry API."""
     app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -509,6 +528,7 @@ def create_app(
                 parquet_analytics=parquet_analytics,
                 collector=collector,
                 ws_adapter=ws_adapter,
+                coordinator=coordinator,
             )
         )
 

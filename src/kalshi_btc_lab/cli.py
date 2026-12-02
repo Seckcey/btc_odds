@@ -21,6 +21,7 @@ from .auth import hash_password
 from .collectors.public_poller import PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
+from .coordinator import StrategyCoordinator
 from .economics import DEFAULT_TAPERED_PRICE_RANGES, minimum_exit_grid_bid, net_buy_cost, net_sell_proceeds
 from .importer import import_research_package
 from .replay import run_recorded_l2_replay
@@ -57,12 +58,14 @@ def cmd_collect_once(config: LabConfig) -> int:
     raw = RawEventWriter(config.raw_dir, session_id)
     analytics = ParquetAnalytics(config.parquet_dir)
     store.start_session(session_id, config.execution_mode, "public_rest", config.to_public_dict())
+    coordinator = StrategyCoordinator(store=store)
     collector = PublicRestCollector(
         config=config,
         store=store,
         raw_writer=raw,
         parquet_analytics=analytics,
         session_id=session_id,
+        coordinator=coordinator,
     )
 
     async def _run() -> dict:
@@ -127,12 +130,14 @@ def cmd_serve(config: LabConfig) -> int:
         "public_rest+ws_if_configured",
         config.to_public_dict(),
     )
+    coordinator = StrategyCoordinator(store=store)
     collector = PublicRestCollector(
         config=config,
         store=store,
         raw_writer=raw,
         parquet_analytics=analytics,
         session_id=session_id,
+        coordinator=coordinator,
     )
     ws_adapter = KalshiWebSocketAdapter(
         config=config,
@@ -169,6 +174,7 @@ def cmd_serve(config: LabConfig) -> int:
         parquet_analytics=analytics,
         collector=collector,
         ws_adapter=ws_adapter,
+        coordinator=coordinator,
     )
 
     def _handle_signal(signum: int, _frame: object) -> None:

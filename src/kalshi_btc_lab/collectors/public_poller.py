@@ -59,12 +59,14 @@ class PublicRestCollector:
         parquet_analytics: ParquetAnalytics,
         session_id: str,
         client: KalshiPublicClient | None = None,
+        coordinator: Any | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.raw_writer = raw_writer
         self.parquet_analytics = parquet_analytics
         self.session_id = session_id
+        self.coordinator = coordinator
         self.client = client or KalshiPublicClient(
             api_base=config.kalshi_api_base,
             timeout_seconds=config.http_timeout_seconds,
@@ -138,6 +140,16 @@ class PublicRestCollector:
             if str(m.get("ticker", "")).startswith(ALLOWED_SERIES + "-")
         ]
         updated = self.store.upsert_markets(rows)
+        if self.coordinator is not None:
+            for m in markets:
+                tkr = m.get("ticker")
+                res = m.get("result")
+                if tkr and res in ("yes", "no"):
+                    self.coordinator.broker.settle_market(
+                        tkr,
+                        outcome_yes=(res == "yes"),
+                        settled_at_utc=m.get("settlement_ts") or m.get("close_time") or utc_iso(),
+                    )
         self._last_settled_refresh = time.monotonic()
         return updated
 
@@ -339,6 +351,13 @@ class PublicRestCollector:
                         source="kalshi_orderbook",
                         ticker=ticker,
                         message=f"Slow REST orderbook latency: {book_resp['latency_ms']} ms",
+                    )
+                if self.coordinator is not None:
+                    self.coordinator.evaluate_live_tick(
+                        market_meta=selected_market,
+                        book=book_state,
+                        decision_utc=book_resp["received_at_utc"],
+                        poll_latency_ms=book_resp.get("latency_ms"),
                     )
                 obs_summary = book_sum
             else:

@@ -112,6 +112,20 @@ async function refresh() {
       ["Distinct Live Markets Observed", cnt.distinct_markets_observed],
     ]);
 
+    const coord = d.coordinator || {};
+    const ld = coord.latest_decision;
+    const acct = coord.paper_account;
+    const pol = coord.policy;
+    document.getElementById("coordinator-kv").innerHTML = kvHtml([
+      ["Experiment / Version", coord.experiment_id ? `${coord.experiment_id} (${coord.coordinator_version})` : "--"],
+      ["Latest Action / Side", ld ? `${ld.action}${ld.side ? " (" + ld.side.toUpperCase() + ")" : ""}` : "--"],
+      ["Reason / Skip Gate", ld ? fmt(ld.skip_reason, "eligible") : "--"],
+      ["Target Prob / Cons. EV", ld ? `${fmt(ld.p_target)} / ${fmt(ld.expected_net_return)}` : "--"],
+      ["Paper Cash / Available", acct ? `$${acct.cash_balance_usd} / $${acct.available_cash_usd}` : "--"],
+      ["Open Paper Episodes", acct ? acct.open_episodes_count : 0],
+      ["Loss Stop / Max Hold / Buffer", pol ? `${pol.loss_stop_net_roi} / ${pol.max_hold_seconds}s / ${pol.close_buffer_seconds}s` : "--"],
+    ]);
+
     const h = d.historical_provenance;
     const p = d.parquet_analytics;
     const hSum = h && h.summary ? h.summary : null;
@@ -176,3 +190,48 @@ async function refresh() {
 
 refresh();
 setInterval(refresh, 3000);
+
+async function refreshReplay() {
+  try {
+    const res = await fetch("/api/replay-summary", { cache: "no-store", credentials: "same-origin" });
+    if (res.status === 401) {
+      return;
+    }
+    const r = await res.json();
+    const protos = r.protocols || [];
+    const el = document.getElementById("replay-wrap");
+    if (!protos.length || r.settled_l2_markets_available === 0) {
+      el.innerHTML = `<div class="muted">Waiting for completed live L2 market windows (${r.settled_l2_markets_available || 0} available; candles excluded).</div>`;
+      return;
+    }
+    el.innerHTML = `
+      <div class="muted note-sub">Settled L2 markets: ${escapeHtml(r.settled_l2_markets_available)} | Do-nothing control: $0.0000</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Protocol</th><th class="num">Trades</th><th class="num">+3% Hits</th>
+            <th class="num">Stops</th><th class="num">Timeouts</th>
+            <th class="num">Net P&amp;L</th><th class="num">Fees</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${protos.map((p) => `
+            <tr>
+              <td>${escapeHtml(p.protocol)}</td>
+              <td class="num">${escapeHtml(p.completed_trades)}</td>
+              <td class="num">${escapeHtml(p.target_hits)} (${p.target_hit_rate !== null ? (p.target_hit_rate * 100).toFixed(1) + "%" : "--"})</td>
+              <td class="num">${escapeHtml(p.loss_stops)}</td>
+              <td class="num">${escapeHtml(p.time_deadlines)}</td>
+              <td class="num">$${escapeHtml(p.total_net_pnl_usd)}</td>
+              <td class="num">$${escapeHtml(p.total_fees_usd)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    document.getElementById("replay-wrap").innerHTML = `<div class="muted">Replay error: ${escapeHtml(err)}</div>`;
+  }
+}
+
+refreshReplay();
+setInterval(refreshReplay, 30000);

@@ -202,7 +202,7 @@ class LabConfig:
             log_level=(source.get("LOG_LEVEL") or "INFO").strip().upper(),
             auth_enabled=_parse_bool(source.get("AUTH_ENABLED"), True),
             dashboard_username=(source.get("DASHBOARD_USERNAME") or "admin").strip(),
-            dashboard_password_hash=(source.get("DASHBOARD_PASSWORD_HASH") or "").strip() or None,
+            dashboard_password_hash=(source.get("DASHBOARD_PASSWORD_HASH") or "").strip().strip("'\"") or None,
             dashboard_session_secret=(source.get("DASHBOARD_SESSION_SECRET") or "").strip() or None,
             cookie_secure=_parse_bool(source.get("COOKIE_SECURE"), True),
             session_ttl_seconds=int(source.get("SESSION_TTL_SECONDS") or 43200),

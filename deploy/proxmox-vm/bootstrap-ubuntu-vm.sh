@@ -38,7 +38,8 @@ sudo ufw --force enable
 
 echo "==> Creating /srv/kalshi-btc-lab layout..."
 sudo mkdir -p "${APP_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research} "${SECRETS_DIR}" "${CADDY_DIR}"
-sudo chown -R 1000:1000 "${BASE_DIR}"
+sudo chown -R 1000:1000 "${DATA_DIR}"
+sudo chown -R "${USER}:${USER}" "${APP_DIR}" "${SECRETS_DIR}" "${CADDY_DIR}"
 chmod 700 "${SECRETS_DIR}"
 
 if [ ! -d "${APP_DIR}/.git" ]; then
@@ -72,7 +73,7 @@ EXECUTION_MODE=paper_readonly
 KALSHI_SERIES_TICKER=KXBTC15M
 AUTH_ENABLED=true
 DASHBOARD_USERNAME=${ADMIN_USER}
-DASHBOARD_PASSWORD_HASH=${PW_HASH}
+DASHBOARD_PASSWORD_HASH='${PW_HASH}'
 DASHBOARD_SESSION_SECRET=${SESSION_SECRET}
 COOKIE_SECURE=true
 SESSION_TTL_SECONDS=43200
