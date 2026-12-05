@@ -457,52 +457,52 @@ def run_recorded_l2_replay(
             outcomes_cache = {}
 
     proto_sigs = [_protocol_signature(proto) for proto in protocols]
-    loaded_windows: dict[str, tuple[list[tuple[str, OrderBookState]], list[dict[str, Any]]]] = {}
+    per_proto_outcomes: list[list[dict[str, Any]]] = [[] for _ in protocols]
     cache_dirty = False
+    uncached_processed = 0
     active_market_count = 0
 
     parquet_lookup_dir = cache_dir if cache_dir is not None else (raw_dir.parent / "parquet")
     for ticker, mkt, raw_sig in settled_candidates:
         settle_ts = mkt.get("settlement_ts") or ""
         result = mkt.get("result") or ""
-        missing_any = any(
-            f"{ps}|{ticker}|{result}|{settle_ts}|{raw_sig}" not in outcomes_cache
-            for ps in proto_sigs
-        )
-        if missing_any:
+        keys = [f"{ps}|{ticker}|{result}|{settle_ts}|{raw_sig}" for ps in proto_sigs]
+        if any(k not in outcomes_cache for k in keys):
             snaps = load_raw_l2_observations(raw_dir, ticker)
             trades = _load_market_trades_for_replay(store, parquet_lookup_dir, ticker) if snaps else []
-            loaded_windows[ticker] = (snaps, trades)
-
-    results = []
-    for proto, ps in zip(protocols, proto_sigs):
-        outcomes = []
-        valid_markets_for_proto = 0
-        for ticker, mkt, raw_sig in settled_candidates:
-            cache_key = f"{ps}|{ticker}|{mkt.get('result') or ''}|{mkt.get('settlement_ts') or ''}|{raw_sig}"
-            cached = outcomes_cache.get(cache_key)
-            if cached is None:
-                snaps, trades = loaded_windows[ticker]
+            for proto, cache_key in zip(protocols, keys):
+                if cache_key in outcomes_cache:
+                    continue
                 if not snaps:
                     outcomes_cache[cache_key] = {"_empty": True}
-                    cache_dirty = True
-                    continue
-                outcome = replay_market_window(
-                    market_meta=mkt,
-                    snapshots=snaps,
-                    protocol=proto,
-                    trades_for_market=trades,
-                    prior_settled_markets=all_settled_meta,
-                )
-                outcomes_cache[cache_key] = outcome
+                else:
+                    outcomes_cache[cache_key] = replay_market_window(
+                        market_meta=mkt,
+                        snapshots=snaps,
+                        protocol=proto,
+                        trades_for_market=trades,
+                        prior_settled_markets=all_settled_meta,
+                    )
                 cache_dirty = True
-                cached = outcome
+            del snaps, trades
+            uncached_processed += 1
+            if cache_path and cache_dirty and uncached_processed % 25 == 0:
+                _atomic_write_json(cache_path, outcomes_cache)
+
+        market_valid = False
+        for p_idx, cache_key in enumerate(keys):
+            cached = outcomes_cache[cache_key]
             if cached.get("_empty"):
                 continue
-            valid_markets_for_proto += 1
-            outcomes.append(cached)
-        active_market_count = valid_markets_for_proto
-        results.append(summarize_replay_outcomes(proto, outcomes))
+            market_valid = True
+            per_proto_outcomes[p_idx].append(cached)
+        if market_valid:
+            active_market_count += 1
+
+    results = [
+        summarize_replay_outcomes(proto, outs)
+        for proto, outs in zip(protocols, per_proto_outcomes)
+    ]
 
     summary = {
         "generated_at_utc": utc_iso(),
