@@ -139,3 +139,56 @@ def test_coordinator_enters_and_mechanically_exits_at_3pct_and_enforces_reentry_
         assert store.get_counters()["fills_recorded"] == 2
     finally:
         store.close()
+
+
+def test_coordinator_holds_during_transient_unusable_book_without_false_loss_exit(tmp_path: Path) -> None:
+    store = OperationalStore(tmp_path / "lab.sqlite3")
+    try:
+        model = _seed_positive_analogues(55)
+        coord = StrategyCoordinator(store=store, path_model=model, execution_latency_ms=250)
+        ticker = "KXBTC15M-26DEC011800-00"
+        mkt = {
+            "ticker": ticker,
+            "open_time": "2026-12-01T22:45:00Z",
+            "close_time": "2026-12-01T23:00:00Z",
+        }
+        d1 = coord.evaluate_live_tick(
+            market_meta=mkt,
+            book=_book(ticker, "2026-12-01T22:46:00Z", "0.5900", "300.00", "0.4000", "300.00"),
+            decision_utc="2026-12-01T22:46:00Z",
+        )
+        assert d1["action"] == "ENTER"
+
+        d2 = coord.evaluate_live_tick(
+            market_meta=mkt,
+            book=_book(ticker, "2026-12-01T22:46:01Z", "0.5900", "300.00", "0.4000", "300.00"),
+            decision_utc="2026-12-01T22:46:01Z",
+        )
+        assert d2["action"] == "HOLD"
+
+        empty_book = OrderBookState(ticker=ticker, source_mode="rest_snapshot")
+        d3 = coord.evaluate_live_tick(
+            market_meta=mkt,
+            book=empty_book,
+            decision_utc="2026-12-01T22:46:03Z",
+        )
+        assert d3["action"] == "HOLD"
+        assert d3["skip_reason"] == "no_bid_liquidity_holding"
+
+        gap_book = OrderBookState(
+            ticker=ticker,
+            source_mode="rest_snapshot",
+            degraded_gap_detected=True,
+            gap_reason="transient_gap",
+        )
+        d4 = coord.evaluate_live_tick(
+            market_meta=mkt,
+            book=gap_book,
+            decision_utc="2026-12-01T22:46:04Z",
+        )
+        assert d4["action"] == "HOLD"
+        assert d4["skip_reason"] == "unusable_or_crossed_book_holding"
+        assert store.get_counters()["orders_submitted"] == 1
+    finally:
+        store.close()
+

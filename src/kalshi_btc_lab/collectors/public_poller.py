@@ -146,11 +146,18 @@ class PublicRestCollector:
                 tkr = m.get("ticker")
                 res = m.get("result")
                 if tkr and res in ("yes", "no"):
-                    self.coordinator.broker.settle_market(
-                        tkr,
-                        outcome_yes=(res == "yes"),
-                        settled_at_utc=m.get("settlement_ts") or m.get("close_time") or utc_iso(),
-                    )
+                    if hasattr(self.coordinator, "settle_market"):
+                        self.coordinator.settle_market(
+                            tkr,
+                            outcome_yes=(res == "yes"),
+                            settled_at_utc=m.get("settlement_ts") or m.get("close_time") or utc_iso(),
+                        )
+                    else:
+                        self.coordinator.broker.settle_market(
+                            tkr,
+                            outcome_yes=(res == "yes"),
+                            settled_at_utc=m.get("settlement_ts") or m.get("close_time") or utc_iso(),
+                        )
         self._last_settled_refresh = time.monotonic()
         return updated
 
@@ -161,6 +168,17 @@ class PublicRestCollector:
         self.last_poll_started_utc = poll_started_utc
         self.polls_completed += 1
         seq = self.polls_completed
+
+        if (
+            seq == 1
+            and self.coordinator is not None
+            and hasattr(self.coordinator, "refresh_walk_forward_calibration")
+        ):
+            await asyncio.to_thread(
+                self.coordinator.refresh_walk_forward_calibration,
+                raw_dir=self.config.raw_dir,
+                cache_dir=self.config.parquet_dir,
+            )
 
         if time.monotonic() - self._last_series_refresh > 3600.0 or self.series_metadata is None:
             await self.refresh_series_metadata()
@@ -427,6 +445,12 @@ class PublicRestCollector:
                 raw_dir=self.config.raw_dir,
                 cache_dir=self.config.parquet_dir,
             )
+            if self.coordinator is not None and hasattr(self.coordinator, "refresh_walk_forward_calibration"):
+                await asyncio.to_thread(
+                    self.coordinator.refresh_walk_forward_calibration,
+                    raw_dir=self.config.raw_dir,
+                    cache_dir=self.config.parquet_dir,
+                )
             self._last_parquet_refresh = time.monotonic()
 
         self.last_poll_completed_utc = utc_iso()

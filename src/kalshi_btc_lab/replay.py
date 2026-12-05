@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 import random
+import secrets
+import threading
 from typing import Any, Sequence
 
 from .economics import ONE, ZERO, audit_entry_friction
@@ -155,12 +157,14 @@ def replay_market_window(
         execution_latency_ms=protocol.execution_latency_ms,
         order_timeout_ms=max(3000, protocol.execution_latency_ms * 3),
         depth_haircut_fraction=protocol.depth_haircut_fraction,
+        target_roi=protocol.target_roi,
         persist_to_store=False,
     )
 
     episode_id = f"{protocol.name}:{ticker}"
     entered = False
-    exit_triggered = False
+    exit_attempts = 0
+    last_exit_reason: str | None = None
     entry_dt = None
     deadline_dt = None
     entry_features = None
@@ -236,10 +240,15 @@ def replay_market_window(
             continue
 
         # Manage open or filling position
-        if ep is not None and ep_meta is not None and ep_meta["state"] == "open" and ep.open_quantity > ZERO and not exit_triggered:
+        if ep is not None and ep_meta is not None and ep_meta["state"] == "open" and ep.open_quantity > ZERO:
             if broker.active_orders_for_episode(episode_id):
                 continue
-            eval_res = ep.evaluate_liquidation(book.bids_descending(ep.side))
+            if not book.is_usable or book.crossed_book:
+                continue
+            side_bids = book.bids_descending(ep.side)
+            if not side_bids:
+                continue
+            eval_res = ep.evaluate_liquidation(side_bids)
             net_ret = Decimal(eval_res["net_return"])
 
             exit_reason: str | None = None
@@ -249,10 +258,14 @@ def replay_market_window(
                 exit_reason = "loss_stop"
             elif deadline_dt is not None and ts_dt >= deadline_dt:
                 exit_reason = "time_deadline"
+            elif ep.total_sold_qty > ZERO and last_exit_reason is not None:
+                exit_reason = last_exit_reason
 
             if exit_reason is not None:
+                exit_attempts += 1
+                last_exit_reason = exit_reason
                 broker.submit_order_intent(
-                    intent_id=f"{episode_id}:exit",
+                    intent_id=f"{episode_id}:exit:{exit_attempts}",
                     episode_id=episode_id,
                     ticker=ticker,
                     side=ep.side,
@@ -261,7 +274,6 @@ def replay_market_window(
                     submitted_at_utc=ts_utc,
                     reason=exit_reason,
                 )
-                exit_triggered = True
 
     broker.settle_market(ticker, outcome_yes=(result == "yes"), settled_at_utc=market_meta.get("settlement_ts") or market_meta["close_time"])
 
@@ -370,7 +382,7 @@ def summarize_replay_outcomes(protocol: ReplayProtocol, outcomes: Sequence[dict[
 
 def _protocol_signature(p: ReplayProtocol) -> str:
     return (
-        f"{p.name}:{p.contracts}:{p.target_roi}:{p.loss_stop_net_roi}:"
+        f"v2:{p.name}:{p.contracts}:{p.target_roi}:{p.loss_stop_net_roi}:"
         f"{p.max_hold_seconds}:{p.close_buffer_seconds}:{p.max_entry_drag}:"
         f"{p.min_seconds_remaining_to_enter}:{p.execution_latency_ms}:{p.depth_haircut_fraction}"
     )
@@ -382,9 +394,12 @@ def _raw_files_signature(raw_dir: Path, ticker: str) -> str:
     return "|".join(f"{p.parent.parent.name}/{p.name}:{p.stat().st_size}" for p in paths)
 
 
+_REPLAY_CACHE_LOCK = threading.Lock()
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -514,19 +529,20 @@ def get_cached_or_run_replay(
 ) -> dict[str, Any]:
     """Return cached replay summary instantaneously when fresh, otherwise compute & cache incrementally."""
     summary_path = cache_dir / "replay_summary.json"
-    if summary_path.exists():
-        try:
-            cached = json.loads(summary_path.read_text(encoding="utf-8"))
-            gen_dt = parse_utc(cached.get("generated_at_utc"))
-            if gen_dt is not None:
-                now_dt = parse_utc(utc_iso())
-                if now_dt is not None and (now_dt - gen_dt).total_seconds() <= max_age_seconds:
-                    return cached
-        except (OSError, ValueError):
-            pass
-    return run_recorded_l2_replay(
-        store=store,
-        raw_dir=raw_dir,
-        protocols=protocols,
-        cache_dir=cache_dir,
-    )
+    with _REPLAY_CACHE_LOCK:
+        if summary_path.exists():
+            try:
+                cached = json.loads(summary_path.read_text(encoding="utf-8"))
+                gen_dt = parse_utc(cached.get("generated_at_utc"))
+                if gen_dt is not None:
+                    now_dt = parse_utc(utc_iso())
+                    if now_dt is not None and (now_dt - gen_dt).total_seconds() <= max_age_seconds:
+                        return cached
+            except (OSError, ValueError):
+                pass
+        return run_recorded_l2_replay(
+            store=store,
+            raw_dir=raw_dir,
+            protocols=protocols,
+            cache_dir=cache_dir,
+        )

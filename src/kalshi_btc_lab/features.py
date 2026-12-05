@@ -98,6 +98,8 @@ class PointInTimeFeatureBuilder:
 
         top3_yes = _top_k_depth(yes_bids, 3)
         top3_no = _top_k_depth(no_bids, 3)
+        top3_yes_ask = _top_k_depth(yes_asks, 3)
+        top3_no_ask = _top_k_depth(no_asks, 3)
         top3_denom = top3_yes + top3_no
         top3_imbalance_yes = float((top3_yes - top3_no) / top3_denom) if top3_denom > ZERO else 0.0
 
@@ -112,6 +114,9 @@ class PointInTimeFeatureBuilder:
         cutoff_60 = dec_dt - timedelta(seconds=60)
         mids_30: list[float] = []
         mids_60: list[float] = []
+        usable_books_60s = 0
+        max_yes_bid_window = float(yes_bids[0][0]) if (current_book.is_usable and not current_book.crossed_book and yes_bids) else 0.0
+        max_no_bid_window = float(no_bids[0][0]) if (current_book.is_usable and not current_book.crossed_book and no_bids) else 0.0
         best_bid_now = yes_bids[0][0] if yes_bids else None
         same_bid_since = dec_dt
 
@@ -124,12 +129,21 @@ class PointInTimeFeatureBuilder:
         causal_hist.sort(key=lambda item: item[0])
 
         for ts_dt, hist_book in causal_hist:
+            hist_clean = hist_book.is_usable and not hist_book.crossed_book
+            if hist_clean:
+                hyb = hist_book.bids_descending("yes")
+                hnb = hist_book.bids_descending("no")
+                if hyb:
+                    max_yes_bid_window = max(max_yes_bid_window, float(hyb[0][0]))
+                if hnb:
+                    max_no_bid_window = max(max_no_bid_window, float(hnb[0][0]))
             m = _book_mid_yes(hist_book)
-            if m is not None:
+            if m is not None and hist_clean:
                 if ts_dt >= cutoff_30:
                     mids_30.append(m)
                 if ts_dt >= cutoff_60:
                     mids_60.append(m)
+                    usable_books_60s += 1
 
         if best_bid_now is not None:
             for ts_dt, hist_book in reversed(causal_hist):
@@ -147,13 +161,29 @@ class PointInTimeFeatureBuilder:
             mean_d = sum(diffs) / len(diffs)
             quote_mid_vol_60s = math.sqrt(sum((d - mean_d) ** 2 for d in diffs) / len(diffs))
 
-        # Causal trailing trade flow (strictly received_at_utc <= dec_dt)
+        max_yes_mid_60s = max(mids_60) if mids_60 else mid_now
+        min_yes_mid_60s = min(mids_60) if mids_60 else mid_now
+        dip_from_60s_high_yes = (
+            max(0.0, max_yes_mid_60s - mid_now)
+            if (mid_now is not None and max_yes_mid_60s is not None)
+            else 0.0
+        )
+        dip_from_60s_high_no = (
+            max(0.0, mid_now - min_yes_mid_60s)
+            if (mid_now is not None and min_yes_mid_60s is not None)
+            else 0.0
+        )
+
+        # Causal trailing trade flow (strictly received_at_utc <= dec_dt and created_time >= cutoff_30)
         trade_vol_30s = ZERO
         signed_yes_flow_30s = ZERO
         trade_count_30s = 0
         for t in recent_trades:
-            t_dt = parse_utc(t.get("received_at_utc") or t.get("created_time"))
-            if t_dt is None or t_dt > dec_dt or t_dt < cutoff_30:
+            recv_dt = parse_utc(t.get("received_at_utc") or t.get("created_time"))
+            if recv_dt is None or recv_dt > dec_dt:
+                continue
+            created_dt = parse_utc(t.get("created_time")) or recv_dt
+            if created_dt > dec_dt or created_dt < cutoff_30:
                 continue
             qty = to_decimal(t.get("count_fp") or "0")
             trade_vol_30s += qty
@@ -200,10 +230,19 @@ class PointInTimeFeatureBuilder:
             "spread_yes": summary["yes"]["spread_dollars"],
             "spread_no": summary["no"]["spread_dollars"],
             "yes_mid": round(mid_now, 6) if mid_now is not None else None,
+            "top3_bid_depth_yes": float(top3_yes),
+            "top3_bid_depth_no": float(top3_no),
+            "top3_ask_depth_yes": float(top3_yes_ask),
+            "top3_ask_depth_no": float(top3_no_ask),
             "top3_imbalance_yes": round(top3_imbalance_yes, 6),
             "total_depth_imbalance_yes": round(total_imbalance_yes, 6),
             "quote_mid_delta_30s": round(quote_mid_delta_30s, 6),
             "quote_mid_vol_60s": round(quote_mid_vol_60s, 6),
+            "usable_books_60s": usable_books_60s,
+            "dip_from_60s_high_yes": round(dip_from_60s_high_yes, 6),
+            "dip_from_60s_high_no": round(dip_from_60s_high_no, 6),
+            "max_yes_bid_window": round(max_yes_bid_window, 6),
+            "max_no_bid_window": round(max_no_bid_window, 6),
             "seconds_at_current_best_bid": round(seconds_at_best_bid, 3),
             "trade_volume_30s": format(trade_vol_30s, "f"),
             "signed_taker_yes_flow_30s": format(signed_yes_flow_30s, "f"),

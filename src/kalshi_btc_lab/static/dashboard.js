@@ -116,13 +116,17 @@ async function refresh() {
     const ld = coord.latest_decision;
     const acct = coord.paper_account;
     const pol = coord.policy;
+    const cal = coord.calibration;
     document.getElementById("coordinator-kv").innerHTML = kvHtml([
       ["Experiment / Version", coord.experiment_id ? `${coord.experiment_id} (${coord.coordinator_version})` : "--"],
+      ["Walk-Forward Gate", cal ? (cal.gate_passed ? `ACTIVE SHADOW (${cal.settled_l2_markets} mkts)` : `SAFETY HOLD (${cal.gate_reason})`) : "Calibrating...", cal ? (cal.gate_passed ? "ok" : "warn-text") : ""],
+      ["OOS Hit Rate vs Break-Even", cal && cal.oos_hit_rate !== null ? `${(cal.oos_hit_rate * 100).toFixed(1)}% vs ${cal.break_even_hit_rate ? (cal.break_even_hit_rate * 100).toFixed(1) + "%" : "--"} (OOS $${cal.oos_net_pnl_usd})` : "--"],
       ["Latest Action / Side", ld ? `${ld.action}${ld.side ? " (" + ld.side.toUpperCase() + ")" : ""}` : "--"],
       ["Reason / Skip Gate", ld ? fmt(ld.skip_reason, "eligible") : "--"],
       ["Target Prob / Cons. EV", ld ? `${fmt(ld.p_target)} / ${fmt(ld.expected_net_return)}` : "--"],
       ["Paper Cash / Available", acct ? `$${acct.cash_balance_usd} / $${acct.available_cash_usd}` : "--"],
       ["Open Paper Episodes", acct ? acct.open_episodes_count : 0],
+      ["Selective Band / Max Vol60", pol && pol.min_entry_ask ? `$${pol.min_entry_ask}–$${pol.max_entry_ask} / vol<=${pol.max_quote_vol_60s}` : "Unfiltered baseline"],
       ["Loss Stop / Max Hold / Buffer", pol ? `${pol.loss_stop_net_roi} / ${pol.max_hold_seconds}s / ${pol.close_buffer_seconds}s` : "--"],
     ]);
 
@@ -201,7 +205,7 @@ async function refreshReplay() {
     const protos = r.protocols || [];
     const el = document.getElementById("replay-wrap");
     if (!protos.length || r.settled_l2_markets_available === 0) {
-      el.innerHTML = `<div class="muted">Waiting for completed live L2 market windows (${r.settled_l2_markets_available || 0} available; candles excluded).</div>`;
+      el.innerHTML = `<div class="muted">Waiting for completed live L2 market windows (${escapeHtml(r.settled_l2_markets_available || 0)} available; candles excluded).</div>`;
       return;
     }
     el.innerHTML = `
@@ -235,3 +239,109 @@ async function refreshReplay() {
 
 refreshReplay();
 setInterval(refreshReplay, 30000);
+
+function pnlClass(valStr) {
+  const n = Number(valStr);
+  if (Number.isNaN(n) || n === 0) return "";
+  return n > 0 ? "ok" : "bad-text";
+}
+
+function fmtCell(splitObj) {
+  if (!splitObj || splitObj.completed_trades === 0) {
+    return "-- (0t)";
+  }
+  const hr = splitObj.target_hit_rate !== null ? (splitObj.target_hit_rate * 100).toFixed(1) + "%" : "--";
+  const pnl = Number(splitObj.total_net_pnl_usd);
+  const sign = pnl > 0 ? "+" : "";
+  return `${sign}$${pnl.toFixed(2)} (${hr}, ${splitObj.completed_trades}t)`;
+}
+
+async function refreshWalkForward() {
+  try {
+    const res = await fetch("/api/walk-forward", { cache: "no-store", credentials: "same-origin" });
+    if (res.status === 401) {
+      return;
+    }
+    const wf = await res.json();
+    const wfEl = document.getElementById("walk-forward-wrap");
+    const zdEl = document.getElementById("zone-diag-wrap");
+    if (!wf.total_settled_l2_markets) {
+      wfEl.innerHTML = `<div class="muted">Waiting for settled L2 markets...</div>`;
+      zdEl.innerHTML = `<div class="muted">Waiting for settled L2 markets...</div>`;
+      return;
+    }
+    const g = wf.shadow_activation_gate || {};
+    const sp = wf.splits || {};
+    const pEntries = Object.entries(wf.policies || {});
+
+    wfEl.innerHTML = `
+      <div class="muted note-sub">
+        Windows: Train=${escapeHtml(sp.train ? sp.train.count : 0)} | Val=${escapeHtml(sp.val ? sp.val.count : 0)} |
+        Holdout=${escapeHtml(sp.holdout ? sp.holdout.count : 0)} |
+        Gate: <span class="${g.passed ? "ok" : "warn-text"}">${escapeHtml(g.passed ? "PASSED (ACTIVE SHADOW)" : g.reason)}</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Policy (250ms L2)</th>
+            <th class="num">Train (60%)</th>
+            <th class="num">Holdout (20%)</th>
+            <th class="num">OOS (Val+Hold)</th>
+            <th class="num">All (${escapeHtml(wf.total_settled_l2_markets)})</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${pEntries.map(([_id, p]) => {
+            const tr = p.train && p.train["250ms"];
+            const ho = p.holdout && p.holdout["250ms"];
+            const oos = p.oos_combined && p.oos_combined["250ms"];
+            const all = p.all && p.all["250ms"];
+            return `
+              <tr>
+                <td>${escapeHtml(p.label)}</td>
+                <td class="num ${tr ? pnlClass(tr.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(tr))}</td>
+                <td class="num ${ho ? pnlClass(ho.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(ho))}</td>
+                <td class="num ${oos ? pnlClass(oos.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(oos))}</td>
+                <td class="num ${all ? pnlClass(all.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(all))}</td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+
+    const zones = wf.zone_diagnostics || [];
+    zdEl.innerHTML = `
+      <div class="muted note-sub">Empirical L2 +3% net target hit rate vs quadratic taker fee burden across price &amp; volatility regimes</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Regime / Price Band</th>
+            <th class="num">Trades</th>
+            <th class="num">+3% Hits</th>
+            <th class="num">Stops</th>
+            <th class="num">Fees Paid</th>
+            <th class="num">Net P&amp;L</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${zones.map((z) => {
+            const s = z.summary_250ms || {};
+            const hr = s.target_hit_rate !== null && s.target_hit_rate !== undefined ? (s.target_hit_rate * 100).toFixed(1) + "%" : "--";
+            return `
+              <tr>
+                <td>${escapeHtml(z.label)}</td>
+                <td class="num">${escapeHtml(fmt(s.completed_trades, 0))}</td>
+                <td class="num">${escapeHtml(fmt(s.target_hits, 0))} (${escapeHtml(hr)})</td>
+                <td class="num">${escapeHtml(fmt(s.loss_stops, 0))}</td>
+                <td class="num">$${escapeHtml(fmt(s.total_fees_usd, "0.00"))}</td>
+                <td class="num ${pnlClass(s.total_net_pnl_usd)}">$${escapeHtml(fmt(s.total_net_pnl_usd, "0.00"))}</td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    document.getElementById("walk-forward-wrap").innerHTML = `<div class="muted">Walk-forward error: ${escapeHtml(err)}</div>`;
+  }
+}
+
+refreshWalkForward();
+setInterval(refreshWalkForward, 30000);

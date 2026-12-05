@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, localcontext
+from functools import lru_cache
 from typing import Iterable, Sequence
 
 D = Decimal
@@ -62,26 +63,48 @@ def validate_precision(value: object) -> Decimal:
     return grid
 
 
+def _ranges_cache_key(
+    price_ranges: Sequence[dict[str, str]] | None = None,
+) -> tuple[tuple[str, str, str], ...]:
+    ranges = price_ranges if price_ranges else DEFAULT_TAPERED_PRICE_RANGES
+    return tuple((str(band["start"]), str(band["end"]), str(band["step"])) for band in ranges)
+
+
+@lru_cache(maxsize=32)
+def _cached_expand_price_grid(
+    ranges_key: tuple[tuple[str, str, str], ...],
+    include_endpoints: bool,
+) -> tuple[Decimal, ...]:
+    levels: set[Decimal] = set()
+    for start_s, end_s, step_s in ranges_key:
+        start = validate_price(start_s)
+        end = validate_price(end_s)
+        step = to_decimal(step_s)
+        if step <= ZERO or start > end:
+            raise ValueError(f"Invalid price_ranges band: {(start_s, end_s, step_s)!r}")
+        level = start
+        while level <= end:
+            if include_endpoints or (ZERO < level < ONE):
+                levels.add(level)
+            level += step
+    return tuple(sorted(levels))
+
+
+@lru_cache(maxsize=32)
+def _cached_grid_index_map(
+    ranges_key: tuple[tuple[str, str, str], ...],
+) -> dict[Decimal, int]:
+    grid = _cached_expand_price_grid(ranges_key, False)
+    return {lvl: idx for idx, lvl in enumerate(grid)}
+
+
 def expand_price_grid(
     price_ranges: Sequence[dict[str, str]] | None = None,
     *,
     include_endpoints: bool = False,
 ) -> list[Decimal]:
     """Expand a market's dynamic price_ranges array into sorted valid Decimal grid levels."""
-    ranges = price_ranges if price_ranges else DEFAULT_TAPERED_PRICE_RANGES
-    levels: set[Decimal] = set()
-    for band in ranges:
-        start = validate_price(band["start"])
-        end = validate_price(band["end"])
-        step = to_decimal(band["step"])
-        if step <= ZERO or start > end:
-            raise ValueError(f"Invalid price_ranges band: {band!r}")
-        level = start
-        while level <= end:
-            if include_endpoints or (ZERO < level < ONE):
-                levels.add(level)
-            level += step
-    return sorted(levels)
+    return list(_cached_expand_price_grid(_ranges_cache_key(price_ranges), include_endpoints))
 
 
 def snap_price_to_grid(
@@ -385,6 +408,21 @@ def continuous_exit_threshold(
         return +(D("2") * required_per_contract / ((ONE - a) + root.sqrt()))
 
 
+@lru_cache(maxsize=64)
+def _cached_grid_sell_proceeds(
+    ranges_key: tuple[tuple[str, str, str], ...],
+    contracts: Decimal,
+    precision: Decimal,
+    multiplier: Decimal,
+    include_payout_endpoints: bool,
+) -> tuple[tuple[Decimal, Decimal], ...]:
+    grid = _cached_expand_price_grid(ranges_key, include_payout_endpoints)
+    return tuple(
+        (bid, net_sell_proceeds(bid, contracts, precision=precision, multiplier=multiplier))
+        for bid in grid
+    )
+
+
 def minimum_exit_grid_bid(
     entry_total_cost: object,
     contracts: object,
@@ -397,10 +435,14 @@ def minimum_exit_grid_bid(
 ) -> Decimal | None:
     """First grid bid whose exact net sale cash meets or exceeds (1 + target_roi) * C."""
     cost = validate_quantity(entry_total_cost)
+    qty = validate_quantity(contracts)
+    prec = validate_precision(precision)
+    mult = validate_quantity(multiplier)
     target = validate_quantity(target_roi)
     required_proceeds = cost * (ONE + target)
-    for bid in expand_price_grid(price_ranges, include_endpoints=include_payout_endpoints):
-        proceeds = net_sell_proceeds(bid, contracts, precision=precision, multiplier=multiplier)
+    for bid, proceeds in _cached_grid_sell_proceeds(
+        _ranges_cache_key(price_ranges), qty, prec, mult, include_payout_endpoints
+    ):
         if proceeds >= required_proceeds:
             return bid
     return None
@@ -591,7 +633,7 @@ def audit_entry_friction(
     if qty <= ZERO:
         raise ValueError("contracts must be positive")
     target = validate_quantity(target_roi)
-    grid = expand_price_grid(price_ranges, include_endpoints=False)
+    grid_idx_map = _cached_grid_index_map(_ranges_cache_key(price_ranges))
 
     best_ask = asks_ascending[0][0] if asks_ascending else None
     best_bid = bids_descending[0][0] if bids_descending else None
@@ -603,6 +645,8 @@ def audit_entry_friction(
         reasons.append("no_ask_liquidity")
     elif not entry_quote.fully_fillable:
         reasons.append("insufficient_ask_depth")
+    elif entry_quote.net_cash_usd <= ZERO:
+        reasons.append("non_positive_entry_cost")
 
     if not bids_descending:
         reasons.append("no_bid_liquidity")
@@ -650,8 +694,10 @@ def audit_entry_friction(
             target_bid_actual_roi = (target_bid_net_proceeds - committed_c) / committed_c
             if best_bid is not None:
                 required_bid_move = first_target_bid - best_bid
-                if best_bid in grid and first_target_bid in grid:
-                    ticks_above_best_bid = grid.index(first_target_bid) - grid.index(best_bid)
+                b_idx = grid_idx_map.get(best_bid)
+                t_idx = grid_idx_map.get(first_target_bid)
+                if b_idx is not None and t_idx is not None:
+                    ticks_above_best_bid = t_idx - b_idx
 
         if exit_quote.fully_fillable:
             immediate_net_roi = (exit_quote.net_cash_usd - committed_c) / committed_c

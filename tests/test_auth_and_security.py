@@ -77,6 +77,8 @@ def test_auth_gating_csrf_session_revocation_and_security_headers(tmp_path: Path
         r_api = client.get("/api/status")
         assert r_api.status_code == 401
         assert r_api.get_json() == {"error": "authentication_required"}
+        assert client.get("/api/walk-forward").status_code == 401
+        assert client.get("/api/replay-summary").status_code == 401
 
         r_health = client.get("/healthz")
         assert r_health.status_code == 200

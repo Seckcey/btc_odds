@@ -22,6 +22,7 @@ from .config import LabConfig
 from .replay import get_cached_or_run_replay
 from .storage import OperationalStore
 from .time_utils import format_local, parse_utc, utc_iso, utc_now
+from .walk_forward import get_cached_or_run_walk_forward
 
 CSP_HEADER = (
     "default-src 'self'; "
@@ -119,13 +120,25 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 <div class="grid">
   <section class="card">
-    <h2>Coordinator &amp; Shadow Paper Policy <span class="tag">PHASE C BASELINE</span></h2>
+    <h2>Coordinator &amp; Shadow Paper Policy <span class="tag">PHASE C SELECTIVE</span></h2>
     <div class="kv" id="coordinator-kv"></div>
   </section>
 
   <section class="card">
     <h2>Recorded L2 First-Passage Replay <span class="tag">PHASE B EMPIRICAL</span></h2>
     <div id="replay-wrap"><div class="muted">Loading L2 replay summary...</div></div>
+  </section>
+</div>
+
+<div class="grid">
+  <section class="card">
+    <h2>Walk-Forward Out-of-Sample &amp; Holdout Verdict <span class="tag">60 / 20 / 20 CHRONOLOGICAL</span></h2>
+    <div id="walk-forward-wrap"><div class="muted">Loading walk-forward splits...</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Price-Zone &amp; Quiet-Moment Edge Discovery <span class="tag">FEE CURVE + VOLATILITY</span></h2>
+    <div id="zone-diag-wrap"><div class="muted">Loading zone &amp; volatility diagnostics...</div></div>
   </section>
 </div>
 
@@ -569,6 +582,16 @@ def create_app(
     def api_replay_summary() -> Response:
         return jsonify(
             get_cached_or_run_replay(
+                store=store,
+                raw_dir=config.raw_dir,
+                cache_dir=config.parquet_dir,
+            )
+        )
+
+    @app.get("/api/walk-forward")
+    def api_walk_forward() -> Response:
+        return jsonify(
+            get_cached_or_run_walk_forward(
                 store=store,
                 raw_dir=config.raw_dir,
                 cache_dir=config.parquet_dir,

@@ -296,3 +296,63 @@ def test_incremental_replay_cache_matches_uncached_and_serves_fast(tmp_path: Pat
         assert served["protocols"] == uncached["protocols"]
     finally:
         store.close()
+
+
+def test_replay_retries_expired_exit_order_instead_of_stranding_to_settlement() -> None:
+    ticker = "KXBTC15M-26DEC042230-30"
+    market_meta = {
+        "ticker": ticker,
+        "open_time": "2026-12-05T03:15:00Z",
+        "close_time": "2026-12-05T03:30:00Z",
+        "settlement_ts": "2026-12-05T03:30:05Z",
+        "result": "no",
+    }
+    gap_book = OrderBookState(
+        ticker=ticker,
+        source_mode="rest_snapshot",
+        degraded_gap_detected=True,
+        gap_reason="transient_empty",
+    )
+    snapshots = [
+        ("2026-12-05T03:15:10Z", _book(ticker, "2026-12-05T03:15:10Z", "0.5900", "300.00", "0.4000", "300.00")),
+        ("2026-12-05T03:15:11Z", _book(ticker, "2026-12-05T03:15:11Z", "0.5900", "300.00", "0.4000", "300.00")),
+        # Stop-loss triggers at $0.48
+        ("2026-12-05T03:15:20Z", _book(ticker, "2026-12-05T03:15:20Z", "0.4800", "300.00", "0.5100", "300.00")),
+        # Unusable books outlast the 3s order_timeout_ms so first exit intent expires
+        ("2026-12-05T03:15:22Z", gap_book),
+        ("2026-12-05T03:15:24Z", gap_book),
+        # Usable books return -> replay must submit a fresh exit intent and fill instead of riding to $0.00!
+        ("2026-12-05T03:15:26Z", _book(ticker, "2026-12-05T03:15:26Z", "0.4800", "300.00", "0.5100", "300.00")),
+        ("2026-12-05T03:15:27Z", _book(ticker, "2026-12-05T03:15:27Z", "0.4800", "300.00", "0.5100", "300.00")),
+    ]
+    proto = ReplayProtocol(name="test_retry_exit", execution_latency_ms=250)
+    outcome = replay_market_window(market_meta=market_meta, snapshots=snapshots, protocol=proto)
+    assert outcome["completed"] is True
+    assert outcome["exit_reason"] == "loss_stop"
+    assert Decimal(outcome["net_return"]) > D("-0.30")
+
+
+def test_replay_ignores_transient_unusable_book_for_stop_loss_evaluation() -> None:
+    ticker = "KXBTC15M-26DEC042245-45"
+    market_meta = {
+        "ticker": ticker,
+        "open_time": "2026-12-05T03:30:00Z",
+        "close_time": "2026-12-05T03:45:00Z",
+        "settlement_ts": "2026-12-05T03:45:05Z",
+        "result": "yes",
+    }
+    empty_book = OrderBookState(ticker=ticker, source_mode="rest_snapshot")
+    snapshots = [
+        ("2026-12-05T03:30:10Z", _book(ticker, "2026-12-05T03:30:10Z", "0.5900", "300.00", "0.4000", "300.00")),
+        ("2026-12-05T03:30:11Z", _book(ticker, "2026-12-05T03:30:11Z", "0.5900", "300.00", "0.4000", "300.00")),
+        # Transient empty book must NOT trigger a phantom -100% loss_stop!
+        ("2026-12-05T03:30:15Z", empty_book),
+        ("2026-12-05T03:30:20Z", _book(ticker, "2026-12-05T03:30:20Z", "0.6600", "300.00", "0.3300", "300.00")),
+        ("2026-12-05T03:30:21Z", _book(ticker, "2026-12-05T03:30:21Z", "0.6700", "300.00", "0.3200", "300.00")),
+    ]
+    proto = ReplayProtocol(name="test_unusable_hold", execution_latency_ms=250)
+    outcome = replay_market_window(market_meta=market_meta, snapshots=snapshots, protocol=proto)
+    assert outcome["completed"] is True
+    assert outcome["exit_reason"] == "target_3pct"
+    assert Decimal(outcome["net_pnl_usd"]) > D("0")
+

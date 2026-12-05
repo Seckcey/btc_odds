@@ -10,9 +10,11 @@ import httpx
 import pytest
 
 from kalshi_btc_lab.analytics import ParquetAnalytics
+from kalshi_btc_lab.cli import main as cli_main
 from kalshi_btc_lab.collectors.kalshi_http import KalshiPublicClient
 from kalshi_btc_lab.collectors.public_poller import PublicRestCollector
 from kalshi_btc_lab.config import LabConfig
+from kalshi_btc_lab.coordinator import StrategyCoordinator
 from kalshi_btc_lab.importer import import_research_package
 from kalshi_btc_lab.storage import OperationalStore, RawEventWriter
 from kalshi_btc_lab.time_utils import utc_iso, utc_now
@@ -109,6 +111,14 @@ def test_flask_health_status_and_dashboard_endpoints(tmp_path: Path) -> None:
         home = client.get("/")
         assert home.status_code == 200
         assert b"Kalshi KXBTC15M Research Lab" in home.data
+        assert b"walk-forward-wrap" in home.data
+
+        wf = client.get("/api/walk-forward")
+        assert wf.status_code == 200
+        wf_json = wf.get_json()
+        assert "shadow_activation_gate" in wf_json
+        assert "policies" in wf_json
+        assert "zone_diagnostics" in wf_json
     finally:
         store.close()
 
@@ -181,8 +191,9 @@ def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> N
     raw = RawEventWriter(cfg.raw_dir, "mock-sess")
     analytics = ParquetAnalytics(cfg.parquet_dir)
 
-    async def _run() -> tuple[dict, dict]:
+    async def _run() -> tuple[dict, dict, StrategyCoordinator]:
         client = KalshiPublicClient(transport=httpx.MockTransport(handler))
+        coord = StrategyCoordinator(store=store)
         collector = PublicRestCollector(
             config=cfg,
             store=store,
@@ -190,20 +201,22 @@ def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> N
             parquet_analytics=analytics,
             session_id="mock-sess",
             client=client,
+            coordinator=coord,
         )
         try:
             r1 = await collector.poll_once()
             r2 = await collector.poll_once()
-            return r1, r2
+            return r1, r2, coord
         finally:
             await client.aclose()
 
     try:
-        r1, r2 = asyncio.run(_run())
+        r1, r2, coord = asyncio.run(_run())
         assert r1["active_ticker"] == ticker
         assert r1["book_usable"] is True
         assert r1["new_trades_inserted"] == 1
         assert r2["new_trades_inserted"] == 0
+        assert coord.calibration_summary is not None
         stats = store.get_db_stats()
         assert stats["book_observations_total"] == 2
         assert stats["public_trades_total"] == 1
@@ -216,3 +229,11 @@ def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> N
         assert json.loads(lines[0])["market_floor_strike"] == 60500.0
     finally:
         store.close()
+
+    os.environ["DATA_DIR"] = str(cfg.data_dir)
+    os.environ["AUTH_ENABLED"] = "false"
+    try:
+        assert cli_main(["walk-forward-study"]) == 0
+    finally:
+        os.environ.pop("DATA_DIR", None)
+        os.environ.pop("AUTH_ENABLED", None)

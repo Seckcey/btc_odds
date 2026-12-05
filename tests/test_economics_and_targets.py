@@ -149,3 +149,21 @@ def test_partial_exit_and_addition_episode_accounting_preserves_original_cost() 
 
     with pytest.raises(ValueError):
         ledger.record_sell_fill(price="0.50", contracts=200)
+
+
+def test_audit_entry_friction_grid_cache_speed_and_subpenny_accuracy() -> None:
+    import time
+
+    asks = [(D("0.9200"), D("300"))]
+    bids = [(D("0.9190"), D("300"))]
+    t0 = time.perf_counter()
+    res = None
+    for _ in range(1000):
+        res = audit_entry_friction(side="yes", asks_ascending=asks, bids_descending=bids, contracts=100)
+    elapsed = time.perf_counter() - t0
+    assert res is not None
+    assert res["eligible_for_study_entry"] is True
+    assert res["first_qualifying_grid_bid"] == "0.9560"
+    assert res["ticks_above_best_bid"] == 37
+    assert elapsed < 0.35, f"1000 audit_entry_friction calls took {elapsed:.3f}s (expected < 0.35s)"
+

@@ -1081,13 +1081,26 @@ class OperationalStore:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR IGNORE INTO experiment_registry
+                INSERT INTO experiment_registry
                     (experiment_id, name, phase, status, created_at_utc, config_json, notes)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(experiment_id) DO UPDATE SET
+                    name = excluded.name,
+                    phase = excluded.phase,
+                    status = excluded.status,
+                    config_json = excluded.config_json,
+                    notes = excluded.notes
                 """,
                 (experiment_id, name, phase, status, utc_iso(), json.dumps(config_dict), notes),
             )
             self._conn.commit()
+
+    def get_episode_counts_by_ticker(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ticker, COUNT(*) AS cnt FROM paper_episodes GROUP BY ticker"
+            ).fetchall()
+            return {str(r["ticker"]): int(r["cnt"]) for r in rows}
 
     def upsert_paper_order(self, order: dict[str, Any]) -> None:
         with self._lock:

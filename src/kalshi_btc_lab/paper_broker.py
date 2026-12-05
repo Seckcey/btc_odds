@@ -46,6 +46,7 @@ class PaperOrderIntent:
     state: str = "pending"
     updated_at_utc: str = ""
     fills: list[dict[str, Any]] = field(default_factory=list)
+    fee_accumulator: OrderFeeAccumulator | None = field(default=None, repr=False)
 
     @property
     def remaining_qty(self) -> Decimal:
@@ -271,6 +272,18 @@ class PaperBroker:
             self.reserved_cash_usd = max(ZERO, self.reserved_cash_usd - order.reserved_cash_usd)
             order.reserved_cash_usd = ZERO
 
+    def _cancel_episode_if_unfilled(self, episode_id: str, closed_at_utc: str) -> None:
+        ledger = self.episodes.get(episode_id)
+        meta = self.episode_meta.get(episode_id)
+        if ledger is None or meta is None:
+            return
+        has_active_buy = any(o.side_action == "buy" for o in self.active_orders_for_episode(episode_id))
+        if meta["state"] == "open" and ledger.total_bought_qty == ZERO and not has_active_buy:
+            meta["state"] = "cancelled_unfilled"
+            meta["closed_at_utc"] = closed_at_utc
+            meta["exit_reason"] = "unfilled_entry"
+            self._persist_episode(episode_id)
+
     def _close_episode_if_flat(self, episode_id: str, closed_at_utc: str, exit_reason: str) -> None:
         ledger = self.episodes[episode_id]
         meta = self.episode_meta[episode_id]
@@ -303,11 +316,13 @@ class PaperBroker:
 
             if not book.is_usable or book.crossed_book:
                 if arr_dt >= exp_dt:
-                    order.state = "expired_unusable_book"
+                    order.state = "expired_partial" if order.filled_qty > ZERO else "expired_unusable_book"
                     order.updated_at_utc = arrival_utc
                     self._release_unused_reserve(order)
                     self._persist_order(order)
-                    events.append({"intent_id": order.intent_id, "event": "expired_unusable_book"})
+                    if order.side_action == "buy":
+                        self._cancel_episode_if_unfilled(order.episode_id, arrival_utc)
+                    events.append({"intent_id": order.intent_id, "event": order.state})
                 continue
 
             levels = (
@@ -315,10 +330,12 @@ class PaperBroker:
                 if order.side_action == "buy"
                 else book.bids_descending(order.side)
             )
-            acc = OrderFeeAccumulator(
-                balance_precision=self.balance_precision,
-                multiplier=self.fee_multiplier,
-            )
+            if order.fee_accumulator is None:
+                order.fee_accumulator = OrderFeeAccumulator(
+                    balance_precision=self.balance_precision,
+                    multiplier=self.fee_multiplier,
+                )
+            acc = order.fee_accumulator
             ledger = self.episodes[order.episode_id]
             remaining = order.remaining_qty
             filled_now = ZERO
@@ -344,6 +361,9 @@ class PaperBroker:
                     debit = -fill.cash_delta
                     self.cash_balance_usd -= debit
                     cash_spent_now += debit
+                    release = min(order.reserved_cash_usd, debit)
+                    order.reserved_cash_usd -= release
+                    self.reserved_cash_usd = max(ZERO, self.reserved_cash_usd - release)
                 else:
                     fill = ledger.record_sell_fill(price=price, contracts=take, accumulator=acc)
                     self.cash_balance_usd += fill.cash_delta
@@ -368,9 +388,6 @@ class PaperBroker:
 
             if order.side_action == "buy" and cash_spent_now > ZERO:
                 order.spent_cash_usd += cash_spent_now
-                release = min(order.reserved_cash_usd, cash_spent_now)
-                order.reserved_cash_usd -= release
-                self.reserved_cash_usd = max(ZERO, self.reserved_cash_usd - release)
 
             order.updated_at_utc = arrival_utc
             if order.remaining_qty <= ZERO:
@@ -386,6 +403,8 @@ class PaperBroker:
             if order.side_action == "sell":
                 exit_reason = self.episode_meta[order.episode_id].get("pending_exit_reason") or order.reason
                 self._close_episode_if_flat(order.episode_id, arrival_utc, exit_reason)
+            elif order.state == "expired_unfilled":
+                self._cancel_episode_if_unfilled(order.episode_id, arrival_utc)
             else:
                 self._persist_episode(order.episode_id)
 

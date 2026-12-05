@@ -9,6 +9,7 @@ from statistics import NormalDist
 from typing import Any, Sequence
 
 from .economics import DEFAULT_TARGET_ROI
+from .time_utils import parse_utc
 
 
 def wilson_lower_bound(wins: int, total: int, confidence: float = 0.95) -> float | None:
@@ -43,7 +44,11 @@ def _price_bin(ask_str: str | None) -> str:
         return "center_045_060"
     if p < 0.80:
         return "midhigh_060_080"
-    return "high_080p"
+    if p < 0.905:
+        return "high_080p"
+    if p <= 0.9585:
+        return "subpenny_0905_0958"
+    return "subpenny_gt0958"
 
 
 def _spread_bin(spread_str: str | None) -> str:
@@ -82,6 +87,7 @@ class MatchedPathEstimate:
     avg_loss_return: float | None
     avg_timeout_return: float | None
     conservative_expected_net_return: float | None
+    empirical_expected_net_return: float | None = None
 
 
 class MatchedPathTableModel:
@@ -90,15 +96,31 @@ class MatchedPathTableModel:
     def __init__(self, prior_records: Sequence[dict[str, Any]] = ()) -> None:
         self._buckets: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
         self._all_records: list[dict[str, Any]] = []
+        self._unique_tickers: set[str] = set()
         for rec in prior_records:
             self.add_record(rec)
 
+    @property
+    def unique_market_count(self) -> int:
+        return len(self._unique_tickers)
+
     @staticmethod
     def make_bucket_key(features: dict[str, Any], side: str) -> tuple[str, str, str, str]:
+        ask_str = features.get(f"{side}_ask")
+        p_bin = _price_bin(ask_str)
+        sec_to_close = float(features.get("seconds_to_close") or 0.0)
+        spread_str = features.get(f"spread_{side}")
+        if p_bin.startswith("subpenny_"):
+            t_bin = "late_lt420" if sec_to_close <= 420.0 else "early_gt420"
+            s_val = float(spread_str) if spread_str is not None else 1.0
+            s_bin = "tight_le005" if s_val <= 0.0051 else "wide_gt005"
+            v_val = float(features.get("quote_mid_vol_60s") or 0.0)
+            v_bin = "calm_le012" if v_val <= 0.012 else "whippy_gt012"
+            return (t_bin, p_bin, s_bin, v_bin)
         return (
-            _time_bin(float(features.get("seconds_to_close") or 0.0)),
-            _price_bin(features.get(f"{side}_ask")),
-            _spread_bin(features.get(f"spread_{side}")),
+            _time_bin(sec_to_close),
+            p_bin,
+            _spread_bin(spread_str),
             _flow_sign(features.get("signed_taker_yes_flow_30s")),
         )
 
@@ -106,6 +128,8 @@ class MatchedPathTableModel:
         key = tuple(rec["bucket_key"])
         self._buckets[key].append(rec)  # type: ignore[index]
         self._all_records.append(rec)
+        if rec.get("ticker"):
+            self._unique_tickers.add(str(rec["ticker"]))
 
     def predict(
         self,
@@ -113,14 +137,28 @@ class MatchedPathTableModel:
         features: dict[str, Any],
         side: str,
         target_open_time_utc: str | None = None,
+        confidence: float = 0.95,
     ) -> MatchedPathEstimate:
         key = self.make_bucket_key(features, side)
         raw = self._buckets.get(key, [])
-        if not raw:
+        if not raw and not key[1].startswith("subpenny_"):
             raw = self._all_records
 
         if target_open_time_utc is not None:
-            causal = [r for r in raw if (r.get("close_time_utc") or "") <= target_open_time_utc]
+            target_open_dt = parse_utc(target_open_time_utc)
+            if target_open_dt is None:
+                causal = []
+            else:
+                dec_dt = parse_utc(features.get("decision_utc"))
+                causal = []
+                for r in raw:
+                    c_dt = parse_utc(r.get("close_time_utc"))
+                    if c_dt is None or c_dt > target_open_dt:
+                        continue
+                    s_dt = parse_utc(r.get("settlement_ts_utc"))
+                    if s_dt is not None and dec_dt is not None and s_dt > dec_dt:
+                        continue
+                    causal.append(r)
         else:
             causal = list(raw)
 
@@ -152,12 +190,14 @@ class MatchedPathTableModel:
                 conservative_expected_net_return=None,
             )
 
-        wins = [r for r in unique_rows if r["exit_reason"] == "target_3pct"]
-        losses = [r for r in unique_rows if r["exit_reason"] == "loss_stop"]
-        timeouts = [r for r in unique_rows if r["exit_reason"] not in ("target_3pct", "loss_stop")]
+        win_reasons = ("target_3pct", "mechanical_3pct_net_target")
+        loss_reasons = ("loss_stop", "loss_budget_breached")
+        wins = [r for r in unique_rows if r["exit_reason"] in win_reasons]
+        losses = [r for r in unique_rows if r["exit_reason"] in loss_reasons]
+        timeouts = [r for r in unique_rows if r["exit_reason"] not in win_reasons + loss_reasons]
 
         p_t = len(wins) / n_mkt
-        p_t_lo = wilson_lower_bound(len(wins), n_mkt)
+        p_t_lo = wilson_lower_bound(len(wins), n_mkt, confidence=confidence)
         p_l = len(losses) / n_mkt
         p_to = len(timeouts) / n_mkt
 
@@ -165,6 +205,7 @@ class MatchedPathTableModel:
         avg_l = sum(float(r["net_return"]) for r in losses) / len(losses) if losses else -0.14
         avg_to = sum(float(r["net_return"]) for r in timeouts) / len(timeouts) if timeouts else -0.04
 
+        emp_ev = p_t * avg_w + p_l * avg_l + p_to * avg_to
         assert p_t_lo is not None
         non_win_mass = max(0.0, 1.0 - p_t_lo)
         if losses or timeouts:
@@ -189,6 +230,7 @@ class MatchedPathTableModel:
             avg_loss_return=round(avg_l, 6),
             avg_timeout_return=round(avg_to, 6),
             conservative_expected_net_return=round(cons_ev, 6),
+            empirical_expected_net_return=round(emp_ev, 6),
         )
 
 
