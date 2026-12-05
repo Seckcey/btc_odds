@@ -82,6 +82,16 @@ def test_auth_gating_csrf_session_revocation_and_security_headers(tmp_path: Path
         assert r_health.status_code == 200
         assert r_health.get_json() == {"ok": True}
 
+        # Unauthenticated /healthz must stay O(1) via ping() and never call get_db_stats()
+        orig_stats = store.get_db_stats
+        def _forbid_stats() -> dict:
+            raise AssertionError("unauthenticated /healthz must not run get_db_stats()")
+        store.get_db_stats = _forbid_stats  # type: ignore[method-assign]
+        try:
+            assert client.get("/healthz").status_code == 200
+        finally:
+            store.get_db_stats = orig_stats  # type: ignore[method-assign]
+
         # Security headers + strict CSP (no unsafe-inline)
         csp = r_home.headers.get("Content-Security-Policy", "")
         assert "'unsafe-inline'" not in csp

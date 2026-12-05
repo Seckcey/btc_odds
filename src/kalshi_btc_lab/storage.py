@@ -23,6 +23,12 @@ STATISTICAL_COUNTERS = (
     "distinct_markets_observed",
 )
 
+LIFETIME_TOTAL_COUNTERS = (
+    "book_observations_total",
+    "valid_books_total",
+    "public_trades_total",
+)
+
 
 def _safe_segment(value: str | None, fallback: str = "_global") -> str:
     if not value:
@@ -229,6 +235,7 @@ class OperationalStore:
                     source_mode TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_public_trades_ticker_created ON public_trades(ticker, created_time DESC);
+                CREATE INDEX IF NOT EXISTS idx_public_trades_created ON public_trades(created_time DESC);
 
                 CREATE TABLE IF NOT EXISTS brti_observations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -350,6 +357,12 @@ class OperationalStore:
                     details_json TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_coord_decisions_time ON coordinator_decisions(id DESC);
+
+                CREATE TABLE IF NOT EXISTS observed_markets (
+                    ticker TEXT PRIMARY KEY,
+                    first_seen_utc TEXT NOT NULL,
+                    trades_exported_and_pruned INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
             now = utc_iso()
@@ -360,6 +373,43 @@ class OperationalStore:
                     VALUES (?, 0, ?)
                     """,
                     (name, now),
+                )
+            existing_counters = {
+                r["counter_name"]: int(r["value"])
+                for r in cur.execute("SELECT counter_name, value FROM system_counters").fetchall()
+            }
+            if "book_observations_total" not in existing_counters:
+                b_tot = cur.execute("SELECT COUNT(*) FROM book_observations").fetchone()[0]
+                v_tot = cur.execute("SELECT COUNT(*) FROM book_observations WHERE usable = 1").fetchone()[0]
+                cur.execute(
+                    "INSERT OR IGNORE INTO system_counters (counter_name, value, updated_at_utc) VALUES ('book_observations_total', ?, ?)",
+                    (int(b_tot), now),
+                )
+                cur.execute(
+                    "INSERT OR IGNORE INTO system_counters (counter_name, value, updated_at_utc) VALUES ('valid_books_total', ?, ?)",
+                    (int(v_tot), now),
+                )
+            if "public_trades_total" not in existing_counters:
+                t_tot = cur.execute("SELECT COUNT(*) FROM public_trades").fetchone()[0]
+                cur.execute(
+                    "INSERT OR IGNORE INTO system_counters (counter_name, value, updated_at_utc) VALUES ('public_trades_total', ?, ?)",
+                    (int(t_tot), now),
+                )
+            obs_mkt_count = cur.execute("SELECT COUNT(*) FROM observed_markets").fetchone()[0]
+            if obs_mkt_count == 0:
+                cur.execute(
+                    "INSERT OR IGNORE INTO observed_markets (ticker, first_seen_utc) "
+                    "SELECT ticker, MIN(received_at_utc) FROM book_observations GROUP BY ticker"
+                )
+                cur.execute(
+                    "INSERT OR IGNORE INTO observed_markets (ticker, first_seen_utc) "
+                    "SELECT DISTINCT ticker, ? FROM public_trades",
+                    (now,),
+                )
+                c_obs = cur.execute("SELECT COUNT(*) FROM observed_markets").fetchone()[0]
+                cur.execute(
+                    "UPDATE system_counters SET value = ?, updated_at_utc = ? WHERE counter_name = 'distinct_markets_observed'",
+                    (int(c_obs), now),
                 )
             cur.execute(
                 """
@@ -488,19 +538,19 @@ class OperationalStore:
                     ),
                 )
                 count += 1
-            self._refresh_distinct_markets_counter(cur, now)
             self._conn.commit()
         return count
 
-    def _refresh_distinct_markets_counter(self, cur: sqlite3.Cursor, now: str) -> None:
-        row = cur.execute(
-            "SELECT COUNT(DISTINCT ticker) AS c FROM book_observations"
-        ).fetchone()
-        distinct_observed = int(row["c"]) if row else 0
+    def _record_observed_market(self, cur: sqlite3.Cursor, ticker: str, seen_utc: str) -> None:
         cur.execute(
-            "UPDATE system_counters SET value = ?, updated_at_utc = ? WHERE counter_name = 'distinct_markets_observed'",
-            (distinct_observed, now),
+            "INSERT OR IGNORE INTO observed_markets (ticker, first_seen_utc) VALUES (?, ?)",
+            (ticker, seen_utc),
         )
+        if cur.rowcount > 0:
+            cur.execute(
+                "UPDATE system_counters SET value = value + 1, updated_at_utc = ? WHERE counter_name = 'distinct_markets_observed'",
+                (seen_utc,),
+            )
 
     def insert_minute_candles(self, rows: Iterable[dict[str, Any]]) -> int:
         count = 0
@@ -587,16 +637,27 @@ class OperationalStore:
                 ),
             )
             obs_id = cur.lastrowid
-            self._refresh_distinct_markets_counter(cur, now)
+            self._record_observed_market(cur, obs["ticker"], now)
+            cur.execute(
+                "UPDATE system_counters SET value = value + 1, updated_at_utc = ? WHERE counter_name = 'book_observations_total'",
+                (now,),
+            )
+            if obs["usable"]:
+                cur.execute(
+                    "UPDATE system_counters SET value = value + 1, updated_at_utc = ? WHERE counter_name = 'valid_books_total'",
+                    (now,),
+                )
             self._conn.commit()
             return int(obs_id)
 
     def insert_public_trades(self, trades: Iterable[dict[str, Any]], source_mode: str = "rest_trades") -> int:
         received = utc_iso()
         inserted = 0
+        tickers_in_batch: set[str] = set()
         with self._lock:
             cur = self._conn.cursor()
             for trade in trades:
+                tickers_in_batch.add(trade["ticker"])
                 cur.execute(
                     """
                     INSERT OR IGNORE INTO public_trades (
@@ -622,6 +683,13 @@ class OperationalStore:
                     ),
                 )
                 inserted += cur.rowcount
+            for tkr in tickers_in_batch:
+                self._record_observed_market(cur, tkr, received)
+            if inserted > 0:
+                cur.execute(
+                    "UPDATE system_counters SET value = value + ?, updated_at_utc = ? WHERE counter_name = 'public_trades_total'",
+                    (inserted, received),
+                )
             self._conn.commit()
         return inserted
 
@@ -726,9 +794,19 @@ class OperationalStore:
             }
 
     def get_counters(self) -> dict[str, int]:
+        placeholders = ",".join("?" for _ in STATISTICAL_COUNTERS)
         with self._lock:
-            rows = self._conn.execute("SELECT counter_name, value FROM system_counters").fetchall()
+            rows = self._conn.execute(
+                f"SELECT counter_name, value FROM system_counters WHERE counter_name IN ({placeholders})",
+                STATISTICAL_COUNTERS,
+            ).fetchall()
             return {row["counter_name"]: int(row["value"]) for row in rows}
+
+    def ping(self) -> bool:
+        """Fast O(1) liveness check without full-table scans."""
+        with self._lock:
+            self._conn.execute("SELECT 1").fetchone()
+            return True
 
     def get_recent_book_observations(self, limit: int = 25) -> list[dict[str, Any]]:
         with self._lock:
@@ -809,11 +887,15 @@ class OperationalStore:
                 "SELECT COUNT(*) FROM markets WHERE source_kind = 'live_collector' AND result IN ('yes', 'no')"
             ).fetchone()[0]
             candles_total = self._conn.execute("SELECT COUNT(*) FROM minute_candles_descriptive").fetchone()[0]
-            books_total = self._conn.execute("SELECT COUNT(*) FROM book_observations").fetchone()[0]
-            valid_books_total = self._conn.execute(
-                "SELECT COUNT(*) FROM book_observations WHERE usable = 1"
-            ).fetchone()[0]
-            trades_total = self._conn.execute("SELECT COUNT(*) FROM public_trades").fetchone()[0]
+            lifetime_rows = {
+                r["counter_name"]: int(r["value"])
+                for r in self._conn.execute(
+                    "SELECT counter_name, value FROM system_counters WHERE counter_name IN ('book_observations_total', 'valid_books_total', 'public_trades_total')"
+                ).fetchall()
+            }
+            books_total = lifetime_rows.get("book_observations_total", 0)
+            valid_books_total = lifetime_rows.get("valid_books_total", 0)
+            trades_total = lifetime_rows.get("public_trades_total", 0)
             brti_total = self._conn.execute("SELECT COUNT(*) FROM brti_observations").fetchone()[0]
             health_errors = self._conn.execute(
                 "SELECT COUNT(*) FROM data_health_events WHERE severity IN ('error', 'warning')"
@@ -849,17 +931,9 @@ class OperationalStore:
             }
 
     def get_observed_market_tickers(self) -> list[str]:
-        """Return distinct tickers present in book_observations or public_trades."""
+        """Return distinct tickers present in live book_observations or public_trades (O(1) table scan)."""
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT ticker FROM (
-                    SELECT DISTINCT ticker FROM book_observations
-                    UNION
-                    SELECT DISTINCT ticker FROM public_trades
-                ) ORDER BY ticker
-                """
-            ).fetchall()
+            rows = self._conn.execute("SELECT ticker FROM observed_markets ORDER BY ticker").fetchall()
             return [str(r[0]) for r in rows]
 
     def get_closed_observed_tickers(self, closed_before_utc: str) -> list[str]:
@@ -867,19 +941,37 @@ class OperationalStore:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT DISTINCT m.ticker
-                FROM markets m
+                SELECT m.ticker
+                FROM observed_markets o
+                JOIN markets m ON m.ticker = o.ticker
                 WHERE m.close_time IS NOT NULL
                   AND m.close_time <= ?
-                  AND (
-                      EXISTS (SELECT 1 FROM book_observations b WHERE b.ticker = m.ticker)
-                      OR EXISTS (SELECT 1 FROM public_trades t WHERE t.ticker = m.ticker)
-                  )
                 ORDER BY m.close_time
                 """,
                 (closed_before_utc,),
             ).fetchall()
             return [str(r[0]) for r in rows]
+
+    def get_pruned_trade_tickers(self) -> set[str]:
+        """Return observed tickers whose trades are already verified in Parquet and pruned from SQLite."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ticker FROM observed_markets WHERE trades_exported_and_pruned = 1"
+            ).fetchall()
+            return {str(r[0]) for r in rows}
+
+    def prune_exported_market_trades(self, ticker: str) -> int:
+        """Delete closed market's trades from SQLite once verified in Parquet without altering lifetime totals."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("DELETE FROM public_trades WHERE ticker = ?", (ticker,))
+            deleted = cur.rowcount
+            cur.execute(
+                "UPDATE observed_markets SET trades_exported_and_pruned = 1 WHERE ticker = ?",
+                (ticker,),
+            )
+            self._conn.commit()
+            return int(deleted)
 
     def iter_market_book_observations(self, ticker: str) -> list[dict[str, Any]]:
         """Return all raw book_observations rows for one market ticker."""

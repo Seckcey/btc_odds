@@ -12,6 +12,7 @@ from kalshi_btc_lab.analytics import ParquetAnalytics
 from kalshi_btc_lab.collectors.kalshi_http import KalshiPublicClient
 from kalshi_btc_lab.collectors.public_poller import PublicRestCollector
 from kalshi_btc_lab.config import LabConfig
+from kalshi_btc_lab.replay import _load_market_trades_for_replay
 from kalshi_btc_lab.storage import OperationalStore, RawEventWriter
 from kalshi_btc_lab.time_utils import utc_iso, utc_now
 
@@ -144,5 +145,94 @@ def test_per_market_parquet_export_and_open_market_discovery_cache(tmp_path: Pat
             assert (books_dir / f"{live_ticker}.parquet").exists()
             assert old_ticker in analytics._finalized_tickers
             assert analytics.last_status["duckdb_verified_row_counts"]["books_by_market/*.parquet"] == 2
+    finally:
+        store.close()
+
+
+def test_closed_market_trade_pruning_preserves_lifetime_total_and_replay(tmp_path: Path) -> None:
+    now = utc_now()
+    closed_ticker = "KXBTC15M-26DEC040100-00"
+    live_ticker = "KXBTC15M-26DEC040115-15"
+    cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None, auth_enabled=False)
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    analytics = ParquetAnalytics(cfg.parquet_dir)
+    try:
+        store.upsert_markets(
+            [
+                {
+                    "ticker": closed_ticker,
+                    "open_time": utc_iso(now - timedelta(minutes=30)),
+                    "close_time": utc_iso(now - timedelta(minutes=15)),
+                    "status": "settled",
+                    "result": "yes",
+                    "source_kind": "live_collector",
+                    "anomaly_flags_json": "[]",
+                },
+                {
+                    "ticker": live_ticker,
+                    "open_time": utc_iso(now - timedelta(minutes=5)),
+                    "close_time": utc_iso(now + timedelta(minutes=10)),
+                    "status": "open",
+                    "source_kind": "live_collector",
+                    "anomaly_flags_json": "[]",
+                },
+            ]
+        )
+        store.insert_public_trades(
+            [
+                {
+                    "trade_id": "c-1",
+                    "ticker": closed_ticker,
+                    "created_time": utc_iso(now - timedelta(minutes=20)),
+                    "received_at_utc": utc_iso(now - timedelta(minutes=20)),
+                    "count_fp": "10.00",
+                    "yes_price_dollars": "0.52",
+                    "no_price_dollars": "0.48",
+                    "taker_side": "yes",
+                },
+                {
+                    "trade_id": "c-2",
+                    "ticker": closed_ticker,
+                    "created_time": utc_iso(now - timedelta(minutes=19)),
+                    "received_at_utc": utc_iso(now - timedelta(minutes=19)),
+                    "count_fp": "20.00",
+                    "yes_price_dollars": "0.55",
+                    "no_price_dollars": "0.45",
+                    "taker_side": "no",
+                },
+                {
+                    "trade_id": "l-1",
+                    "ticker": live_ticker,
+                    "created_time": utc_iso(now - timedelta(minutes=1)),
+                    "received_at_utc": utc_iso(now - timedelta(minutes=1)),
+                    "count_fp": "5.00",
+                    "yes_price_dollars": "0.50",
+                    "no_price_dollars": "0.50",
+                    "taker_side": "yes",
+                },
+            ],
+            source_mode="rest_trades",
+        )
+        status = analytics.export_all(store)
+        if not status["pyarrow_available"]:
+            return
+
+        # Closed market trades were pruned from SQLite; live market trades remain
+        assert store.iter_market_public_trades(closed_ticker) == []
+        assert len(store.iter_market_public_trades(live_ticker)) == 1
+        assert closed_ticker in store.get_pruned_trade_tickers()
+        assert closed_ticker in store.get_observed_market_tickers()
+
+        # Lifetime stats and replay Parquet fallback stay intact
+        assert store.get_db_stats()["public_trades_total"] == 3
+        assert store.get_counters()["distinct_markets_observed"] == 2
+        reloaded = _load_market_trades_for_replay(store, cfg.parquet_dir, closed_ticker)
+        assert [r["trade_id"] for r in reloaded] == ["c-1", "c-2"]
+
+        # New ParquetAnalytics instance skips already-pruned ticker and keeps Parquet intact
+        analytics2 = ParquetAnalytics(cfg.parquet_dir)
+        status2 = analytics2.export_all(store)
+        assert status2["duckdb_verified_row_counts"]["trades_by_market/*.parquet"] == 3
     finally:
         store.close()

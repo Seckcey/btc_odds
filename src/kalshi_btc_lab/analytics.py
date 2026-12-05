@@ -93,13 +93,18 @@ class ParquetAnalytics:
         # 2. Per-market partitioned live books and trades (O(1 market) RAM)
         closed_before = utc_iso(utc_now() - timedelta(seconds=120))
         closed_tickers = set(store.get_closed_observed_tickers(closed_before))
+        pruned_tickers = store.get_pruned_trade_tickers()
         observed_tickers = store.get_observed_market_tickers()
 
         for ticker in observed_tickers:
             safe = _safe_segment(ticker)
             book_part = self.books_dir / f"{safe}.parquet"
             trade_part = self.trades_dir / f"{safe}.parquet"
-            if ticker in self._finalized_tickers and (book_part.exists() or trade_part.exists()):
+            if (ticker in self._finalized_tickers or ticker in pruned_tickers) and (
+                book_part.exists() or trade_part.exists()
+            ):
+                if ticker in closed_tickers:
+                    self._finalized_tickers.add(ticker)
                 continue
 
             book_rows = store.iter_market_book_observations(ticker)
@@ -111,7 +116,13 @@ class ParquetAnalytics:
                 _write_parquet_atomic(trade_part, trade_rows)
 
             if ticker in closed_tickers and (book_rows or trade_rows):
-                self._finalized_tickers.add(ticker)
+                if trade_rows:
+                    if trade_part.exists() and pq.read_metadata(trade_part).num_rows == len(trade_rows):
+                        if not book_rows or book_part.exists():
+                            store.prune_exported_market_trades(ticker)
+                            self._finalized_tickers.add(ticker)
+                elif book_part.exists():
+                    self._finalized_tickers.add(ticker)
 
         # Clean up legacy monolithic live parquet files if present
         for legacy_name in ("live_book_observations.parquet", "live_public_trades.parquet"):
@@ -152,21 +163,15 @@ class ParquetAnalytics:
                     duckdb_checks["minute_candles_descriptive.parquet"] = 0
 
                 if book_files:
-                    duckdb_checks["books_by_market/*.parquet"] = int(
-                        con.execute(
-                            "SELECT COUNT(*) FROM read_parquet(?)",
-                            [str(self.books_dir / "*.parquet")],
-                        ).fetchone()[0]
+                    duckdb_checks["books_by_market/*.parquet"] = sum(
+                        int(pq.read_metadata(p).num_rows) for p in book_files
                     )
                 else:
                     duckdb_checks["books_by_market/*.parquet"] = 0
 
                 if trade_files:
-                    duckdb_checks["trades_by_market/*.parquet"] = int(
-                        con.execute(
-                            "SELECT COUNT(*) FROM read_parquet(?)",
-                            [str(self.trades_dir / "*.parquet")],
-                        ).fetchone()[0]
+                    duckdb_checks["trades_by_market/*.parquet"] = sum(
+                        int(pq.read_metadata(p).num_rows) for p in trade_files
                     )
                 else:
                     duckdb_checks["trades_by_market/*.parquet"] = 0

@@ -389,6 +389,25 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _load_market_trades_for_replay(
+    store: OperationalStore,
+    parquet_dir: Path | None,
+    ticker: str,
+) -> list[dict[str, Any]]:
+    trades = store.iter_market_public_trades(ticker)
+    if trades or parquet_dir is None:
+        return trades
+    trade_part = parquet_dir / "trades_by_market" / f"{_safe_segment(ticker)}.parquet"
+    if not trade_part.exists():
+        return trades
+    try:
+        import pyarrow.parquet as pq  # local optional import
+
+        return pq.read_table(trade_part).to_pylist()
+    except Exception:
+        return trades
+
+
 def run_recorded_l2_replay(
     *,
     store: OperationalStore,
@@ -427,6 +446,7 @@ def run_recorded_l2_replay(
     cache_dirty = False
     active_market_count = 0
 
+    parquet_lookup_dir = cache_dir if cache_dir is not None else (raw_dir.parent / "parquet")
     for ticker, mkt, raw_sig in settled_candidates:
         settle_ts = mkt.get("settlement_ts") or ""
         result = mkt.get("result") or ""
@@ -436,7 +456,7 @@ def run_recorded_l2_replay(
         )
         if missing_any:
             snaps = load_raw_l2_observations(raw_dir, ticker)
-            trades = store.iter_market_public_trades(ticker) if snaps else []
+            trades = _load_market_trades_for_replay(store, parquet_lookup_dir, ticker) if snaps else []
             loaded_windows[ticker] = (snaps, trades)
 
     results = []

@@ -494,10 +494,8 @@ def create_app(
     @app.get("/healthz")
     def healthz() -> tuple[Response, int]:
         try:
-            stats = store.get_db_stats()
-            db_ok = True
-        except Exception as exc:  # pragma: no cover
-            stats = {"error": str(exc)}
+            db_ok = store.ping()
+        except Exception:  # pragma: no cover
             db_ok = False
 
         collector_ok = True
@@ -514,6 +512,7 @@ def create_app(
             if not authed:
                 return jsonify({"ok": healthy}), (200 if healthy else 503)
 
+        stats = store.get_db_stats() if db_ok else {}
         payload = {
             "ok": healthy,
             "execution_mode": config.execution_mode,
