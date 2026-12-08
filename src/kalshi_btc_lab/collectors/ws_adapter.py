@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from ..config import ALLOWED_SERIES, LabConfig
 from ..orderbook import OrderBookState
 from ..storage import OperationalStore, RawEventWriter
-from ..time_utils import utc_iso
+from ..time_utils import parse_utc, utc_iso
 
 try:
     from cryptography.hazmat.primitives import hashes, serialization
@@ -119,7 +119,9 @@ class KalshiWebSocketAdapter:
         self.books: dict[str, OrderBookState] = {}
         self.active_tickers: set[str] = set()
         self.orderbook_sid: int | None = None
+        self.trade_sid: int | None = None
         self.brti_sid: int | None = None
+        self.latest_brti: dict[str, Any] | None = None
         self._cmd_id = 0
         self._state = "disabled_missing_credentials" if not config.credentials_configured else "ready"
         self._last_error: str | None = None
@@ -146,6 +148,9 @@ class KalshiWebSocketAdapter:
             "state": self._state,
             "ws_url": self.config.kalshi_ws_url,
             "active_tickers": sorted(self.active_tickers),
+            "orderbook_sid": self.orderbook_sid,
+            "trade_sid": self.trade_sid,
+            "brti_sid": self.brti_sid,
             "messages_received": self._messages_received,
             "last_message_utc": self._last_message_utc,
             "last_error": self._last_error,
@@ -154,6 +159,55 @@ class KalshiWebSocketAdapter:
     def _next_id(self) -> int:
         self._cmd_id += 1
         return self._cmd_id
+
+    def build_rotation_commands(self, new_ticker: str) -> list[dict[str, Any]]:
+        """Unsubscribe expired market tickers and subscribe new_ticker across orderbook_delta and trade sids."""
+        expired = sorted(t for t in self.active_tickers if t != new_ticker)
+        commands: list[dict[str, Any]] = []
+        for sid in (self.orderbook_sid, self.trade_sid):
+            if sid is None:
+                continue
+            if expired:
+                commands.append(
+                    {
+                        "id": self._next_id(),
+                        "cmd": "update_subscription",
+                        "params": {
+                            "sid": sid,
+                            "action": "delete_markets",
+                            "market_tickers": expired,
+                        },
+                    }
+                )
+            commands.append(
+                {
+                    "id": self._next_id(),
+                    "cmd": "update_subscription",
+                    "params": {
+                        "sid": sid,
+                        "action": "add_markets",
+                        "market_tickers": [new_ticker],
+                    },
+                }
+            )
+        for old_t in expired:
+            self.books.pop(old_t, None)
+        self.active_tickers = {new_ticker}
+        self.store.record_health_event(
+            session_id=self.session_id,
+            severity="info",
+            event_type="ws_market_rotation",
+            source="kalshi_ws",
+            ticker=new_ticker,
+            message=f"Rotated WebSocket subscriptions to {new_ticker}" + (f" (removed {', '.join(expired)})" if expired else ""),
+            details={
+                "new_ticker": new_ticker,
+                "removed_tickers": expired,
+                "orderbook_sid": self.orderbook_sid,
+                "trade_sid": self.trade_sid,
+            },
+        )
+        return commands
 
     def handle_ws_message(self, raw_text: str, *, received_at_utc: str | None = None) -> dict[str, Any] | None:
         """Process one incoming WS JSON message; return an optional recovery command to send."""
@@ -166,10 +220,13 @@ class KalshiWebSocketAdapter:
         if msg_type == "subscribed":
             msg = data.get("msg") or {}
             channel = msg.get("channel")
+            sid_val = data.get("sid") if data.get("sid") is not None else msg.get("sid")
             if channel == "orderbook_delta":
-                self.orderbook_sid = data.get("sid") or msg.get("sid")
+                self.orderbook_sid = sid_val
+            elif channel == "trade":
+                self.trade_sid = sid_val
             elif channel == "cfbenchmarks_value":
-                self.brti_sid = data.get("sid") or msg.get("sid")
+                self.brti_sid = sid_val
             return None
 
         if msg_type in ("orderbook_snapshot", "orderbook_delta"):
@@ -184,6 +241,8 @@ class KalshiWebSocketAdapter:
                 payload={"ws_message": data},
                 received_at_utc=ts,
             )
+            if self.active_tickers and ticker not in self.active_tickers:
+                return None
             book = self.books.setdefault(ticker, OrderBookState(ticker=ticker))
             if msg_type == "orderbook_snapshot":
                 book.apply_ws_snapshot(msg, seq=seq, received_at_utc=ts)
@@ -222,10 +281,13 @@ class KalshiWebSocketAdapter:
                 payload={"ws_message": data},
                 received_at_utc=ts,
             )
+            raw_trade_ts = msg.get("ts_ms") if msg.get("ts_ms") is not None else msg.get("ts")
+            parsed_trade_dt = parse_utc(raw_trade_ts)
+            created_iso = utc_iso(parsed_trade_dt) if parsed_trade_dt is not None else ts
             trade_record = {
                 "trade_id": msg["trade_id"],
                 "ticker": ticker,
-                "created_time": msg.get("ts") or ts,
+                "created_time": created_iso,
                 "received_at_utc": ts,
                 "count_fp": msg.get("count_fp") or msg.get("count") or "0",
                 "yes_price_dollars": msg.get("yes_price_dollars") or "0",
@@ -249,6 +311,7 @@ class KalshiWebSocketAdapter:
                     received_at_utc=ts,
                 )
                 self.store.insert_brti_observation(parsed)
+                self.latest_brti = {k: v for k, v in parsed.items() if k != "raw"}
             return None
 
         if msg_type == "error":
@@ -298,6 +361,10 @@ class KalshiWebSocketAdapter:
                 ) as ws:
                     self._state = "connected"
                     backoff = 1.0
+                    self.orderbook_sid = None
+                    self.trade_sid = None
+                    self.brti_sid = None
+                    self.books.clear()
                     self.active_tickers = {ticker}
                     await ws.send(
                         json.dumps(
@@ -326,21 +393,13 @@ class KalshiWebSocketAdapter:
                         )
                     while not stop_event.is_set():
                         current = get_active_ticker()
-                        if current and current not in self.active_tickers and self.orderbook_sid is not None:
-                            self.active_tickers.add(current)
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "id": self._next_id(),
-                                        "cmd": "update_subscription",
-                                        "params": {
-                                            "sid": self.orderbook_sid,
-                                            "action": "add_markets",
-                                            "market_tickers": [current],
-                                        },
-                                    }
-                                )
-                            )
+                        if (
+                            current
+                            and current not in self.active_tickers
+                            and (self.orderbook_sid is not None or self.trade_sid is not None)
+                        ):
+                            for rot_cmd in self.build_rotation_commands(current):
+                                await ws.send(json.dumps(rot_cmd))
                         try:
                             raw_msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:

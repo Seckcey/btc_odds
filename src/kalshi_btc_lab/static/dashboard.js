@@ -29,7 +29,9 @@ async function refresh() {
     const c = m.collector;
     const mk = m.active_market;
     const bk = m.latest_book;
+    const brti = m.latest_brti;
     const ws = d.unavailable_or_pending.authenticated_websocket;
+    const wsConnected = Boolean(ws && ws.enabled && ws.state === "connected");
 
     document.getElementById("clock-line").textContent =
       `Local (${d.config.display_timezone}): ${fmt(d.timestamps.now_local)}  |  UTC: ${fmt(d.timestamps.now_utc)}`;
@@ -38,13 +40,42 @@ async function refresh() {
       `<span class="badge info">SERIES: ${escapeHtml(d.config.series_ticker)} ONLY</span>`,
       `<span class="badge good">MODE: ${escapeHtml(d.config.execution_mode.toUpperCase())}</span>`,
       `<span class="badge ${c.running ? "good" : "warn"}">REST POLLER: ${c.running ? "RUNNING" : "IDLE"}</span>`,
-      `<span class="badge ${ws.enabled ? "good" : "warn"}">AUTH WS / BRTI: ${escapeHtml(ws.state.toUpperCase())}</span>`,
+      `<span class="badge ${wsConnected ? "good" : "warn"}">AUTH WS / BRTI: ${escapeHtml(ws.state.toUpperCase())}</span>`,
     ];
     document.getElementById("status-badges").innerHTML = badges.join("");
 
+    const srcTag = document.getElementById("active-source-tag");
+    if (srcTag) {
+      srcTag.textContent = wsConnected ? "MEASURED (AUTH WS + BRTI + REST)" : "MEASURED (REST)";
+    }
+
+    let brtiSpotText = "--";
+    let brtiAvgText = "--";
+    let brtiGapText = "--";
+    let brtiGapCls = "";
+    if (brti && brti.value !== null && brti.value !== undefined) {
+      const agePart = brti.age_seconds !== null && brti.age_seconds !== undefined ? ` (${Number(brti.age_seconds).toFixed(1)}s ago)` : "";
+      brtiSpotText = `$${Number(brti.value).toFixed(2)}${agePart}`;
+      if (brti.avg_60s_value !== null && brti.avg_60s_value !== undefined) {
+        const winPart = brti.avg_60s_window_size !== null && brti.avg_60s_window_size !== undefined ? ` (${brti.avg_60s_window_size}s win)` : "";
+        brtiAvgText = `$${Number(brti.avg_60s_value).toFixed(2)}${winPart}`;
+      }
+      if (brti.vs_strike_dollars !== null && brti.vs_strike_dollars !== undefined) {
+        const diff = Number(brti.vs_strike_dollars);
+        const sign = diff >= 0 ? "+" : "-";
+        const pct = brti.vs_strike_pct !== null && brti.vs_strike_pct !== undefined ? ` (${diff >= 0 ? "+" : ""}${Number(brti.vs_strike_pct).toFixed(3)}%)` : "";
+        const itm = brti.currently_in_the_money ? ` -> ${brti.currently_in_the_money} ITM` : "";
+        brtiGapText = `${sign}$${Math.abs(diff).toFixed(2)}${pct}${itm}`;
+        brtiGapCls = brti.currently_in_the_money === "YES" ? "ok" : "warn-text";
+      }
+    }
+
     document.getElementById("active-market-kv").innerHTML = kvHtml([
       ["Active Ticker", mk ? mk.ticker : "No open window"],
-      ["Official Strike", mk && mk.floor_strike !== null ? "$" + mk.floor_strike : "--"],
+      ["Official Strike", mk && mk.floor_strike !== null ? "$" + Number(mk.floor_strike).toFixed(2) : "--"],
+      ["Live CF BRTI Spot", brtiSpotText],
+      ["BRTI 60s Settlement Avg", brtiAvgText],
+      ["BRTI vs Strike Gap", brtiGapText, brtiGapCls],
       ["Comparator / Precision", mk ? `${mk.strike_type || "--"} (round ${mk.round_digits || "2"})` : "--"],
       ["Window Open (PT)", mk ? mk.open_time_local : "--"],
       ["Window Close (PT)", mk ? mk.close_time_local : "--"],
@@ -62,11 +93,19 @@ async function refresh() {
       ["Last Receipt (PT)", c.last_poll_completed_local],
       ["Last Poll Age", c.last_poll_age_seconds !== null ? c.last_poll_age_seconds.toFixed(1) + "s" : "--"],
       ["Median / Max Book Latency", `${fmt(m.storage.recent_200_book_latency_ms_median)} ms / ${fmt(m.storage.recent_200_book_latency_ms_max)} ms`],
-      ["Exchange Quote Timestamp", "Unavailable over public REST", "warn-text"],
+      ["WebSocket Stream / Msgs", ws ? `${ws.state} (${fmt(ws.messages_received, 0)} msgs)` : "--", wsConnected ? "ok" : "warn-text"],
+      ["Exchange Quote Timestamp", wsConnected ? "Active via Auth WS (ms); absent on REST" : "Unavailable over public REST", wsConnected ? "ok" : "warn-text"],
       ["Deduplicated Public Trades", m.storage.public_trades_total],
       ["BRTI Observations", m.storage.brti_observations_total],
       ["Errors (session / health total)", `${c.errors_session} / ${m.storage.health_warnings_and_errors_total}`],
     ]);
+
+    const limHeading = document.getElementById("limitations-heading");
+    if (limHeading) {
+      limHeading.textContent = wsConnected
+        ? "Hybrid Collection Notes (Auth WS L2/Trades/BRTI + 2s REST Audit Active):"
+        : "REST Polling Limitations (Not Authenticated L2/BRTI Stream):";
+    }
 
     document.getElementById("limitations-list").innerHTML =
       d.limitations.map((item) => `<li>${escapeHtml(item)}</li>`).join("");

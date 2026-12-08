@@ -78,6 +78,28 @@ def test_flask_health_status_and_dashboard_endpoints(tmp_path: Path) -> None:
         session_id="test-sess",
     )
     collector.running = True
+    collector.active_market = {
+        "ticker": "KXBTC15M-26DEC081345-45",
+        "title": "BTC 15m",
+        "floor_strike": 47437.25,
+        "strike_type": "greater_or_equal",
+        "open_time": "2026-12-08T18:30:00Z",
+        "close_time": "2026-12-08T18:45:00Z",
+    }
+    store.insert_brti_observation(
+        {
+            "index_id": "BRTI",
+            "source_ts_ms": 1796754681000,
+            "received_at_utc": utc_iso(),
+            "value": "47480.25",
+            "avg_60s_value": "47460.00000000",
+            "avg_60s_window_size": 60,
+            "final_15m_avg_value": None,
+            "final_15m_window_size": None,
+            "channel": "cfbenchmarks_value",
+            "raw": {},
+        }
+    )
     try:
         app = create_app(
             config=cfg,
@@ -107,6 +129,12 @@ def test_flask_health_status_and_dashboard_endpoints(tmp_path: Path) -> None:
             "distinct_markets_observed",
         }
         assert s_json["unavailable_or_pending"]["authenticated_websocket"]["state"] == "disabled_missing_credentials"
+        brti_m = s_json["measured"]["latest_brti"]
+        assert brti_m is not None
+        assert brti_m["value"] == "47480.25"
+        assert brti_m["vs_strike_dollars"] == 43.0
+        assert brti_m["avg_60s_vs_strike_dollars"] == 22.75
+        assert brti_m["currently_in_the_money"] == "YES"
 
         home = client.get("/")
         assert home.status_code == 200

@@ -61,6 +61,7 @@ class PublicRestCollector:
         session_id: str,
         client: KalshiPublicClient | None = None,
         coordinator: Any | None = None,
+        ws_adapter: Any | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -68,6 +69,7 @@ class PublicRestCollector:
         self.parquet_analytics = parquet_analytics
         self.session_id = session_id
         self.coordinator = coordinator
+        self.ws_adapter = ws_adapter
         self.client = client or KalshiPublicClient(
             api_base=config.kalshi_api_base,
             timeout_seconds=config.http_timeout_seconds,
@@ -372,11 +374,17 @@ class PublicRestCollector:
                         message=f"Slow REST orderbook latency: {book_resp['latency_ms']} ms",
                     )
                 if self.coordinator is not None:
+                    live_brti = (
+                        getattr(self.ws_adapter, "latest_brti", None)
+                        if self.ws_adapter is not None
+                        else None
+                    )
                     self.coordinator.evaluate_live_tick(
                         market_meta=selected_market,
                         book=book_state,
                         decision_utc=book_resp["received_at_utc"],
                         poll_latency_ms=book_resp.get("latency_ms"),
+                        settlement_context=live_brti,
                     )
                 obs_summary = book_sum
             else:
@@ -438,6 +446,7 @@ class PublicRestCollector:
                 if closed_ticker != self.active_ticker and closed_ticker not in self._compressed_tickers:
                     await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
                     self._compressed_tickers.add(closed_ticker)
+            await asyncio.to_thread(self.raw_writer.compress_prior_global_files, utc_iso()[:10])
             await asyncio.to_thread(self.parquet_analytics.export_all, self.store)
             await asyncio.to_thread(
                 run_recorded_l2_replay,

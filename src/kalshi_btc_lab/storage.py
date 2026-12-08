@@ -99,6 +99,30 @@ class RawEventWriter:
                 compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
         return compressed
 
+    def compress_prior_global_files(self, current_date_utc: str) -> list[str]:
+        """Atomically gzip _global/*.jsonl files (such as brti_ws.jsonl) from prior UTC dates."""
+        compressed: list[str] = []
+        with self._lock:
+            for jsonl_path in sorted(self.raw_dir.glob("date=*/market=_global/*.jsonl")):
+                date_folder = jsonl_path.parent.parent.name
+                if not date_folder.startswith("date=") or date_folder[5:] >= current_date_utc:
+                    continue
+                gz_path = jsonl_path.with_name(jsonl_path.name + ".gz")
+                tmp_path = jsonl_path.with_name(jsonl_path.name + ".gz.tmp")
+                with gzip.open(tmp_path, "wb", compresslevel=6) as dst:
+                    if gz_path.exists():
+                        with gzip.open(gz_path, "rb") as prev_gz:
+                            shutil.copyfileobj(prev_gz, dst)
+                    with jsonl_path.open("rb") as src:
+                        shutil.copyfileobj(src, dst)
+                with gzip.open(tmp_path, "rb") as check:
+                    while check.read(65536):
+                        pass
+                tmp_path.replace(gz_path)
+                jsonl_path.unlink()
+                compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
+        return compressed
+
 
 class OperationalStore:
     """SQLite WAL store for market definitions, observations, trades, health events, and counters."""
@@ -718,6 +742,20 @@ class OperationalStore:
                 ),
             )
             self._conn.commit()
+
+    def get_latest_brti_observation(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT index_id, source_ts_ms, received_at_utc, value,
+                       avg_60s_value, avg_60s_window_size,
+                       final_15m_avg_value, final_15m_window_size, channel
+                FROM brti_observations
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def record_health_event(
         self,

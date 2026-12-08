@@ -132,6 +132,12 @@ def cmd_serve(config: LabConfig) -> int:
         config.to_public_dict(),
     )
     coordinator = StrategyCoordinator(store=store)
+    ws_adapter = KalshiWebSocketAdapter(
+        config=config,
+        store=store,
+        raw_writer=raw,
+        session_id=session_id,
+    )
     collector = PublicRestCollector(
         config=config,
         store=store,
@@ -139,12 +145,7 @@ def cmd_serve(config: LabConfig) -> int:
         parquet_analytics=analytics,
         session_id=session_id,
         coordinator=coordinator,
-    )
-    ws_adapter = KalshiWebSocketAdapter(
-        config=config,
-        store=store,
-        raw_writer=raw,
-        session_id=session_id,
+        ws_adapter=ws_adapter,
     )
 
     stop_event = asyncio.Event()

@@ -2,12 +2,14 @@
 
 from decimal import Decimal
 import json
+from pathlib import Path
 import pytest
 
 from kalshi_btc_lab.collectors.kalshi_http import allowed_kalshi_url
-from kalshi_btc_lab.collectors.ws_adapter import parse_cfbenchmarks_value_message
+from kalshi_btc_lab.collectors.ws_adapter import KalshiWebSocketAdapter, parse_cfbenchmarks_value_message
 from kalshi_btc_lab.config import LabConfig
 from kalshi_btc_lab.orderbook import OrderBookState
+from kalshi_btc_lab.storage import OperationalStore, RawEventWriter
 
 D = Decimal
 
@@ -163,3 +165,112 @@ def test_kalshi_only_and_readonly_safety_guards() -> None:
         LabConfig(series_ticker="KXETH15M", auth_enabled=False)
     with pytest.raises(ValueError):
         LabConfig(kalshi_api_base="https://api.exchange.coinbase.com", auth_enabled=False)
+
+
+def test_ws_adapter_dual_channel_rotation_pruning_and_iso_trade_timestamps(tmp_path: Path) -> None:
+    cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None, auth_enabled=False)
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    raw = RawEventWriter(cfg.raw_dir, "ws-rot-sess")
+    try:
+        adapter = KalshiWebSocketAdapter(config=cfg, store=store, raw_writer=raw, session_id="ws-rot-sess")
+        t_old = "KXBTC15M-26DEC081345-45"
+        t_new = "KXBTC15M-26DEC081400-00"
+        adapter.active_tickers = {t_old}
+
+        # 1. Kalshi sends distinct sids per channel
+        adapter.handle_ws_message(json.dumps({"type": "subscribed", "sid": 1, "msg": {"channel": "orderbook_delta"}}))
+        adapter.handle_ws_message(json.dumps({"type": "subscribed", "sid": 2, "msg": {"channel": "trade"}}))
+        adapter.handle_ws_message(json.dumps({"type": "subscribed", "sid": 3, "msg": {"channel": "cfbenchmarks_value"}}))
+        assert adapter.orderbook_sid == 1
+        assert adapter.trade_sid == 2
+        assert adapter.brti_sid == 3
+
+        # 2. Snapshot populates book for t_old; trade with integer ts/ts_ms normalizes to canonical ISO-8601 UTC
+        adapter.handle_ws_message(
+            json.dumps(
+                {
+                    "type": "orderbook_snapshot",
+                    "sid": 1,
+                    "seq": 1,
+                    "msg": {"market_ticker": t_old, "yes_dollars_fp": [["0.5000", "100.00"]], "no_dollars_fp": [["0.4900", "100.00"]]},
+                }
+            ),
+            received_at_utc="2026-12-08T18:31:20.714000Z",
+        )
+        assert t_old in adapter.books
+
+        adapter.handle_ws_message(
+            json.dumps(
+                {
+                    "type": "trade",
+                    "sid": 2,
+                    "seq": 1,
+                    "msg": {
+                        "trade_id": "ws-tr-1",
+                        "market_ticker": t_old,
+                        "yes_price_dollars": "0.5000",
+                        "no_price_dollars": "0.5000",
+                        "count_fp": "7.58",
+                        "taker_side": "yes",
+                        "ts": 1796754680,
+                        "ts_ms": 1796754680733,
+                    },
+                }
+            ),
+            received_at_utc="2026-12-08T18:31:20.811000Z",
+        )
+        stored_trades = store.get_recent_trades(ticker=t_old, limit=5)
+        assert len(stored_trades) == 1
+        assert stored_trades[0]["created_time"] == "2026-12-08T18:31:20.733000Z"
+
+        # 3. BRTI tick caches in-memory and in SQLite
+        adapter.handle_ws_message(
+            json.dumps(
+                {
+                    "type": "cfbenchmarks_value",
+                    "sid": 3,
+                    "seq": 1,
+                    "msg": {
+                        "index_id": "BRTI",
+                        "received_at": 1796754681028,
+                        "data": json.dumps({"type": "value", "time": 1796754681000, "id": "BRTI", "value": "47450.50"}),
+                        "avg_60s_data": {"value": "47440.25000000", "window_size": 60},
+                    },
+                }
+            ),
+            received_at_utc="2026-12-08T18:31:21.072000Z",
+        )
+        assert adapter.latest_brti is not None
+        assert adapter.latest_brti["value"] == "47450.50"
+        db_brti = store.get_latest_brti_observation()
+        assert db_brti is not None
+        assert db_brti["value"] == "47450.50"
+
+        # 4. 15m rotation deletes expired market and adds new market on BOTH orderbook_sid (1) and trade_sid (2)
+        cmds = adapter.build_rotation_commands(t_new)
+        assert len(cmds) == 4
+        assert [(c["params"]["sid"], c["params"]["action"], c["params"]["market_tickers"]) for c in cmds] == [
+            (1, "delete_markets", [t_old]),
+            (1, "add_markets", [t_new]),
+            (2, "delete_markets", [t_old]),
+            (2, "add_markets", [t_new]),
+        ]
+        assert t_old not in adapter.books
+        assert adapter.active_tickers == {t_new}
+
+        # Stale in-flight delta for deleted t_old must not emit a get_snapshot recovery command
+        stale_recovery = adapter.handle_ws_message(
+            json.dumps(
+                {
+                    "type": "orderbook_delta",
+                    "sid": 1,
+                    "seq": 99,
+                    "msg": {"market_ticker": t_old, "side": "yes", "price_dollars": "0.5000", "delta_fp": "-1.00"},
+                }
+            )
+        )
+        assert stale_recovery is None
+    finally:
+        store.close()
+

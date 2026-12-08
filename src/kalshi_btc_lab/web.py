@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import hmac
 import secrets
 import time
@@ -91,7 +92,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 <div class="grid">
   <section class="card">
-    <h2>Active 15m Contract <span class="tag">MEASURED (REST)</span></h2>
+    <h2>Active 15m Contract <span class="tag" id="active-source-tag">MEASURED (REST + BRTI)</span></h2>
     <div class="kv" id="active-market-kv"></div>
   </section>
 
@@ -99,7 +100,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <h2>Collection Health &amp; Freshness <span class="tag">MEASURED</span></h2>
     <div class="kv" id="health-kv"></div>
     <div class="notice">
-      <strong>REST Polling Limitations (Not Authenticated L2/BRTI Stream):</strong>
+      <strong id="limitations-heading">Collection Stream Notes:</strong>
       <ul id="limitations-list"></ul>
     </div>
   </section>
@@ -268,6 +269,62 @@ def build_status_payload(
     for e in recent_events:
         e["created_at_local"] = format_local(e.get("created_at_utc"), tz)
 
+    raw_brti = (
+        ws_adapter.latest_brti
+        if (ws_adapter is not None and getattr(ws_adapter, "latest_brti", None))
+        else store.get_latest_brti_observation()
+    )
+    latest_brti: dict[str, Any] | None = None
+    if raw_brti is not None:
+        brti_recv_dt = parse_utc(raw_brti.get("received_at_utc"))
+        brti_age = round(max(0.0, (now_dt - brti_recv_dt).total_seconds()), 2) if brti_recv_dt else None
+        vs_strike: float | None = None
+        vs_strike_pct: float | None = None
+        avg60_vs_strike: float | None = None
+        itm_side: str | None = None
+
+        strike_raw = active_market_summary.get("floor_strike") if active_market_summary else None
+        if strike_raw is not None:
+            try:
+                strike_dec = Decimal(str(strike_raw))
+                val_dec = Decimal(str(raw_brti["value"]))
+                diff_dec = val_dec - strike_dec
+                vs_strike = round(float(diff_dec), 2)
+                if strike_dec > Decimal("0"):
+                    vs_strike_pct = round(float((diff_dec / strike_dec) * Decimal("100")), 4)
+                ref_dec = val_dec
+                if raw_brti.get("avg_60s_value") is not None:
+                    avg60_dec = Decimal(str(raw_brti["avg_60s_value"]))
+                    avg60_vs_strike = round(float(avg60_dec - strike_dec), 2)
+                    ref_dec = avg60_dec
+                strike_type = (active_market_summary or {}).get("strike_type") or "greater_or_equal"
+                if strike_type == "less":
+                    itm_side = "YES" if ref_dec < strike_dec else "NO"
+                elif strike_type == "less_or_equal":
+                    itm_side = "YES" if ref_dec <= strike_dec else "NO"
+                elif strike_type == "greater":
+                    itm_side = "YES" if ref_dec > strike_dec else "NO"
+                else:
+                    itm_side = "YES" if ref_dec >= strike_dec else "NO"
+            except (InvalidOperation, ValueError, TypeError):
+                pass
+
+        latest_brti = {
+            "index_id": raw_brti.get("index_id"),
+            "value": raw_brti.get("value"),
+            "avg_60s_value": raw_brti.get("avg_60s_value"),
+            "avg_60s_window_size": raw_brti.get("avg_60s_window_size"),
+            "final_15m_avg_value": raw_brti.get("final_15m_avg_value"),
+            "final_15m_window_size": raw_brti.get("final_15m_window_size"),
+            "received_at_utc": raw_brti.get("received_at_utc"),
+            "received_at_local": format_local(raw_brti.get("received_at_utc"), tz),
+            "age_seconds": brti_age,
+            "vs_strike_dollars": vs_strike,
+            "vs_strike_pct": vs_strike_pct,
+            "avg_60s_vs_strike_dollars": avg60_vs_strike,
+            "currently_in_the_money": itm_side,
+        }
+
     ws_status = (
         ws_adapter.status_dict()
         if ws_adapter is not None
@@ -305,6 +362,7 @@ def build_status_payload(
             },
             "active_market": active_market_summary,
             "latest_book": latest_book,
+            "latest_brti": latest_brti,
             "storage": db_stats,
             "recent_trades": recent_trades,
             "recent_settled_markets": recent_settled,
@@ -328,10 +386,14 @@ def build_status_payload(
         "unavailable_or_pending": {
             "authenticated_websocket": ws_status,
             "brti_stream": {
-                "available": db_stats["brti_observations_total"] > 0,
-                "reason": "Requires authenticated Kalshi WebSocket credentials"
-                if not config.credentials_configured
-                else "Waiting for ticks",
+                "available": latest_brti is not None or db_stats["brti_observations_total"] > 0,
+                "reason": "Streaming live CF Benchmarks BRTI"
+                if (latest_brti is not None or db_stats["brti_observations_total"] > 0)
+                else (
+                    "Requires authenticated Kalshi WebSocket credentials"
+                    if not config.credentials_configured
+                    else "Waiting for ticks"
+                ),
             },
             "live_order_execution": {
                 "enabled": False,
