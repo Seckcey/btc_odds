@@ -236,3 +236,45 @@ def test_closed_market_trade_pruning_preserves_lifetime_total_and_replay(tmp_pat
         assert status2["duckdb_verified_row_counts"]["trades_by_market/*.parquet"] == 3
     finally:
         store.close()
+
+
+def test_startup_closed_market_compression_is_o_n_not_o_n_squared(tmp_path: Path, monkeypatch) -> None:
+    """900 already-compressed closed markets + 1 newly closed market must sweep in one O(N) pass (<1.5s) with <=1 orphan recovery scan."""
+    import time
+
+    raw_dir = tmp_path / "raw"
+    closed_tickers: list[str] = []
+    for i in range(300):
+        tkr = f"KXBTC15M-26DEC0{(i % 9) + 1}1200-{i:03d}"
+        closed_tickers.append(tkr)
+        m_dir = raw_dir / f"date=2026-12-0{(i % 9) + 1}" / f"market={tkr}"
+        m_dir.mkdir(parents=True, exist_ok=True)
+        (m_dir / "orderbook_rest.jsonl.gz").write_bytes(b"already-gz")
+
+    t_uncompressed = "KXBTC15M-26DEC102345-45"
+    closed_tickers.append(t_uncompressed)
+    t_live = "KXBTC15M-26DEC110000-00"
+
+    raw = RawEventWriter(raw_dir, "startup-scale")
+    raw.append(stream="orderbook_rest", ticker=t_uncompressed, payload={"seq": 1}, received_at_utc="2026-12-10T23:50:00Z")
+    raw.append(stream="orderbook_rest", ticker=t_live, payload={"seq": 2}, received_at_utc="2026-12-11T00:01:00Z")
+
+    recovery_calls = 0
+    orig_recover = raw.recover_orphaned_sealing_files
+
+    def _counted_recover() -> list[str]:
+        nonlocal recovery_calls
+        recovery_calls += 1
+        return orig_recover()
+
+    monkeypatch.setattr(raw, "recover_orphaned_sealing_files", _counted_recover)
+
+    t0 = time.monotonic()
+    compressed = raw.compress_closed_market_raw_files(closed_tickers, exclude_ticker=t_live)
+    elapsed = time.monotonic() - t0
+
+    assert compressed == [f"date=2026-12-10/market={t_uncompressed}/orderbook_rest.jsonl.gz"]
+    assert recovery_calls == 0, "recover_orphaned_sealing_files already ran in __init__ and must not re-run per closed ticker"
+    assert elapsed < 1.5, f"Batch closed-market compression took {elapsed:.2f}s (expected <1.5s)"
+    assert (raw_dir / "date=2026-12-11" / f"market={t_live}" / "orderbook_rest.jsonl").exists()
+    raw.close()

@@ -192,6 +192,7 @@ class RawEventWriter:
         ) = _get_shared_raw_dir_lock(raw_dir)
         self._open_handles: dict[Path, Any] = {}
         self._handle_epochs: dict[Path, int] = {}
+        self._orphan_recovery_done: bool = False
         self._dir_writers.add(self)
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         self.recover_orphaned_sealing_files()
@@ -327,6 +328,7 @@ class RawEventWriter:
                     tmp_path.replace(gz_path)
                     seal_path.unlink()
                     compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
+                    time.sleep(0.001)
                 finally:
                     if tmp_path.exists():
                         try:
@@ -336,23 +338,50 @@ class RawEventWriter:
         return compressed
 
     def recover_orphaned_sealing_files(self) -> list[str]:
-        """Idempotently finish compressing any .sealing.* segments left by an interrupted process."""
+        """Idempotently finish compressing any .sealing.* segments left by an interrupted process (single O(N) scandir walk)."""
         with _shared_raw_compress_guard(self.raw_dir):
-            for stale_gz_tmp in self.raw_dir.glob("date=*/market=*/*.gz.tmp.*"):
+            orphan_pairs: list[tuple[Path, Path]] = []
+            if self.raw_dir.exists():
                 try:
-                    stale_gz_tmp.unlink()
+                    with os.scandir(self.raw_dir) as date_it:
+                        date_dirs = sorted(
+                            (Path(de.path) for de in date_it if de.is_dir() and de.name.startswith("date=")),
+                            key=lambda p: p.name,
+                        )
+                    for d_dir in date_dirs:
+                        with os.scandir(d_dir) as mkt_it:
+                            mkt_dirs = sorted(
+                                (Path(me.path) for me in mkt_it if me.is_dir() and me.name.startswith("market=")),
+                                key=lambda p: p.name,
+                            )
+                        for m_dir in mkt_dirs:
+                            with os.scandir(m_dir) as f_it:
+                                for fe in f_it:
+                                    fname = fe.name
+                                    if ".gz.tmp." in fname:
+                                        try:
+                                            os.unlink(fe.path)
+                                        except OSError:
+                                            pass
+                                    elif ".jsonl.sealing." in fname:
+                                        seal_p = Path(fe.path)
+                                        base_name = fname.split(".sealing.", 1)[0]
+                                        orphan_pairs.append((seal_p.with_name(base_name), seal_p))
                 except OSError:
                     pass
-            orphan_pairs: list[tuple[Path, Path]] = []
-            for seal_path in sorted(self.raw_dir.glob("date=*/market=*/*.jsonl.sealing.*")):
-                base_name = seal_path.name.split(".sealing.", 1)[0]
-                orig_jsonl = seal_path.with_name(base_name)
-                orphan_pairs.append((orig_jsonl, seal_path))
-            return self._compress_sealed_pairs(orphan_pairs, check_already_appended=True)
+            orphan_pairs.sort(key=lambda pair: str(pair[1]))
+            res = self._compress_sealed_pairs(orphan_pairs, check_already_appended=True)
+            self._orphan_recovery_done = True
+            return res
 
     def _seal_and_compress_files(self, jsonl_paths: list[Path]) -> list[str]:
+        if not jsonl_paths:
+            if not self._orphan_recovery_done:
+                self.recover_orphaned_sealing_files()
+            return []
         with _shared_raw_compress_guard(self.raw_dir):
-            self.recover_orphaned_sealing_files()
+            if not self._orphan_recovery_done:
+                self.recover_orphaned_sealing_files()
             sealed_pairs: list[tuple[Path, Path]] = []
             with _shared_raw_seal_guard(self.raw_dir):
                 active_writers = list(self._dir_writers)
@@ -371,6 +400,48 @@ class RawEventWriter:
         """Seal active .jsonl files in <0.1ms and gzip outside the append lock."""
         market_part = _safe_segment(ticker)
         candidates = sorted(self.raw_dir.glob(f"date=*/market={market_part}/*.jsonl"))
+        return self._seal_and_compress_files(candidates)
+
+    def compress_closed_market_raw_files(
+        self,
+        closed_tickers: Iterable[str],
+        *,
+        exclude_ticker: str | None = None,
+    ) -> list[str]:
+        """Single O(N) scandir pass across date=*/market=* to seal & compress any remaining .jsonl files for closed markets."""
+        excl_safe = _safe_segment(exclude_ticker) if exclude_ticker else None
+        wanted_safe = {
+            s
+            for t in closed_tickers
+            for s in (_safe_segment(t),)
+            if s and s != excl_safe
+        }
+        if not wanted_safe or not self.raw_dir.exists():
+            if not self._orphan_recovery_done:
+                self.recover_orphaned_sealing_files()
+            return []
+        candidates: list[Path] = []
+        try:
+            with os.scandir(self.raw_dir) as date_it:
+                date_dirs = sorted(
+                    (Path(de.path) for de in date_it if de.is_dir() and de.name.startswith("date=")),
+                    key=lambda p: p.name,
+                )
+            for d_dir in date_dirs:
+                with os.scandir(d_dir) as mkt_it:
+                    for me in mkt_it:
+                        if not me.is_dir() or not me.name.startswith("market="):
+                            continue
+                        mkt_seg = me.name[7:]
+                        if mkt_seg not in wanted_safe:
+                            continue
+                        with os.scandir(me.path) as f_it:
+                            for fe in f_it:
+                                if fe.name.endswith(".jsonl") and fe.is_file():
+                                    candidates.append(Path(fe.path))
+        except OSError:
+            pass
+        candidates.sort()
         return self._seal_and_compress_files(candidates)
 
     def compress_prior_global_files(self, current_date_utc: str) -> list[str]:
@@ -1813,7 +1884,9 @@ class OperationalStore:
 
         cold_unique_digests: set[bytes] = set()
         verified_legacy_manifests: list[tuple[str, int, str]] = []
-        for part_file in sorted(trades_dir.glob("*.parquet")):
+        for idx_pf, part_file in enumerate(sorted(trades_dir.glob("*.parquet"))):
+            if idx_pf > 0 and idx_pf % 25 == 0:
+                time.sleep(0.001)
             d_key = f"trades_by_market/{part_file.name}"
             m_info = manifest_by_key.get(d_key)
             if m_info is None and d_key not in legacy_pruned_without_manifest_keys:

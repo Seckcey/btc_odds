@@ -383,8 +383,10 @@ async function refresh() {
       const edgePct = ld && ld.expected_net_return !== null && ld.expected_net_return !== undefined
         ? `${(Number(ld.expected_net_return) * 100).toFixed(2)}%`
         : "--";
+      const minK = pol && pol.min_locked_settlement_ticks !== undefined ? pol.min_locked_settlement_ticks : 15;
+      const maxK = pol && pol.max_locked_settlement_ticks !== undefined ? fmt(pol.max_locked_settlement_ticks, 57) : 57;
       botKvEl.innerHTML = kvHtml([
-        ["Entry Window", "Final 60s only (25 to 57 ticks locked)"],
+        ["Entry Window", `Final 60s only (${minK} to ${maxK} ticks locked)`],
         ["Target Price Zone", pol && pol.min_entry_ask ? `$${pol.min_entry_ask} to $${pol.max_entry_ask}` : "$0.85 to $0.98"],
         ["Cash-Out Rule", "Hold for $0 settlement fee, or sell early if overpaid"],
         ["Latest Estimated Edge", edgePct],

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import threading
+import time
 from typing import Any, Iterator, Mapping, Sequence
 
 from .storage import OperationalStore, _safe_segment
@@ -534,7 +535,9 @@ class ParquetAnalytics:
             pruned_book_tickers = store.get_pruned_book_tickers()
             candidate_tickers = store.get_active_or_unpruned_observed_tickers(closed_before)
 
-            for ticker in candidate_tickers:
+            for idx_cand, ticker in enumerate(candidate_tickers):
+                if idx_cand > 0 and idx_cand % 10 == 0:
+                    time.sleep(0.001)
                 safe = _safe_segment(ticker)
                 book_key = f"books_by_market/{safe}.parquet"
                 trade_key = f"trades_by_market/{safe}.parquet"

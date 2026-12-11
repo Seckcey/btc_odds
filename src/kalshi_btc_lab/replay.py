@@ -14,6 +14,7 @@ from pathlib import Path
 import random
 import secrets
 import threading
+import time
 from typing import Any, Sequence
 
 from .analytics import verify_or_promote_parquet_partition
@@ -630,11 +631,13 @@ def run_recorded_l2_replay(
         uncached_processed = 0
         active_market_count = 0
 
-        for ticker, mkt, raw_sig in settled_candidates:
+        for idx_sc, (ticker, mkt, raw_sig) in enumerate(settled_candidates):
             settle_ts = mkt.get("settlement_ts") or ""
             result = normalized_terminal_market_result(mkt) or ""
             keys = [f"{ps}|{ticker}|{result}|{settle_ts}|{raw_sig}" for ps in proto_sigs]
             if any(k not in outcomes_cache for k in keys):
+                if uncached_processed > 0:
+                    time.sleep(0.002)
                 snaps = load_raw_l2_observations(raw_dir, ticker)
                 trades = (
                     _load_market_trades_for_replay(

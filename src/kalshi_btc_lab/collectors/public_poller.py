@@ -615,12 +615,24 @@ class PublicRestCollector:
                     return
                 if run_full:
                     closed_before = utc_iso(utc_now() - timedelta(seconds=120))
-                    for closed_ticker in self.store.get_closed_observed_tickers(closed_before):
-                        if self._shutting_down:
-                            return
-                        if closed_ticker != self.active_ticker and closed_ticker not in self._compressed_tickers:
-                            await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
-                            self._compressed_tickers.add(closed_ticker)
+                    pending_closed = [
+                        t
+                        for t in self.store.get_closed_observed_tickers(closed_before)
+                        if t != self.active_ticker and t not in self._compressed_tickers
+                    ]
+                    if pending_closed and not self._shutting_down:
+                        if hasattr(self.raw_writer, "compress_closed_market_raw_files"):
+                            await asyncio.to_thread(
+                                self.raw_writer.compress_closed_market_raw_files,
+                                pending_closed,
+                                exclude_ticker=self.active_ticker,
+                            )
+                        else:
+                            for closed_ticker in pending_closed:
+                                if self._shutting_down:
+                                    return
+                                await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
+                        self._compressed_tickers.update(pending_closed)
                     if self._shutting_down:
                         return
                     await asyncio.to_thread(self.raw_writer.compress_prior_global_files, utc_iso()[:10])

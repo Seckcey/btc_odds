@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import threading
+import time
 from typing import Any, Sequence
 
 from .coordinator import (
@@ -708,12 +709,16 @@ def _run_walk_forward_study_unlocked(
     cache_dirty = False
     valid_tickers: list[tuple[str, dict[str, Any], str]] = []
 
+    uncached_wf = 0
     for ticker, mkt, raw_sig in settled_mkts:
         res_str = normalized_terminal_market_result(mkt) or ""
         settle_ts = mkt.get("settlement_ts") or ""
         base_key = f"{WALK_FORWARD_ENGINE_VERSION}:{specs_hash}|{ticker}|{res_str}|{settle_ts}|{raw_sig}"
         cached_entry = wf_cache.get(base_key)
         if cached_entry is None:
+            if uncached_wf > 0:
+                time.sleep(0.002)
+            uncached_wf += 1
             snaps = load_raw_l2_observations(raw_dir, ticker)
             usable_n = sum(1 for _, b in snaps if b.is_usable)
             if usable_n < 5:
