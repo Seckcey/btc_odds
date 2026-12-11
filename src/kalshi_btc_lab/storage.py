@@ -203,6 +203,9 @@ class RawEventWriter:
         ) = _get_shared_raw_dir_lock(raw_dir)
         self._open_handles: dict[Path, Any] = {}
         self._handle_epochs: dict[Path, int] = {}
+        self._batch_depth: int = 0
+        self._batch_verified_targets: set[Path] = set()
+        self._batch_dirty_targets: set[Path] = set()
         self._orphan_recovery_done: bool = False
         self._dir_writers.add(self)
         self.raw_dir.mkdir(parents=True, exist_ok=True)
@@ -220,6 +223,8 @@ class RawEventWriter:
             self._handle_epochs.clear()
 
     def _close_handle_locked(self, target: Path) -> None:
+        self._batch_verified_targets.discard(target)
+        self._batch_dirty_targets.discard(target)
         self._handle_epochs.pop(target, None)
         handle = self._open_handles.pop(target, None)
         if handle is not None:
@@ -228,6 +233,29 @@ class RawEventWriter:
                 handle.close()
             except OSError:
                 pass
+
+    @contextmanager
+    def batch_guard(self) -> Iterator[None]:
+        """Coalesce .raw_seal.lock acquisition, inode stat checks, and flushes across a micro-batch of appends."""
+        with _shared_raw_seal_guard(self.raw_dir):
+            self._batch_depth += 1
+            try:
+                yield
+            finally:
+                self._batch_depth -= 1
+                if self._batch_depth == 0:
+                    dirty = list(self._batch_dirty_targets)
+                    self._batch_dirty_targets.clear()
+                    self._batch_verified_targets.clear()
+                    for tgt in dirty:
+                        h = self._open_handles.get(tgt)
+                        if h is not None:
+                            try:
+                                h.flush()
+                            except OSError:
+                                pass
+                            if os.name == "nt":
+                                self._close_handle_locked(tgt)
 
     def _cached_handle_still_current_locked(self, target: Path, handle: Any) -> bool:
         if handle.closed:
@@ -272,22 +300,30 @@ class RawEventWriter:
         line = json.dumps(envelope, separators=(",", ":"), allow_nan=False) + "\n"
         with _shared_raw_seal_guard(self.raw_dir):
             handle = self._open_handles.get(target)
-            if handle is not None and not self._cached_handle_still_current_locked(target, handle):
-                self._close_handle_locked(target)
-                handle = None
-            if handle is None:
-                if len(self._open_handles) >= self.max_open_handles:
-                    oldest = next(iter(self._open_handles))
-                    self._close_handle_locked(oldest)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                handle = target.open("a", encoding="utf-8")
-                self._open_handles[target] = handle
-                self._handle_epochs[target] = self._seal_epochs.get(target, 0)
+            if self._batch_depth > 0 and target in self._batch_verified_targets and handle is not None and not handle.closed:
+                pass
+            else:
+                if handle is not None and not self._cached_handle_still_current_locked(target, handle):
+                    self._close_handle_locked(target)
+                    handle = None
+                if handle is None:
+                    if len(self._open_handles) >= self.max_open_handles:
+                        oldest = next(iter(self._open_handles))
+                        self._close_handle_locked(oldest)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    handle = target.open("a", encoding="utf-8")
+                    self._open_handles[target] = handle
+                    self._handle_epochs[target] = self._seal_epochs.get(target, 0)
+                if self._batch_depth > 0:
+                    self._batch_verified_targets.add(target)
             handle.write(line)
-            handle.flush()
-            if os.name == "nt":
-                # Windows NTFS disallows cross-process os.replace while another process holds an open handle without FILE_SHARE_DELETE
-                self._close_handle_locked(target)
+            if self._batch_depth > 0:
+                self._batch_dirty_targets.add(target)
+            else:
+                handle.flush()
+                if os.name == "nt":
+                    # Windows NTFS disallows cross-process os.replace while another process holds an open handle without FILE_SHARE_DELETE
+                    self._close_handle_locked(target)
         return rel_path.as_posix()
 
     def _compress_sealed_pairs(

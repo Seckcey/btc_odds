@@ -553,3 +553,205 @@ def test_http_replay_and_walk_forward_endpoints_never_block_on_stale_cache_or_he
         for th in spawned:
             th.join(timeout=2.0)
         store.close()
+
+
+def test_ws_high_rate_burst_batches_trades_stays_realtime_and_yields_to_poller(tmp_path: Path, monkeypatch) -> None:
+    """A 300-frame 250-level WS burst with 400 historical books must batch SQLite trade commits, yield to sibling tasks, and keep BRTI fresh."""
+    import time
+    import kalshi_btc_lab.collectors.ws_adapter as ws_mod
+    from kalshi_btc_lab.collectors.ws_adapter import KalshiWebSocketAdapter
+    from kalshi_btc_lab.coordinator import FAIR_VALUE_SETTLEMENT_POLICY, StrategyCoordinator
+    from kalshi_btc_lab.orderbook import OrderBookState
+
+    now_dt = utc_now()
+    now_ms = int(now_dt.timestamp() * 1000)
+    ticker = "KXBTC15M-26DEC111330-30"
+    mkt_meta = {
+        "ticker": ticker,
+        "open_time": utc_iso(now_dt - timedelta(minutes=8)),
+        "close_time": utc_iso(now_dt + timedelta(minutes=7)),
+        "floor_strike": 46850.73,
+        "strike_type": "greater_or_equal",
+    }
+
+    key_file = tmp_path / "dummy_ro.pem"
+    key_file.write_text("dummy-test-key", encoding="utf-8")
+    cfg = LabConfig(
+        data_dir=tmp_path / "data_ws_burst",
+        research_dir=None,
+        auth_enabled=False,
+        kalshi_api_key_id="ro-key-id",
+        kalshi_private_key_path=key_file,
+    )
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    raw = RawEventWriter(cfg.raw_dir, "ws-burst-sess")
+    try:
+        store.upsert_markets([{**mkt_meta, "status": "active", "source_kind": "live_collector", "anomaly_flags_json": "[]"}])
+        coord = StrategyCoordinator(store=store, policy=FAIR_VALUE_SETTLEMENT_POLICY)
+        coord.set_fee_multiplier("1")
+
+        # Seed 400 historical 250-level books in coordinator._book_history to reproduce minute-8 feature load
+        yes_lvls = [[f"{0.0100 + i * 0.0035:.4f}", "50.00"] for i in range(125)]
+        no_lvls = [[f"{0.0100 + i * 0.0035:.4f}", "50.00"] for i in range(125)]
+        seed_bk = OrderBookState(ticker=ticker)
+        seed_bk.apply_ws_snapshot(
+            {"market_ticker": ticker, "yes_dollars_fp": yes_lvls, "no_dollars_fp": no_lvls, "ts_ms": now_ms - 1000},
+            seq=1,
+            received_at_utc=utc_iso(now_dt - timedelta(seconds=1)),
+        )
+        hist_list = []
+        for idx in range(400):
+            ts_h = utc_iso(now_dt - timedelta(seconds=401 - idx))
+            hist_list.append((ts_h, seed_bk.immutable_copy()))
+        coord._book_history[ticker] = hist_list
+
+        adapter = KalshiWebSocketAdapter(
+            config=cfg,
+            store=store,
+            raw_writer=raw,
+            session_id="ws-burst-sess",
+            coordinator=coord,
+            get_active_market_meta=lambda: mkt_meta,
+        )
+
+        # Count SQLite trade insert transactions
+        trade_commit_calls = 0
+        orig_insert_trades = store.insert_public_trades
+
+        def _counted_insert_trades(trades, source_mode: str = "rest_trades") -> int:
+            nonlocal trade_commit_calls
+            trade_commit_calls += 1
+            return orig_insert_trades(trades, source_mode=source_mode)
+
+        monkeypatch.setattr(store, "insert_public_trades", _counted_insert_trades)
+        monkeypatch.setattr(ws_mod, "websockets", object())
+        monkeypatch.setattr(ws_mod, "sign_ws_handshake", lambda **_kw: {"KALSHI-ACCESS-KEY": "ro"})
+
+        frames: list[str] = [
+            json.dumps({"type": "subscribed", "sid": 11, "msg": {"channel": "orderbook_delta"}}),
+            json.dumps({"type": "subscribed", "sid": 12, "msg": {"channel": "trade"}}),
+            json.dumps({"type": "subscribed", "sid": 13, "msg": {"channel": "cfbenchmarks_value"}}),
+            json.dumps(
+                {
+                    "type": "orderbook_snapshot",
+                    "sid": 11,
+                    "seq": 1,
+                    "sending_ts_ms": int(time.time() * 1000),
+                    "msg": {"market_ticker": ticker, "yes_dollars_fp": yes_lvls, "no_dollars_fp": no_lvls},
+                }
+            ),
+        ]
+        for i in range(180):
+            seq = i + 2
+            frames.append(
+                json.dumps(
+                    {
+                        "type": "orderbook_delta",
+                        "sid": 11,
+                        "seq": seq,
+                        "sending_ts_ms": int(time.time() * 1000),
+                        "msg": {
+                            "market_ticker": ticker,
+                            "side": "yes",
+                            "price_dollars": yes_lvls[i % 20][0],
+                            "delta_fp": "1.00",
+                        },
+                    }
+                )
+            )
+            if i < 115:
+                frames.append(
+                    json.dumps(
+                        {
+                            "type": "trade",
+                            "sid": 12,
+                            "seq": i + 1,
+                            "msg": {
+                                "trade_id": f"ws-burst-tr-{i:04d}",
+                                "market_ticker": ticker,
+                                "ts_ms": int(time.time() * 1000),
+                                "count_fp": "5.00",
+                                "yes_price_dollars": "0.4800",
+                                "no_price_dollars": "0.5200",
+                                "taker_side": "yes",
+                            },
+                        }
+                    )
+                )
+
+        poller_ticks_during_burst = 0
+
+        async def _exercise_burst() -> None:
+            nonlocal poller_ticks_during_burst
+            stop_event = asyncio.Event()
+            total_expected_msgs = len(frames) + 1
+
+            class _FakeBurstWs:
+                def __init__(self) -> None:
+                    self._idx = 0
+                    self.sent: list[str] = []
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb) -> None:
+                    return None
+
+                async def send(self, payload: str) -> None:
+                    self.sent.append(payload)
+
+                async def recv(self) -> str:
+                    if self._idx < len(frames):
+                        msg = frames[self._idx]
+                        self._idx += 1
+                        return msg
+                    if self._idx == len(frames):
+                        self._idx += 1
+                        live_ms = int(time.time() * 1000)
+                        return json.dumps(
+                            {
+                                "type": "cfbenchmarks_value",
+                                "sid": 13,
+                                "seq": 1,
+                                "msg": {
+                                    "index_id": "BRTI",
+                                    "data": json.dumps({"time": live_ms, "value": "46755.25", "avg_60s": "46752.10", "avg_60s_window_size": 60}),
+                                },
+                            }
+                        )
+                    await stop_event.wait()
+                    return json.dumps({"type": "ok"})
+
+            monkeypatch.setattr(ws_mod, "_NoRedirectConnect", lambda *_a, **_kw: _FakeBurstWs())
+
+            async def _sibling_poller() -> None:
+                nonlocal poller_ticks_during_burst
+                while adapter._messages_received < total_expected_msgs:
+                    await asyncio.sleep(0)
+                    if adapter._messages_received < total_expected_msgs:
+                        poller_ticks_during_burst += 1
+                stop_event.set()
+
+            await asyncio.gather(adapter.run(stop_event, lambda: ticker), _sibling_poller())
+
+        t0 = time.perf_counter()
+        asyncio.run(_exercise_burst())
+        elapsed_s = time.perf_counter() - t0
+
+        assert trade_commit_calls <= 12, (
+            f"Expected batched SQLite trade commits (<=12 transactions for 115 WS trades), got {trade_commit_calls}"
+        )
+        assert poller_ticks_during_burst >= 2, (
+            f"WS burst starved sibling asyncio tasks (poller_ticks_during_burst={poller_ticks_during_burst})"
+        )
+        assert elapsed_s < 0.85, f"300-frame WS burst took {elapsed_s:.2f}s (expected <0.85s real-time throughput)"
+        assert store.get_db_stats()["public_trades_total"] == 115
+        assert adapter.latest_brti is not None and adapter.latest_brti["value"] == "46755.25"
+        bad_brti_events = [
+            e for e in store.get_recent_health_events(limit=20) if e["event_type"] == "brti_invalid_source_ts"
+        ]
+        assert bad_brti_events == []
+    finally:
+        raw.close()
+        store.close()

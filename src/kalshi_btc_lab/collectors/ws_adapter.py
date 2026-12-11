@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 from ..config import ALLOWED_SERIES, ALLOWED_WS_HOSTS, LabConfig
@@ -246,6 +247,13 @@ class KalshiWebSocketAdapter:
         self._last_error: str | None = None
         self._messages_received = 0
         self._last_message_utc: str | None = None
+        self._deferred_ws_trades: list[dict[str, Any]] | None = None
+
+    def _flush_deferred_ws_trades(self) -> None:
+        if self._deferred_ws_trades:
+            pending = list(self._deferred_ws_trades)
+            self._deferred_ws_trades.clear()
+            self.store.insert_public_trades(pending, source_mode="ws_trade")
 
     def _hydrate_brti_ring(self) -> None:
         """Hydrate only cryptographically/structurally verified BRTI rows whose raw_json matches stored source_ts_ms."""
@@ -480,13 +488,13 @@ class KalshiWebSocketAdapter:
             book = self.books.get(ticker)
             if book is None or not book.is_usable or book.crossed_book:
                 return
-            yb = book.bids_descending("yes")
-            nb = book.bids_descending("no")
+            yb0 = book.best_bid_level("yes") if hasattr(book, "best_bid_level") else (book.bids_descending("yes") or [None])[0]
+            nb0 = book.best_bid_level("no") if hasattr(book, "best_bid_level") else (book.bids_descending("no") or [None])[0]
             top_sig = (
-                yb[0][0] if yb else None,
-                yb[0][1] if yb else None,
-                nb[0][0] if nb else None,
-                nb[0][1] if nb else None,
+                yb0[0] if yb0 else None,
+                yb0[1] if yb0 else None,
+                nb0[0] if nb0 else None,
+                nb0[1] if nb0 else None,
             )
             now_m = time.monotonic()
             within_coalesce_window = (now_m - self._last_eval_mono.get(ticker, 0.0)) < self.LIVE_EVAL_MIN_INTERVAL_SECONDS
@@ -501,6 +509,7 @@ class KalshiWebSocketAdapter:
             elif not force and top_sig == self._last_top_quote.get(ticker) and not self.coordinator.broker.has_active_orders:
                 return
 
+            self._flush_deferred_ws_trades()
             self._last_top_quote[ticker] = top_sig
             self._last_eval_mono[ticker] = now_m
             self.coordinator.evaluate_live_tick(
@@ -511,6 +520,7 @@ class KalshiWebSocketAdapter:
                 brti_ring=self.brti_ring,
                 is_book_event=is_book_event,
             )
+            self._last_eval_mono[ticker] = time.monotonic()
         except Exception as exc:
             logger.exception("Isolated coordinator evaluation exception inside WS adapter: %s", exc)
             self._record_throttled_health_event(
@@ -709,7 +719,10 @@ class KalshiWebSocketAdapter:
                 "taker_book_side": msg.get("taker_book_side"),
                 "is_block_trade": msg.get("is_block_trade", False),
             }
-            self.store.insert_public_trades([trade_record], source_mode="ws_trade")
+            if self._deferred_ws_trades is not None:
+                self._deferred_ws_trades.append(trade_record)
+            else:
+                self.store.insert_public_trades([trade_record], source_mode="ws_trade")
             return None
 
         if msg_type == "cfbenchmarks_value":
@@ -764,6 +777,27 @@ class KalshiWebSocketAdapter:
                 details={"raw": data},
             )
         return None
+
+    def handle_ws_messages_batch(self, batch: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+        """Process a micro-batch of (raw_text, received_at_utc) WS frames with batched raw flushes and SQLite trade commits."""
+        out_cmds: list[dict[str, Any]] = []
+        guard = self.raw_writer.batch_guard() if hasattr(self.raw_writer, "batch_guard") else contextlib.nullcontext()
+        with guard:
+            self._deferred_ws_trades = []
+            try:
+                for raw_text, recv_utc in batch:
+                    cmd = self.handle_ws_message(raw_text, received_at_utc=recv_utc)
+                    if cmd is not None:
+                        if isinstance(cmd, list):
+                            out_cmds.extend(cmd)
+                        else:
+                            out_cmds.append(cmd)
+            finally:
+                try:
+                    self._flush_deferred_ws_trades()
+                finally:
+                    self._deferred_ws_trades = None
+        return out_cmds
 
     async def run(self, stop_event: asyncio.Event, get_active_ticker: Any) -> None:
         """Maintain authenticated WS session when credentials exist; return immediately otherwise."""
@@ -834,27 +868,65 @@ class KalshiWebSocketAdapter:
                                     }
                                 )
                             )
-                        while not stop_event.is_set():
-                            current = get_active_ticker()
-                            if (
-                                current
-                                and current not in self.active_tickers
-                                and (self.orderbook_sid is not None or self.trade_sid is not None)
-                            ):
-                                for rot_cmd in self.build_rotation_commands(current):
-                                    await ws.send(json.dumps(rot_cmd))
+                        recv_queue: asyncio.Queue[tuple[str | bytes | None, str, BaseException | None]] = asyncio.Queue(
+                            maxsize=4096
+                        )
+
+                        async def _recv_pump() -> None:
+                            pumped_since_yield = 0
                             try:
-                                raw_msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
-                                recv_utc = utc_iso()
-                            except asyncio.TimeoutError:
-                                continue
-                            if isinstance(raw_msg, bytes):
-                                raw_msg = raw_msg.decode("utf-8")
-                            cmd = self.handle_ws_message(raw_msg, received_at_utc=recv_utc)
-                            if cmd is not None:
-                                cmds = cmd if isinstance(cmd, list) else [cmd]
-                                for single_cmd in cmds:
+                                while not stop_event.is_set():
+                                    incoming = await ws.recv()
+                                    await recv_queue.put((incoming, utc_iso(), None))
+                                    pumped_since_yield += 1
+                                    if pumped_since_yield >= 64:
+                                        pumped_since_yield = 0
+                                        await asyncio.sleep(0)
+                            except BaseException as pump_exc:
+                                await recv_queue.put((None, utc_iso(), pump_exc))
+
+                        pump_task = asyncio.create_task(_recv_pump())
+                        try:
+                            while not stop_event.is_set():
+                                current = get_active_ticker()
+                                if (
+                                    current
+                                    and current not in self.active_tickers
+                                    and (self.orderbook_sid is not None or self.trade_sid is not None)
+                                ):
+                                    for rot_cmd in self.build_rotation_commands(current):
+                                        await ws.send(json.dumps(rot_cmd))
+                                try:
+                                    first_msg, first_ts, first_err = await asyncio.wait_for(recv_queue.get(), timeout=1.0)
+                                except asyncio.TimeoutError:
+                                    continue
+                                if first_err is not None:
+                                    raise first_err
+                                if first_msg is None:
+                                    continue
+                                batch: list[tuple[str, str]] = [
+                                    (first_msg.decode("utf-8") if isinstance(first_msg, bytes) else first_msg, first_ts)
+                                ]
+                                pending_err: BaseException | None = None
+                                while len(batch) < 128 and not recv_queue.empty():
+                                    nxt_msg, nxt_ts, nxt_err = recv_queue.get_nowait()
+                                    if nxt_err is not None:
+                                        pending_err = nxt_err
+                                        break
+                                    if nxt_msg is not None:
+                                        batch.append(
+                                            (nxt_msg.decode("utf-8") if isinstance(nxt_msg, bytes) else nxt_msg, nxt_ts)
+                                        )
+                                out_cmds = self.handle_ws_messages_batch(batch)
+                                for single_cmd in out_cmds:
                                     await ws.send(json.dumps(single_cmd))
+                                if pending_err is not None:
+                                    raise pending_err
+                                await asyncio.sleep(0)
+                        finally:
+                            pump_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await pump_task
                 except Exception as exc:
                     self._state = "reconnecting"
                     self.books.clear()

@@ -57,6 +57,23 @@ class OrderBookState:
     degraded_gap_detected: bool = False
     gap_reason: str | None = None
     invalid_levels_count: int = 0
+    _bids_yes_cache: tuple[tuple[Decimal, Decimal], ...] | None = field(default=None, init=False, repr=False, compare=False)
+    _bids_no_cache: tuple[tuple[Decimal, Decimal], ...] | None = field(default=None, init=False, repr=False, compare=False)
+    _asks_yes_cache: tuple[tuple[Decimal, Decimal], ...] | None = field(default=None, init=False, repr=False, compare=False)
+    _asks_no_cache: tuple[tuple[Decimal, Decimal], ...] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _invalidate_ladder_cache(self, side: str | None = None) -> None:
+        if side == "yes":
+            self._bids_yes_cache = None
+            self._asks_no_cache = None
+        elif side == "no":
+            self._bids_no_cache = None
+            self._asks_yes_cache = None
+        else:
+            self._bids_yes_cache = None
+            self._bids_no_cache = None
+            self._asks_yes_cache = None
+            self._asks_no_cache = None
 
     def _side_map(self, side: str) -> dict[Decimal, Decimal]:
         if side == "yes":
@@ -66,6 +83,7 @@ class OrderBookState:
         raise ValueError(f"Unknown orderbook side: {side!r}")
 
     def _parse_levels(self, raw_levels: Any, target: dict[Decimal, Decimal]) -> None:
+        self._invalidate_ladder_cache()
         target.clear()
         if not isinstance(raw_levels, list):
             self.invalid_levels_count += 1
@@ -174,6 +192,7 @@ class OrderBookState:
             side_map.pop(price, None)
         else:
             side_map[price] = new_size
+        self._invalidate_ladder_cache(str(side))
 
         self.last_seq = seq
         if "clock" in msg:
@@ -186,7 +205,7 @@ class OrderBookState:
 
     def immutable_copy(self) -> OrderBookState:
         """Return a detached snapshot copy so mutating live WS books never corrupts historical features."""
-        return OrderBookState(
+        cp = OrderBookState(
             ticker=self.ticker,
             yes_bids=dict(self.yes_bids),
             no_bids=dict(self.no_bids),
@@ -199,16 +218,49 @@ class OrderBookState:
             gap_reason=self.gap_reason,
             invalid_levels_count=self.invalid_levels_count,
         )
+        cp._bids_yes_cache = self._bids_yes_cache
+        cp._bids_no_cache = self._bids_no_cache
+        cp._asks_yes_cache = self._asks_yes_cache
+        cp._asks_no_cache = self._asks_no_cache
+        return cp
+
+    def _bids_tuple(self, side: str) -> tuple[tuple[Decimal, Decimal], ...]:
+        if side == "yes":
+            if self._bids_yes_cache is None:
+                self._bids_yes_cache = tuple(sorted(self.yes_bids.items(), key=lambda item: item[0], reverse=True))
+            return self._bids_yes_cache
+        if side == "no":
+            if self._bids_no_cache is None:
+                self._bids_no_cache = tuple(sorted(self.no_bids.items(), key=lambda item: item[0], reverse=True))
+            return self._bids_no_cache
+        raise ValueError(f"Unknown orderbook side: {side!r}")
+
+    def best_bid_level(self, side: str) -> tuple[Decimal, Decimal] | None:
+        """Return highest (price, size) bid without sorting the full ladder when uncached."""
+        if side == "yes" and self._bids_yes_cache is not None:
+            return self._bids_yes_cache[0] if self._bids_yes_cache else None
+        if side == "no" and self._bids_no_cache is not None:
+            return self._bids_no_cache[0] if self._bids_no_cache else None
+        side_map = self._side_map(side)
+        if not side_map:
+            return None
+        return max(side_map.items(), key=lambda item: item[0])
 
     def bids_descending(self, side: str) -> list[tuple[Decimal, Decimal]]:
         """Executable bid ladder sorted highest bid first."""
-        side_map = self._side_map(side)
-        return sorted(side_map.items(), key=lambda item: item[0], reverse=True)
+        return list(self._bids_tuple(side))
 
     def asks_ascending(self, side: str) -> list[tuple[Decimal, Decimal]]:
         """Complementary ask ladder derived from opposite-side bids: ask(side) = 1 - bid(opposite)."""
-        opposite = "no" if side == "yes" else "yes"
-        return [(ONE - price, size) for price, size in self.bids_descending(opposite)]
+        if side == "yes":
+            if self._asks_yes_cache is None:
+                self._asks_yes_cache = tuple((ONE - price, size) for price, size in self._bids_tuple("no"))
+            return list(self._asks_yes_cache)
+        if side == "no":
+            if self._asks_no_cache is None:
+                self._asks_no_cache = tuple((ONE - price, size) for price, size in self._bids_tuple("yes"))
+            return list(self._asks_no_cache)
+        raise ValueError(f"Unknown orderbook side: {side!r}")
 
     @property
     def is_usable(self) -> bool:
@@ -220,11 +272,11 @@ class OrderBookState:
 
     @property
     def crossed_book(self) -> bool:
-        yes_bids = self.bids_descending("yes")
-        no_bids = self.bids_descending("no")
-        if not yes_bids or not no_bids:
+        yb = self.best_bid_level("yes")
+        nb = self.best_bid_level("no")
+        if yb is None or nb is None:
             return False
-        return yes_bids[0][0] + no_bids[0][0] > ONE
+        return yb[0] + nb[0] > ONE
 
     def side_summary(self, side: str) -> dict[str, Any]:
         bids = self.bids_descending(side)
