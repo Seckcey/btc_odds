@@ -926,6 +926,7 @@ def create_app(
                 raw_dir=config.raw_dir,
                 cache_dir=config.parquet_dir,
                 balance_precision=config.balance_precision,
+                allow_compute=False,
             )
         )
 
@@ -937,6 +938,7 @@ def create_app(
                 raw_dir=config.raw_dir,
                 cache_dir=config.parquet_dir,
                 balance_precision=config.balance_precision,
+                allow_compute=False,
             )
         )
 

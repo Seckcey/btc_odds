@@ -49,6 +49,17 @@ def _safe_segment(value: str | None, fallback: str = "_global") -> str:
     return cleaned or fallback
 
 
+def _stream_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 _RAW_DIR_LOCKS_GUARD = threading.Lock()
 _RAW_DIR_LOCKS: dict[
     str,
@@ -1160,7 +1171,7 @@ class OperationalStore:
 
             m_info = self.get_parquet_manifest(d_key)
             if m_info is not None and m_info.get("sha256"):
-                actual_sha = hashlib.sha256(part_file.read_bytes()).hexdigest()
+                actual_sha = _stream_file_sha256(part_file)
                 if actual_sha != str(m_info["sha256"]):
                     return (False, "")
             if hasattr(pq, "ParquetFile"):
@@ -1807,7 +1818,7 @@ class OperationalStore:
             canonical = parquet_dir / d_key
             staged = canonical.with_name(f"{canonical.name}.gen_committed.{exp_sha[:16]}")
             try:
-                if staged.exists() and hashlib.sha256(staged.read_bytes()).hexdigest() == exp_sha:
+                if staged.exists() and _stream_file_sha256(staged) == exp_sha:
                     staged.replace(canonical)
             except OSError:
                 pass
@@ -1882,7 +1893,12 @@ class OperationalStore:
                 )
                 emitted_this_pass += 1
 
-        cold_unique_digests: set[bytes] = set()
+        ticker_by_safe_stem: dict[str, str] = {}
+        for known_tkr in pruned_set | set(market_close_by_tkr) | hot_tickers_set:
+            ticker_by_safe_stem[_safe_segment(known_tkr)] = known_tkr
+
+        cold_unique_total = 0
+        seen_cold_tickers: set[str] = set()
         verified_legacy_manifests: list[tuple[str, int, str]] = []
         for idx_pf, part_file in enumerate(sorted(trades_dir.glob("*.parquet"))):
             if idx_pf > 0 and idx_pf % 25 == 0:
@@ -1893,10 +1909,103 @@ class OperationalStore:
                 # Ignore stray unmanifested files so an unverified file never alters receipts, hot rows, or counters!
                 continue
             try:
-                actual_sha = hashlib.sha256(part_file.read_bytes()).hexdigest()
+                actual_sha = _stream_file_sha256(part_file)
                 if m_info is not None and m_info.get("sha256") and actual_sha != str(m_info["sha256"]):
                     failed_files += 1
                     continue
+
+                cand_tkr = ticker_by_safe_stem.get(part_file.stem)
+                cand_close_dt = parse_utc(market_close_by_tkr.get(cand_tkr)) if cand_tkr else None
+                cand_looks_cold = bool(
+                    cand_tkr
+                    and cand_tkr not in seen_cold_tickers
+                    and cand_tkr in pruned_set
+                    and cand_tkr not in hot_tickers_set
+                    and cand_close_dt is not None
+                    and cand_close_dt < cold_cutoff_dt
+                )
+
+                if cand_looks_cold:
+                    if hasattr(pq, "ParquetFile"):
+                        pf = pq.ParquetFile(part_file)
+                        avail_cols = set(pf.schema_arrow.names) if hasattr(pf, "schema_arrow") else {"trade_id", "ticker"}
+                        want_cols = [c for c in ("trade_id", "ticker") if c in avail_cols]
+                        batches = pf.iter_batches(batch_size=4096, columns=want_cols or None)
+                    else:
+                        batches = [pq.read_table(part_file)]
+                    row_count_total = 0
+                    ticker_mismatch = False
+                    cold_part_tkr: str | None = None
+                    part_tids: set[str] = set()
+                    for batch in batches:
+                        b_rows = batch.to_pylist()
+                        row_count_total += len(b_rows)
+                        for r in b_rows:
+                            rtid = r.get("trade_id")
+                            if not rtid:
+                                continue
+                            row_tkr = str(r.get("ticker") or "")
+                            if not row_tkr or _safe_segment(row_tkr) != part_file.stem:
+                                ticker_mismatch = True
+                                break
+                            if cold_part_tkr is None:
+                                cold_part_tkr = row_tkr
+                            elif row_tkr != cold_part_tkr:
+                                ticker_mismatch = True
+                                break
+                            part_tids.add(str(rtid))
+                        del b_rows
+                        if ticker_mismatch:
+                            break
+                    if m_info is not None and m_info.get("row_count") is not None and row_count_total != int(m_info["row_count"]):
+                        part_tids.clear()
+                        failed_files += 1
+                        continue
+                    if ticker_mismatch:
+                        part_tids.clear()
+                        failed_files += 1
+                        continue
+                    actual_tkr = cold_part_tkr or cand_tkr or ""
+                    actual_close_dt = parse_utc(market_close_by_tkr.get(actual_tkr)) if actual_tkr else None
+                    with self._read_lock:
+                        has_hot_pub_now = bool(
+                            actual_tkr
+                            and self._read_conn.execute(
+                                "SELECT 1 FROM public_trades WHERE ticker = ? LIMIT 1",
+                                (actual_tkr,),
+                            ).fetchone()
+                        )
+                        hot_seen_for_tkr = (
+                            {
+                                str(r[0])
+                                for r in self._read_conn.execute(
+                                    "SELECT trade_id FROM seen_trade_receipts WHERE ticker = ?",
+                                    (actual_tkr,),
+                                ).fetchall()
+                            }
+                            if actual_tkr and not has_hot_pub_now
+                            else set()
+                        )
+                    actual_is_cold = bool(
+                        actual_tkr
+                        and actual_tkr not in seen_cold_tickers
+                        and actual_tkr in pruned_set
+                        and not has_hot_pub_now
+                        and actual_close_dt is not None
+                        and actual_close_dt < cold_cutoff_dt
+                    )
+                    if actual_is_cold:
+                        if d_key in legacy_pruned_without_manifest_keys:
+                            verified_legacy_manifests.append((d_key, row_count_total, actual_sha))
+                        if part_tids:
+                            seen_cold_tickers.add(actual_tkr)
+                            cold_unique_total += len(part_tids - hot_seen_for_tkr)
+                        part_tids.clear()
+                        hot_seen_for_tkr.clear()
+                        continue
+                    part_tids.clear()
+                    hot_seen_for_tkr.clear()
+
                 if hasattr(pq, "ParquetFile"):
                     pf = pq.ParquetFile(part_file)
                     avail_cols = set(pf.schema_arrow.names) if hasattr(pf, "schema_arrow") else {"trade_id", "ticker", "received_at_utc"}
@@ -1904,100 +2013,118 @@ class OperationalStore:
                     batches = pf.iter_batches(batch_size=4096, columns=want_cols or None)
                 else:
                     batches = [pq.read_table(part_file)]
-                all_rows: list[dict[str, Any]] = []
-                for batch in batches:
-                    all_rows.extend(batch.to_pylist())
-                if m_info is not None and m_info.get("row_count") is not None and len(all_rows) != int(m_info["row_count"]):
-                    failed_files += 1
-                    continue
+                row_count_total = 0
                 ticker_mismatch = False
                 params: list[tuple[str, str, str]] = []
-                for r in all_rows:
-                    if not r.get("trade_id"):
-                        continue
-                    row_tkr = str(r.get("ticker") or "")
-                    if not row_tkr or _safe_segment(row_tkr) != part_file.stem:
-                        ticker_mismatch = True
-                        break
-                    params.append(
-                        (
-                            str(r["trade_id"]),
-                            row_tkr,
-                            str(r.get("received_at_utc") or r.get("created_time") or ""),
+                for batch in batches:
+                    b_rows = batch.to_pylist()
+                    row_count_total += len(b_rows)
+                    for r in b_rows:
+                        if not r.get("trade_id"):
+                            continue
+                        row_tkr = str(r.get("ticker") or "")
+                        if not row_tkr or _safe_segment(row_tkr) != part_file.stem:
+                            ticker_mismatch = True
+                            break
+                        params.append(
+                            (
+                                str(r["trade_id"]),
+                                row_tkr,
+                                str(r.get("received_at_utc") or r.get("created_time") or ""),
+                            )
                         )
-                    )
+                    del b_rows
+                    if ticker_mismatch:
+                        break
+                if m_info is not None and m_info.get("row_count") is not None and row_count_total != int(m_info["row_count"]):
+                    params.clear()
+                    failed_files += 1
+                    continue
                 if ticker_mismatch:
+                    params.clear()
                     failed_files += 1
                     continue
                 if d_key in legacy_pruned_without_manifest_keys:
-                    verified_legacy_manifests.append((d_key, len(all_rows), actual_sha))
+                    verified_legacy_manifests.append((d_key, row_count_total, actual_sha))
                 if not params:
                     continue
-                part_tkr = params[0][1]
-                close_dt = parse_utc(market_close_by_tkr.get(part_tkr))
-                is_cold_tkr = (
-                    part_tkr in pruned_set
-                    and part_tkr not in hot_tickers_set
-                    and close_dt is not None
-                    and close_dt < cold_cutoff_dt
-                )
-                if is_cold_tkr:
-                    with self._read_lock:
-                        has_hot_seen = int(
-                            self._read_conn.execute(
-                                "SELECT COUNT(*) FROM seen_trade_receipts WHERE ticker = ?",
-                                (part_tkr,),
-                            ).fetchone()[0]
-                        )
-                    if has_hot_seen == 0:
-                        for tid, _, _ in params:
-                            cold_unique_digests.add(hashlib.blake2b(tid.encode("utf-8"), digest_size=12).digest())
-                        continue
 
                 with self._lock:
                     try:
                         cur = self._conn.cursor()
                         now_utc = utc_iso(ref_now)
                         reconciled_redeliveries = 0
+                        part_tickers = {tkr for _, tkr, _ in params}
                         pruned_map: dict[str, bool] = {}
-                        for tid, tkr, arch_recv in params:
-                            if tkr not in pruned_map:
-                                om = cur.execute(
-                                    "SELECT trades_exported_and_pruned FROM observed_markets WHERE ticker = ?",
-                                    (tkr,),
-                                ).fetchone()
-                                pruned_map[tkr] = bool(om and om[0])
-                            existing = cur.execute(
-                                "SELECT first_received_at_utc FROM seen_trade_receipts WHERE trade_id = ?",
-                                (tid,),
+                        has_hot_pub_map: dict[str, bool] = {}
+                        existing_by_tid: dict[str, str] = {}
+                        for pt in part_tickers:
+                            om = cur.execute(
+                                "SELECT trades_exported_and_pruned FROM observed_markets WHERE ticker = ?",
+                                (pt,),
                             ).fetchone()
-                            if existing is None:
-                                cur.execute(
-                                    "INSERT INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 0)",
-                                    (tid, tkr, arch_recv),
-                                )
-                                inserted_total += max(0, cur.rowcount)
+                            pruned_map[pt] = bool(om and om[0])
+                            has_hot_pub_map[pt] = bool(
+                                cur.execute("SELECT 1 FROM public_trades WHERE ticker = ? LIMIT 1", (pt,)).fetchone()
+                            )
+                            for er in cur.execute(
+                                "SELECT trade_id, first_received_at_utc FROM seen_trade_receipts WHERE ticker = ?",
+                                (pt,),
+                            ).fetchall():
+                                existing_by_tid[str(er[0])] = str(er[1])
+
+                        to_insert: list[tuple[str, str, str]] = []
+                        overlap_rows: list[tuple[str, str, str, str]] = []
+                        for tid, tkr, arch_recv in params:
+                            prev_recv = existing_by_tid.get(tid)
+                            if prev_recv is None:
+                                to_insert.append((tid, tkr, arch_recv))
+                                existing_by_tid[tid] = arch_recv
                             else:
-                                earliest_recv, existing_was_later = _earlier_utc_str(str(existing[0]), arch_recv)
-                                if earliest_recv and earliest_recv != str(existing[0]):
-                                    cur.execute(
-                                        "UPDATE seen_trade_receipts SET first_received_at_utc = ? WHERE trade_id = ?",
-                                        (earliest_recv, tid),
-                                    )
-                                if pruned_map[tkr]:
+                                overlap_rows.append((tid, tkr, arch_recv, prev_recv))
+
+                        if to_insert:
+                            before_changes = self._conn.total_changes
+                            cur.executemany(
+                                "INSERT OR IGNORE INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 0)",
+                                to_insert,
+                            )
+                            actually_inserted = max(0, self._conn.total_changes - before_changes)
+                            inserted_total += actually_inserted
+                            if actually_inserted < len(to_insert):
+                                for tid, tkr, arch_recv in to_insert:
+                                    cross = cur.execute(
+                                        "SELECT ticker, first_received_at_utc FROM seen_trade_receipts WHERE trade_id = ?",
+                                        (tid,),
+                                    ).fetchone()
+                                    if cross is not None and str(cross[0]) != tkr:
+                                        overlap_rows.append((tid, tkr, arch_recv, str(cross[1])))
+
+                        for tid, tkr, arch_recv, prev_recv in overlap_rows:
+                            if prev_recv == arch_recv and not has_hot_pub_map[tkr]:
+                                continue
+                            earliest_recv, existing_was_later = _earlier_utc_str(prev_recv, arch_recv)
+                            if earliest_recv and earliest_recv != prev_recv:
+                                cur.execute(
+                                    "UPDATE seen_trade_receipts SET first_received_at_utc = ? WHERE trade_id = ?",
+                                    (earliest_recv, tid),
+                                )
+                            if pruned_map[tkr]:
+                                deleted_hot_dup = False
+                                if has_hot_pub_map[tkr]:
                                     cur.execute(
                                         "DELETE FROM public_trades WHERE trade_id = ? AND ticker = ?",
                                         (tid, tkr),
                                     )
                                     deleted_hot_dup = cur.rowcount > 0
-                                    if deleted_hot_dup or existing_was_later:
-                                        reconciled_redeliveries += 1
-                                elif existing_was_later and earliest_recv:
-                                    cur.execute(
-                                        "UPDATE public_trades SET received_at_utc = ? WHERE trade_id = ? AND ticker = ?",
-                                        (earliest_recv, tid, tkr),
-                                    )
+                                if deleted_hot_dup or existing_was_later:
                                     reconciled_redeliveries += 1
+                            elif existing_was_later and earliest_recv:
+                                cur.execute(
+                                    "UPDATE public_trades SET received_at_utc = ? WHERE trade_id = ? AND ticker = ?",
+                                    (earliest_recv, tid, tkr),
+                                )
+                                reconciled_redeliveries += 1
                         if reconciled_redeliveries > 0:
                             cur.execute(
                                 "UPDATE system_counters SET value = MAX(0, value - ?), updated_at_utc = ? WHERE counter_name = 'public_trades_total'",
@@ -2007,6 +2134,8 @@ class OperationalStore:
                     except Exception:
                         self._conn.rollback()
                         raise
+                    finally:
+                        params.clear()
             except Exception:
                 failed_files += 1
                 io_read_errors += 1
@@ -2024,11 +2153,8 @@ class OperationalStore:
                         SELECT trade_id, ticker, received_at_utc, 0 FROM public_trades
                         """
                     )
-                    hot_seen_digests = {
-                        hashlib.blake2b(str(r[0]).encode("utf-8"), digest_size=12).digest()
-                        for r in cur.execute("SELECT trade_id FROM seen_trade_receipts").fetchall()
-                    }
-                    exact_unique = len(cold_unique_digests | hot_seen_digests)
+                    hot_seen_count = int(cur.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0])
+                    exact_unique = cold_unique_total + hot_seen_count
                     cur_tot_row = cur.execute(
                         "SELECT value FROM system_counters WHERE counter_name = 'public_trades_total'"
                     ).fetchone()

@@ -710,10 +710,52 @@ def get_cached_or_run_replay(
     max_age_seconds: float = 600.0,
     protocols: Sequence[ReplayProtocol] = DEFAULT_REPLAY_PROTOCOLS,
     balance_precision: Decimal = Decimal("0.0001"),
+    allow_compute: bool = True,
 ) -> dict[str, Any]:
     """Return cached replay summary instantaneously when fresh and matching requested protocols, otherwise compute."""
     summary_path = cache_dir / "replay_summary.json"
     expected_sigs = [_protocol_signature(proto, balance_precision=balance_precision) for proto in protocols]
+    if not allow_compute:
+        if summary_path.exists():
+            try:
+                cached = json.loads(summary_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict):
+                    gen_dt = parse_utc(cached.get("generated_at_utc"))
+                    now_dt = parse_utc(utc_iso())
+                    is_fresh = (
+                        gen_dt is not None
+                        and now_dt is not None
+                        and cached.get("engine_version") == REPLAY_ENGINE_VERSION
+                        and cached.get("protocol_signatures") == expected_sigs
+                        and (now_dt - gen_dt).total_seconds() <= max_age_seconds
+                    )
+                    return cached if is_fresh else {**cached, "stale": True}
+            except (OSError, ValueError):
+                pass
+        if int(store.get_counters().get("distinct_markets_observed", 0)) <= 10:
+            if _REPLAY_CACHE_LOCK.acquire(blocking=False):
+                try:
+                    return run_recorded_l2_replay(
+                        store=store,
+                        raw_dir=raw_dir,
+                        protocols=protocols,
+                        cache_dir=cache_dir,
+                        balance_precision=balance_precision,
+                    )
+                finally:
+                    _REPLAY_CACHE_LOCK.release()
+        return {
+            "generated_at_utc": utc_iso(),
+            "engine_version": REPLAY_ENGINE_VERSION,
+            "protocol_signatures": expected_sigs,
+            "balance_precision": str(balance_precision),
+            "data_source": "recorded_l2_orderbook_rest_snapshots",
+            "minute_candles_excluded": True,
+            "settled_l2_markets_available": 0,
+            "do_nothing_control": {"net_pnl_usd": "0.0000", "fees_usd": "0.0000"},
+            "protocols": [],
+            "warming_up": True,
+        }
     with _REPLAY_CACHE_LOCK:
         if summary_path.exists():
             try:

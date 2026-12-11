@@ -35,7 +35,8 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 256
-    mem_limit: 2048m
+    mem_limit: 4096m
+    memswap_limit: 4096m
     cpus: 2.0
     healthcheck:
       test:

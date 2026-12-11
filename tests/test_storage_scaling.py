@@ -278,3 +278,278 @@ def test_startup_closed_market_compression_is_o_n_not_o_n_squared(tmp_path: Path
     assert elapsed < 1.5, f"Batch closed-market compression took {elapsed:.2f}s (expected <1.5s)"
     assert (raw_dir / "date=2026-12-11" / f"market={t_live}" / "orderbook_rest.jsonl").exists()
     raw.close()
+
+
+def _ensure_pq_for_scaling_test(monkeypatch) -> None:
+    """Use real pyarrow when installed (Linux CI / production); provide a streaming JSON-backed stub when absent on Windows."""
+    import sys
+    import types
+    import kalshi_btc_lab.analytics as analytics_mod
+
+    if analytics_mod.pq is not None:
+        return
+
+    class _Batch:
+        def __init__(self, rows: list[dict]) -> None:
+            self._rows = rows
+            self.num_rows = len(rows)
+
+        def to_pylist(self) -> list[dict]:
+            return list(self._rows)
+
+    class _ParquetFile:
+        def __init__(self, src: Path) -> None:
+            self._src = Path(src)
+
+        def iter_batches(self, batch_size: int = 4096, columns: list[str] | None = None):
+            with self._src.open("r", encoding="utf-8") as fh:
+                batch: list[dict] = []
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if columns is not None:
+                        row = {k: row.get(k) for k in columns}
+                    batch.append(row)
+                    if len(batch) >= batch_size:
+                        yield _Batch(batch)
+                        batch = []
+                if batch:
+                    yield _Batch(batch)
+
+    pq_stub = types.ModuleType("pyarrow.parquet")
+    pq_stub.ParquetFile = _ParquetFile  # type: ignore[attr-defined]
+    pa_stub = types.ModuleType("pyarrow")
+    pa_stub.parquet = pq_stub  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pyarrow", pa_stub)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", pq_stub)
+
+
+def _write_trade_partition_for_test(dest: Path, rows: list[dict]) -> None:
+    import kalshi_btc_lab.analytics as analytics_mod
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if analytics_mod.pq is not None:
+        analytics_mod._write_parquet_atomic(dest, rows, dataset_hint="trades")
+    else:
+        with dest.open("w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, separators=(",", ":")) + "\n")
+
+
+def test_backfill_seen_trade_receipts_uses_bounded_o1_memory_across_cold_archive(tmp_path: Path, monkeypatch) -> None:
+    """Backfilling 80,000 cold archived trades across 32 legacy pruned partitions must stay <2.5 MiB peak Python heap and adopt manifests."""
+    import gc
+    import tracemalloc
+
+    _ensure_pq_for_scaling_test(monkeypatch)
+
+    now = utc_now()
+    cold_close_dt = now - timedelta(hours=24)
+    cold_open_dt = cold_close_dt - timedelta(minutes=15)
+
+    cfg = LabConfig(data_dir=tmp_path / "data_o1", research_dir=None, auth_enabled=False)
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    try:
+        n_partitions = 32
+        rows_per_partition = 2500
+        total_cold_rows = n_partitions * rows_per_partition
+
+        markets_batch = []
+        for p_idx in range(n_partitions):
+            tkr = f"KXBTC15M-26DEC010000-{p_idx:03d}"
+            markets_batch.append(
+                {
+                    "ticker": tkr,
+                    "open_time": utc_iso(cold_open_dt),
+                    "close_time": utc_iso(cold_close_dt),
+                    "status": "finalized",
+                    "result": "yes",
+                    "source_kind": "live_collector",
+                    "anomaly_flags_json": "[]",
+                }
+            )
+            part_rows = [
+                {
+                    "trade_id": f"cold-{p_idx:03d}-{r_idx:05d}",
+                    "ticker": tkr,
+                    "created_time": utc_iso(cold_open_dt + timedelta(seconds=r_idx % 800)),
+                    "received_at_utc": utc_iso(cold_open_dt + timedelta(seconds=r_idx % 800)),
+                    "count_fp": "10.00",
+                    "yes_price_dollars": "0.5200",
+                    "no_price_dollars": "0.4800",
+                    "taker_side": "yes",
+                }
+                for r_idx in range(rows_per_partition)
+            ]
+            _write_trade_partition_for_test(
+                cfg.parquet_dir / "trades_by_market" / f"{tkr}.parquet",
+                part_rows,
+            )
+
+        live_tkr = "KXBTC15M-26DEC112345-45"
+        markets_batch.append(
+            {
+                "ticker": live_tkr,
+                "open_time": utc_iso(now - timedelta(minutes=5)),
+                "close_time": utc_iso(now + timedelta(minutes=10)),
+                "status": "active",
+                "source_kind": "live_collector",
+                "anomaly_flags_json": "[]",
+            }
+        )
+        store.upsert_markets(markets_batch)
+        store.insert_public_trades(
+            [
+                {
+                    "trade_id": "hot-live-1",
+                    "ticker": live_tkr,
+                    "created_time": utc_iso(now - timedelta(minutes=1)),
+                    "received_at_utc": utc_iso(now - timedelta(minutes=1)),
+                    "count_fp": "5.00",
+                    "yes_price_dollars": "0.5000",
+                    "no_price_dollars": "0.5000",
+                    "taker_side": "yes",
+                }
+            ]
+        )
+
+        # Simulate pre-manifest legacy pruned production state (all 32 cold tickers marked pruned, 0 manifest rows, 1 cold override receipt)
+        first_cold_tkr = "KXBTC15M-26DEC010000-000"
+        with store._lock:
+            for p_idx in range(n_partitions):
+                tkr = f"KXBTC15M-26DEC010000-{p_idx:03d}"
+                store._conn.execute(
+                    "INSERT INTO observed_markets (ticker, first_seen_utc, trades_exported_and_pruned) VALUES (?, ?, 1)",
+                    (tkr, utc_iso(cold_open_dt)),
+                )
+            store._conn.execute(
+                "INSERT INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 1)",
+                ("cold-000-00000", first_cold_tkr, utc_iso(cold_open_dt - timedelta(seconds=1))),
+            )
+            store._conn.execute(
+                "UPDATE system_counters SET value = ? WHERE counter_name = 'public_trades_total'",
+                (total_cold_rows + 1,),
+            )
+            store._conn.commit()
+
+        gc.collect()
+        tracemalloc.start()
+        try:
+            store.backfill_seen_trade_receipts_from_parquet(cfg.parquet_dir, now_override=now, force=False)
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert peak_bytes < 2_500_000, (
+            f"Backfill retained O(N) Python memory ({peak_bytes:,} bytes peak for {total_cold_rows:,} cold rows); expected <2.5 MB O(1) streaming"
+        )
+        assert store._last_receipt_backfill_complete is True
+        assert store.get_db_stats()["public_trades_total"] == total_cold_rows + 1
+        assert store.get_parquet_manifest(f"trades_by_market/{first_cold_tkr}.parquet") is not None
+        with store._lock:
+            hot_receipt_rows = store._conn.execute(
+                "SELECT trade_id, is_override FROM seen_trade_receipts ORDER BY trade_id"
+            ).fetchall()
+        assert [(str(r[0]), int(r[1])) for r in hot_receipt_rows] == [
+            ("cold-000-00000", 1),
+            ("hot-live-1", 0),
+        ]
+    finally:
+        store.close()
+
+
+def test_http_replay_and_walk_forward_endpoints_never_block_on_stale_cache_or_held_lock(tmp_path: Path) -> None:
+    """Waitress HTTP endpoints /api/replay-summary and /api/walk-forward must respond immediately (<0.5s) even while background locks are held."""
+    import threading
+    import kalshi_btc_lab.replay as replay_mod
+    import kalshi_btc_lab.walk_forward as wf_mod
+    from kalshi_btc_lab.web import create_app
+
+    cfg = LabConfig(data_dir=tmp_path / "data_http_nb", research_dir=None, auth_enabled=False)
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    analytics = ParquetAnalytics(cfg.parquet_dir)
+    app = create_app(config=cfg, store=store, parquet_analytics=analytics)
+
+    locks_acquired = threading.Event()
+    release_locks = threading.Event()
+
+    def _hold_background_locks() -> None:
+        with replay_mod._REPLAY_CACHE_LOCK, wf_mod._WF_CACHE_LOCK:
+            locks_acquired.set()
+            release_locks.wait(timeout=5.0)
+
+    holder = threading.Thread(target=_hold_background_locks, daemon=True)
+    holder.start()
+    assert locks_acquired.wait(timeout=1.0)
+    spawned: list[threading.Thread] = []
+    try:
+        results: dict[str, dict] = {}
+
+        def _fetch_both(tag: str) -> None:
+            with app.test_client() as client:
+                r_rep = client.get("/api/replay-summary")
+                r_wf = client.get("/api/walk-forward")
+                assert r_rep.status_code == 200
+                assert r_wf.status_code == 200
+                results[f"{tag}_rep"] = r_rep.get_json()
+                results[f"{tag}_wf"] = r_wf.get_json()
+
+        # 1. Cold start with no summary JSON files yet while background maintenance holds locks -> non-blocking warming_up response
+        t1 = threading.Thread(target=_fetch_both, args=("cold",), daemon=True)
+        spawned.append(t1)
+        t1.start()
+        t1.join(timeout=0.5)
+        assert not t1.is_alive(), "/api/replay-summary or /api/walk-forward blocked on background cache lock!"
+        assert results["cold_rep"]["warming_up"] is True
+        assert results["cold_rep"]["protocols"] == []
+        assert results["cold_wf"]["warming_up"] is True
+        assert "shadow_activation_gate" in results["cold_wf"]
+        assert "policies" in results["cold_wf"]
+        assert "zone_diagnostics" in results["cold_wf"]
+
+        # 2. Stale (>600s old) summary JSON files exist on disk while background maintenance holds locks -> serve stale cache immediately
+        stale_ts = utc_iso(utc_now() - timedelta(hours=2))
+        (cfg.parquet_dir / "replay_summary.json").write_text(
+            json.dumps(
+                {
+                    "generated_at_utc": stale_ts,
+                    "engine_version": replay_mod.REPLAY_ENGINE_VERSION,
+                    "settled_l2_markets_available": 42,
+                    "protocols": [{"protocol": "baseline", "completed_trades": 3}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (cfg.parquet_dir / "walk_forward_summary.json").write_text(
+            json.dumps(
+                {
+                    "generated_at_utc": stale_ts,
+                    "engine_version": wf_mod.WALK_FORWARD_ENGINE_VERSION,
+                    "balance_precision": str(cfg.balance_precision),
+                    "total_settled_l2_markets": 42,
+                    "splits": {},
+                    "shadow_activation_gate": {"passed": False, "reason": "cached"},
+                    "policies": {},
+                    "zone_diagnostics": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        t2 = threading.Thread(target=_fetch_both, args=("stale",), daemon=True)
+        spawned.append(t2)
+        t2.start()
+        t2.join(timeout=0.5)
+        assert not t2.is_alive(), "Stale cached /api/replay-summary or /api/walk-forward blocked on background cache lock!"
+        assert results["stale_rep"]["settled_l2_markets_available"] == 42
+        assert results["stale_rep"]["stale"] is True
+        assert results["stale_wf"]["total_settled_l2_markets"] == 42
+        assert results["stale_wf"]["stale"] is True
+    finally:
+        release_locks.set()
+        holder.join(timeout=2.0)
+        for th in spawned:
+            th.join(timeout=2.0)
+        store.close()

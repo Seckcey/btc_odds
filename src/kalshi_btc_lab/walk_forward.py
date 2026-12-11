@@ -899,9 +899,59 @@ def get_cached_or_run_walk_forward(
     cache_dir: Path,
     max_age_seconds: float = 600.0,
     balance_precision: Decimal = Decimal("0.0001"),
+    allow_compute: bool = True,
 ) -> dict[str, Any]:
     """Serve cached walk_forward_summary.json instantaneously when fresh; otherwise compute incrementally."""
     summary_path = cache_dir / "walk_forward_summary.json"
+    if not allow_compute:
+        if summary_path.exists():
+            try:
+                cached = json.loads(summary_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict):
+                    gen_dt = parse_utc(cached.get("generated_at_utc"))
+                    now_dt = parse_utc(utc_iso())
+                    is_fresh = (
+                        gen_dt is not None
+                        and now_dt is not None
+                        and cached.get("engine_version") == WALK_FORWARD_ENGINE_VERSION
+                        and str(cached.get("balance_precision")) == str(balance_precision)
+                        and (now_dt - gen_dt).total_seconds() <= max_age_seconds
+                    )
+                    return cached if is_fresh else {**cached, "stale": True}
+            except (OSError, ValueError):
+                pass
+        if int(store.get_counters().get("distinct_markets_observed", 0)) <= 10:
+            if _WF_CACHE_LOCK.acquire(blocking=False):
+                try:
+                    res = run_walk_forward_study(
+                        store=store,
+                        raw_dir=raw_dir,
+                        cache_dir=cache_dir,
+                        balance_precision=balance_precision,
+                    )
+                    res.pop("analogue_records", None)
+                    return res
+                finally:
+                    _WF_CACHE_LOCK.release()
+        return {
+            "generated_at_utc": utc_iso(),
+            "engine_version": WALK_FORWARD_ENGINE_VERSION,
+            "balance_precision": str(balance_precision),
+            "minute_candles_excluded": True,
+            "total_settled_l2_markets": 0,
+            "do_nothing_control": {"net_pnl_usd": "0.0000", "fees_usd": "0.0000"},
+            "splits": {},
+            "shadow_activation_gate": {
+                "passed": False,
+                "candidate_policy_id": EXP_SUBPENNY_CALM_THETA,
+                "reason": "warming_up_background_calibration",
+                "min_trades_required": 25,
+                "total_completed_trades": 0,
+            },
+            "policies": {},
+            "zone_diagnostics": [],
+            "warming_up": True,
+        }
     with _WF_CACHE_LOCK:
         if summary_path.exists():
             try:
