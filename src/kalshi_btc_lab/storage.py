@@ -192,6 +192,7 @@ class RawEventWriter:
     def __init__(self, raw_dir: Path, session_id: str, max_open_handles: int = 24) -> None:
         self.raw_dir = raw_dir
         self.session_id = session_id
+        self._json_session_id = json.dumps(session_id)
         self.max_open_handles = max(4, int(max_open_handles))
         (
             self._compress_lock,
@@ -275,29 +276,12 @@ class RawEventWriter:
             pass
         return True
 
-    def append(
-        self,
-        *,
-        stream: str,
-        payload: dict[str, Any],
-        ticker: str | None = None,
-        received_at_utc: str | None = None,
-    ) -> str:
-        """Append one JSONL record using cached file descriptors; return relative path."""
-        ts = received_at_utc or utc_iso()
+    def _write_raw_line(self, *, stream: str, ticker: str | None, ts: str, line: str) -> str:
         date_part = ts[:10] if len(ts) >= 10 else datetime.now(timezone.utc).strftime("%Y-%m-%d")
         market_part = _safe_segment(ticker)
         stream_part = _safe_segment(stream, "events")
         rel_path = Path(f"date={date_part}") / f"market={market_part}" / f"{stream_part}.jsonl"
         target = self.raw_dir / rel_path
-        envelope = {
-            "schema_version": 1,
-            "session_id": self.session_id,
-            "received_at_utc": ts,
-            "monotonic_ns": time.monotonic_ns(),
-            **payload,
-        }
-        line = json.dumps(envelope, separators=(",", ":"), allow_nan=False) + "\n"
         with _shared_raw_seal_guard(self.raw_dir):
             handle = self._open_handles.get(target)
             if self._batch_depth > 0 and target in self._batch_verified_targets and handle is not None and not handle.closed:
@@ -325,6 +309,48 @@ class RawEventWriter:
                     # Windows NTFS disallows cross-process os.replace while another process holds an open handle without FILE_SHARE_DELETE
                     self._close_handle_locked(target)
         return rel_path.as_posix()
+
+    def append(
+        self,
+        *,
+        stream: str,
+        payload: dict[str, Any],
+        ticker: str | None = None,
+        received_at_utc: str | None = None,
+    ) -> str:
+        """Append one JSONL record using cached file descriptors; return relative path."""
+        ts = received_at_utc or utc_iso()
+        envelope = {
+            "schema_version": 1,
+            "session_id": self.session_id,
+            "received_at_utc": ts,
+            "monotonic_ns": time.monotonic_ns(),
+            **payload,
+        }
+        line = json.dumps(envelope, separators=(",", ":"), allow_nan=False) + "\n"
+        return self._write_raw_line(stream=stream, ticker=ticker, ts=ts, line=line)
+
+    def append_raw_ws_json(
+        self,
+        *,
+        stream: str,
+        raw_json_text: str,
+        parsed_fallback: dict[str, Any] | None = None,
+        ticker: str | None = None,
+        received_at_utc: str | None = None,
+    ) -> str:
+        """Append an already-validated raw WebSocket JSON frame without re-serializing nested payloads via json.dumps."""
+        ts = received_at_utc or utc_iso()
+        clean_raw = raw_json_text.strip()
+        if not clean_raw or "\n" in clean_raw or "\r" in clean_raw or clean_raw[0] != "{":
+            obj = parsed_fallback if parsed_fallback is not None else json.loads(raw_json_text)
+            return self.append(stream=stream, payload={"ws_message": obj}, ticker=ticker, received_at_utc=ts)
+        line = (
+            f'{{"schema_version":1,"session_id":{self._json_session_id},'
+            f'"received_at_utc":{json.dumps(ts)},"monotonic_ns":{time.monotonic_ns()},'
+            f'"ws_message":{clean_raw}}}\n'
+        )
+        return self._write_raw_line(stream=stream, ticker=ticker, ts=ts, line=line)
 
     def _compress_sealed_pairs(
         self,

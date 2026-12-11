@@ -1284,6 +1284,7 @@ class StrategyCoordinator:
             c_hash = self.cohort_spec_hash()
             cal = dict(self.calibration_summary) if self.calibration_summary else None
             latest = self.latest_decision
+            init_cash = format(self.broker.initial_cash_usd, "f")
             cash_bal = format(self.broker.cash_balance_usd, "f")
             res_cash = format(self.broker.reserved_cash_usd, "f")
             avail_cash = format(self.broker.available_cash_usd, "f")
@@ -1322,6 +1323,7 @@ class StrategyCoordinator:
             "calibration": cal,
             "qualification_gate": qual,
             "paper_account": {
+                "initial_cash_usd": init_cash,
                 "cash_balance_usd": cash_bal,
                 "reserved_cash_usd": res_cash,
                 "available_cash_usd": avail_cash,

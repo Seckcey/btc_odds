@@ -631,7 +631,6 @@ def test_ws_high_rate_burst_batches_trades_stays_realtime_and_yields_to_poller(t
         frames: list[str] = [
             json.dumps({"type": "subscribed", "sid": 11, "msg": {"channel": "orderbook_delta"}}),
             json.dumps({"type": "subscribed", "sid": 12, "msg": {"channel": "trade"}}),
-            json.dumps({"type": "subscribed", "sid": 13, "msg": {"channel": "cfbenchmarks_value"}}),
             json.dumps(
                 {
                     "type": "orderbook_snapshot",
@@ -685,11 +684,12 @@ def test_ws_high_rate_burst_batches_trades_stays_realtime_and_yields_to_poller(t
         async def _exercise_burst() -> None:
             nonlocal poller_ticks_during_burst
             stop_event = asyncio.Event()
-            total_expected_msgs = len(frames) + 1
+            total_expected_msgs = len(frames) + 2
 
             class _FakeBurstWs:
                 def __init__(self) -> None:
                     self._idx = 0
+                    self.role: str | None = None
                     self.sent: list[str] = []
 
                 async def __aenter__(self):
@@ -700,26 +700,39 @@ def test_ws_high_rate_burst_batches_trades_stays_realtime_and_yields_to_poller(t
 
                 async def send(self, payload: str) -> None:
                     self.sent.append(payload)
+                    cmd = json.loads(payload)
+                    chans = (cmd.get("params") or {}).get("channels") or []
+                    if "cfbenchmarks_value" in chans and "orderbook_delta" not in chans:
+                        self.role = "brti"
+                    elif "orderbook_delta" in chans:
+                        self.role = "l2"
 
                 async def recv(self) -> str:
+                    while self.role is None and not stop_event.is_set():
+                        await asyncio.sleep(0.002)
+                    if self.role == "brti":
+                        self._idx += 1
+                        if self._idx == 1:
+                            return json.dumps({"type": "subscribed", "sid": 13, "msg": {"channel": "cfbenchmarks_value"}})
+                        if self._idx == 2:
+                            live_ms = int(time.time() * 1000)
+                            return json.dumps(
+                                {
+                                    "type": "cfbenchmarks_value",
+                                    "sid": 13,
+                                    "seq": 1,
+                                    "msg": {
+                                        "index_id": "BRTI",
+                                        "data": json.dumps({"time": live_ms, "value": "46755.25", "avg_60s": "46752.10", "avg_60s_window_size": 60}),
+                                    },
+                                }
+                            )
+                        await stop_event.wait()
+                        return json.dumps({"type": "ok"})
                     if self._idx < len(frames):
                         msg = frames[self._idx]
                         self._idx += 1
                         return msg
-                    if self._idx == len(frames):
-                        self._idx += 1
-                        live_ms = int(time.time() * 1000)
-                        return json.dumps(
-                            {
-                                "type": "cfbenchmarks_value",
-                                "sid": 13,
-                                "seq": 1,
-                                "msg": {
-                                    "index_id": "BRTI",
-                                    "data": json.dumps({"time": live_ms, "value": "46755.25", "avg_60s": "46752.10", "avg_60s_window_size": 60}),
-                                },
-                            }
-                        )
                     await stop_event.wait()
                     return json.dumps({"type": "ok"})
 
@@ -752,6 +765,203 @@ def test_ws_high_rate_burst_batches_trades_stays_realtime_and_yields_to_poller(t
             e for e in store.get_recent_health_events(limit=20) if e["event_type"] == "brti_invalid_source_ts"
         ]
         assert bad_brti_events == []
+    finally:
+        raw.close()
+        store.close()
+
+
+def test_ws_dedicated_brti_socket_isolated_from_l2_storm_and_stale_l2_fast_forwards(tmp_path: Path, monkeypatch) -> None:
+    """BRTI runs on its own dedicated WS socket unaffected by L2 storms, and >3.5s stale L2 backlog fast-forwards to a fresh snapshot."""
+    import time
+    import kalshi_btc_lab.collectors.ws_adapter as ws_mod
+    from kalshi_btc_lab.collectors.ws_adapter import KalshiWebSocketAdapter
+    from kalshi_btc_lab.coordinator import FAIR_VALUE_SETTLEMENT_POLICY, StrategyCoordinator
+
+    now_dt = utc_now()
+    ticker = "KXBTC15M-26DEC111400-00"
+    mkt_meta = {
+        "ticker": ticker,
+        "open_time": utc_iso(now_dt - timedelta(minutes=5)),
+        "close_time": utc_iso(now_dt + timedelta(minutes=10)),
+        "floor_strike": 46800.0,
+        "strike_type": "greater_or_equal",
+    }
+
+    key_file = tmp_path / "dummy_ro2.pem"
+    key_file.write_text("dummy-test-key", encoding="utf-8")
+    cfg = LabConfig(
+        data_dir=tmp_path / "data_ws_iso",
+        research_dir=None,
+        auth_enabled=False,
+        kalshi_api_key_id="ro-key-id",
+        kalshi_private_key_path=key_file,
+        ws_enable_brti=True,
+    )
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    raw = RawEventWriter(cfg.raw_dir, "ws-iso-sess")
+    try:
+        store.upsert_markets([{**mkt_meta, "status": "active", "source_kind": "live_collector", "anomaly_flags_json": "[]"}])
+        coord = StrategyCoordinator(store=store, policy=FAIR_VALUE_SETTLEMENT_POLICY)
+        coord.set_fee_multiplier("1")
+        assert coord.status_dict()["paper_account"]["initial_cash_usd"] == "2000.0000"
+
+        adapter = KalshiWebSocketAdapter(
+            config=cfg,
+            store=store,
+            raw_writer=raw,
+            session_id="ws-iso-sess",
+            coordinator=coord,
+            get_active_market_meta=lambda: mkt_meta,
+        )
+        monkeypatch.setattr(ws_mod, "websockets", object())
+        monkeypatch.setattr(ws_mod, "sign_ws_handshake", lambda **_kw: {"KALSHI-ACCESS-KEY": "ro"})
+        adapter.STALE_L2_FAST_FORWARD_SECONDS = 3.5
+        adapter.FAST_FORWARD_RECONNECT_BACKOFF_SECONDS = 0.01
+
+        opened_sockets: list[dict] = []
+        l2_generation = 0
+        recovered_book_holder: dict = {}
+
+        async def _exercise() -> None:
+            nonlocal l2_generation
+            stop_event = asyncio.Event()
+            l2_fresh_recovered = asyncio.Event()
+            brti_received = asyncio.Event()
+
+            class _FakeSocket:
+                def __init__(self) -> None:
+                    self.role: str | None = None
+                    self.gen: int = 0
+                    self.idx: int = 0
+                    self.closed: bool = False
+                    self.record: dict = {"channels": [], "closed": False}
+                    opened_sockets.append(self.record)
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb) -> None:
+                    self.closed = True
+                    self.record["closed"] = True
+
+                async def send(self, payload: str) -> None:
+                    nonlocal l2_generation
+                    cmd = json.loads(payload)
+                    chans = (cmd.get("params") or {}).get("channels") or []
+                    if chans:
+                        self.record["channels"].extend(chans)
+                        if "cfbenchmarks_value" in chans and "orderbook_delta" not in chans:
+                            self.role = "brti"
+                        elif "orderbook_delta" in chans:
+                            self.role = "l2"
+                            l2_generation += 1
+                            self.gen = l2_generation
+
+                async def recv(self) -> str:
+                    while self.role is None and not stop_event.is_set():
+                        await asyncio.sleep(0.005)
+                    if self.role == "brti":
+                        self.idx += 1
+                        if self.idx == 1:
+                            return json.dumps({"type": "subscribed", "sid": 91, "msg": {"channel": "cfbenchmarks_value"}})
+                        if self.idx <= 3:
+                            live_ms = int(time.time() * 1000)
+                            if self.idx == 3:
+                                brti_received.set()
+                            return json.dumps(
+                                {
+                                    "type": "cfbenchmarks_value",
+                                    "sid": 91,
+                                    "seq": self.idx - 1,
+                                    "msg": {
+                                        "index_id": "BRTI",
+                                        "data": json.dumps({"time": live_ms, "value": "46812.50", "avg_60s": "46810.00", "avg_60s_window_size": 60}),
+                                    },
+                                }
+                            )
+                        await stop_event.wait()
+                        return json.dumps({"type": "ok"})
+
+                    # L2 socket: generation 1 simulates a 15s-stale 400-frame backlog; generation 2 delivers a fresh real-time snapshot!
+                    self.idx += 1
+                    if self.idx == 1:
+                        return json.dumps({"type": "subscribed", "sid": 21, "msg": {"channel": "orderbook_delta"}})
+                    if self.idx == 2:
+                        return json.dumps({"type": "subscribed", "sid": 22, "msg": {"channel": "trade"}})
+                    if self.gen == 1:
+                        stale_ms = int(time.time() * 1000) - 15_000
+                        if self.idx == 3:
+                            return json.dumps(
+                                {
+                                    "type": "orderbook_snapshot",
+                                    "sid": 21,
+                                    "seq": 1,
+                                    "sending_ts_ms": stale_ms,
+                                    "msg": {"market_ticker": ticker, "yes_dollars_fp": [["0.5100", "100.00"]], "no_dollars_fp": [["0.4800", "100.00"]]},
+                                }
+                            )
+                        if self.idx <= 400:
+                            return json.dumps(
+                                {
+                                    "type": "orderbook_delta",
+                                    "sid": 21,
+                                    "seq": self.idx - 2,
+                                    "sending_ts_ms": stale_ms,
+                                    "msg": {"market_ticker": ticker, "side": "yes", "price_dollars": "0.5100", "delta_fp": "1.00"},
+                                }
+                            )
+                    else:
+                        fresh_ms = int(time.time() * 1000)
+                        if self.idx == 3:
+                            return json.dumps(
+                                {
+                                    "type": "orderbook_snapshot",
+                                    "sid": 21,
+                                    "seq": 1,
+                                    "sending_ts_ms": fresh_ms,
+                                    "msg": {"market_ticker": ticker, "yes_dollars_fp": [["0.5300", "120.00"]], "no_dollars_fp": [["0.4600", "120.00"]]},
+                                }
+                            )
+                        if self.idx == 4:
+                            l2_fresh_recovered.set()
+                    await stop_event.wait()
+                    return json.dumps({"type": "ok"})
+
+            monkeypatch.setattr(ws_mod, "_NoRedirectConnect", lambda *_a, **_kw: _FakeSocket())
+
+            async def _wait_goal() -> None:
+                await asyncio.wait_for(l2_fresh_recovered.wait(), timeout=2.0)
+                await asyncio.wait_for(brti_received.wait(), timeout=2.0)
+                for _ in range(20):
+                    cand = adapter.books.get(ticker)
+                    if cand is not None and cand.is_usable:
+                        recovered_book_holder["book"] = cand.immutable_copy()
+                        break
+                    await asyncio.sleep(0.01)
+                stop_event.set()
+
+            await asyncio.gather(adapter.run(stop_event, lambda: ticker), _wait_goal())
+
+        asyncio.run(_exercise())
+
+        brti_socks = [s for s in opened_sockets if s["channels"] == ["cfbenchmarks_value"]]
+        l2_socks = [s for s in opened_sockets if "orderbook_delta" in s["channels"]]
+        assert len(brti_socks) == 1, f"BRTI must run on 1 dedicated unbroken socket, got {opened_sockets}"
+        assert len(l2_socks) >= 2, f"Stale L2 socket must fast-forward reconnect without dropping BRTI socket, got {opened_sockets}"
+        bk = recovered_book_holder.get("book")
+        assert bk is not None and bk.is_usable
+        assert (int(time.time() * 1000) - int(bk.exchange_ts_ms or 0)) < 2500
+        assert adapter.latest_brti is not None and adapter.latest_brti["value"] == "46812.50"
+
+        # Verify raw JSONL files written via fast envelope splicer remain 100% valid JSON envelopes
+        for raw_jsonl in cfg.raw_dir.rglob("*.jsonl"):
+            for ln in raw_jsonl.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                parsed_env = json.loads(ln)
+                assert parsed_env["schema_version"] == 1
+                assert "ws_message" in parsed_env
     finally:
         raw.close()
         store.close()

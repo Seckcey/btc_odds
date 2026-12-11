@@ -211,7 +211,9 @@ def replay_market_window(
     trade_dts = [item[0] for item in parsed_trades]
     trailing_snaps: deque[tuple[str, OrderBookState]] = deque(maxlen=120)
 
-    for ts_utc, book in snapshots:
+    for snap_idx, (ts_utc, book) in enumerate(snapshots):
+        if snap_idx > 0 and snap_idx % 100 == 0:
+            time.sleep(0.001)
         ts_dt = parse_utc(ts_utc)
         assert ts_dt is not None
         if ts_dt >= close_dt:
@@ -474,10 +476,11 @@ def _raw_files_signature(raw_dir: Path, ticker: str) -> str:
 _REPLAY_CACHE_LOCK = threading.RLock()
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_json(path: Path, payload: dict[str, Any], *, compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    serialized = json.dumps(payload, separators=(",", ":")) if compact else json.dumps(payload, indent=2)
+    tmp.write_text(serialized, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -666,8 +669,8 @@ def run_recorded_l2_replay(
                     cache_dirty = True
                 del snaps, trades
                 uncached_processed += 1
-                if cache_path and cache_dirty and uncached_processed % 25 == 0:
-                    _atomic_write_json(cache_path, outcomes_cache)
+                if cache_path and cache_dirty and uncached_processed % 50 == 0:
+                    _atomic_write_json(cache_path, outcomes_cache, compact=True)
 
             market_valid = False
             for p_idx, cache_key in enumerate(keys):
@@ -697,7 +700,7 @@ def run_recorded_l2_replay(
         }
         if cache_path and summary_path:
             if cache_dirty or not cache_path.exists():
-                _atomic_write_json(cache_path, outcomes_cache)
+                _atomic_write_json(cache_path, outcomes_cache, compact=True)
             _atomic_write_json(summary_path, summary)
         return summary
 

@@ -177,10 +177,11 @@ def _specs_digest(specs: Sequence[WalkForwardPolicySpec]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_json(path: Path, payload: dict[str, Any], *, compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    serialized = json.dumps(payload, separators=(",", ":")) if compact else json.dumps(payload, indent=2)
+    tmp.write_text(serialized, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -259,7 +260,9 @@ def build_causal_window_ticks(
     max_no_bid = 0.0
     rows: list[dict[str, Any]] = []
 
-    for ts_utc, book in snapshots:
+    for snap_idx, (ts_utc, book) in enumerate(snapshots):
+        if snap_idx > 0 and snap_idx % 100 == 0:
+            time.sleep(0.001)
         ts_dt = parse_utc(ts_utc)
         if ts_dt is None or ts_dt >= close_dt:
             continue
@@ -886,7 +889,7 @@ def _run_walk_forward_study_unlocked(
 
     if cache_path and summary_path:
         if cache_dirty or not cache_path.exists():
-            _atomic_write_json(cache_path, wf_cache)
+            _atomic_write_json(cache_path, wf_cache, compact=True)
         _atomic_write_json(summary_path, public_summary)
 
     return {**public_summary, "analogue_records": analogue_records}

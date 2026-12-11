@@ -393,7 +393,9 @@ async function refresh() {
       ]);
     }
 
-    const startCash = 2500.0;
+    const startCash = (acct && acct.initial_cash_usd !== undefined)
+      ? Number(acct.initial_cash_usd)
+      : (isFairVal ? 2000.0 : 2500.0);
     const curCash = acct && acct.cash_balance_usd !== undefined ? Number(acct.cash_balance_usd) : startCash;
     const availCash = acct && acct.available_cash_usd !== undefined ? Number(acct.available_cash_usd) : curCash;
     const netPnl = (isFairVal && qg && qg.total_net_pnl_usd !== undefined)

@@ -11,12 +11,33 @@ from .time_utils import parse_utc
 
 
 MIN_PLAUSIBLE_EXCHANGE_TS_MS = 946_684_800_000  # 2000-01-01T00:00:00Z
+_VALIDATED_PRICE_CACHE: dict[str, Decimal] = {}
+
+
+def _fast_validate_price(raw_price: Any) -> Decimal:
+    if type(raw_price) is str:
+        cached = _VALIDATED_PRICE_CACHE.get(raw_price)
+        if cached is not None:
+            return cached
+        val = validate_price(raw_price)
+        if len(_VALIDATED_PRICE_CACHE) < 12000:
+            _VALIDATED_PRICE_CACHE[raw_price] = val
+        return val
+    return validate_price(raw_price)
 
 
 def _extract_ws_exchange_ts_ms(
     msg: dict[str, Any],
     envelope: dict[str, Any] | None = None,
 ) -> tuple[bool, int | None]:
+    if isinstance(msg, dict):
+        fast_ms = msg.get("ts_ms")
+        if type(fast_ms) is int and fast_ms >= MIN_PLAUSIBLE_EXCHANGE_TS_MS:
+            return True, fast_ms
+    if isinstance(envelope, dict):
+        fast_env_ms = envelope.get("sending_ts_ms")
+        if type(fast_env_ms) is int and fast_env_ms >= MIN_PLAUSIBLE_EXCHANGE_TS_MS:
+            return True, fast_env_ms
     sources = (msg, envelope) if isinstance(envelope, dict) else (msg,)
     for src in sources:
         for ms_key in ("ts_ms", "sending_ts_ms", "timestamp_ms"):
@@ -93,7 +114,7 @@ class OrderBookState:
                 self.invalid_levels_count += 1
                 continue
             try:
-                price = validate_price(entry[0])
+                price = _fast_validate_price(entry[0])
                 size = validate_quantity(entry[1])
             except ValueError:
                 self.invalid_levels_count += 1
@@ -181,7 +202,7 @@ class OrderBookState:
 
         side = msg.get("side")
         side_map = self._side_map(str(side))
-        price = validate_price(msg["price_dollars"])
+        price = _fast_validate_price(msg["price_dollars"])
         delta = to_decimal(msg["delta_fp"])
         new_size = side_map.get(price, ZERO) + delta
         if new_size < ZERO:
