@@ -31,3 +31,6 @@ venv/
 dist/
 build/
 *.egg-info/
+
+# Local raw source artwork staging (optimized web assets live in src/kalshi_btc_lab/static/)
+branding/

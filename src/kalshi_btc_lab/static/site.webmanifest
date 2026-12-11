@@ -1,0 +1,27 @@
+{
+  "name": "Apex Odds — Kalshi KXBTC15M Research Lab",
+  "short_name": "Apex Odds",
+  "description": "Practice-only Kalshi KXBTC15M 15-minute Bitcoin fair-value research console.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1018",
+  "theme_color": "#0b1018",
+  "icons": [
+    {
+      "src": "/static/favicon-32.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

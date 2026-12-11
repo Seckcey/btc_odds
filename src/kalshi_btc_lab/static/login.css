@@ -1,10 +1,14 @@
 :root {
-  --bg: #0b1018;
-  --panel: #121a26;
-  --border: #233044;
-  --text: #e6edf5;
-  --muted: #8ea0b8;
-  --accent: #38bdf8;
+  --bg: #080e1a;
+  --panel: #0f1726;
+  --border: #22334d;
+  --text: #eaf1f8;
+  --muted: #93a6bf;
+  --cyan: #24c6f9;
+  --gold: #e5a93c;
+  --good-bg: #062b19;
+  --good-border: #176b3b;
+  --good-text: #86efac;
   --bad-bg: #2a1115;
   --bad-border: #991b1b;
   --bad-text: #fca5a5;
@@ -25,21 +29,47 @@ body {
 }
 .login-card {
   width: 100%;
-  max-width: 390px;
+  max-width: 440px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 26px;
+  overflow: hidden;
+}
+.login-hero {
+  background: #0b1325;
+  border-bottom: 1px solid var(--border);
+  line-height: 0;
+}
+.login-hero img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.login-body {
+  padding: 24px;
+}
+.safety-pill {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--good-text);
+  background: var(--good-bg);
+  border: 1px solid var(--good-border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  margin-bottom: 12px;
 }
 h1 {
-  margin: 0 0 6px 0;
-  font-size: 19px;
+  margin: 0 0 4px 0;
+  font-size: 21px;
+  letter-spacing: 0.2px;
 }
 .subtitle {
   margin: 0 0 18px 0;
   color: var(--muted);
   font-size: 13px;
-  font-family: var(--mono);
 }
 .error-banner {
   background: var(--bad-bg);
@@ -61,33 +91,35 @@ input[type="text"],
 input[type="password"] {
   width: 100%;
   padding: 10px 12px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   border-radius: 6px;
   border: 1px solid var(--border);
-  background: #0a0f17;
+  background: #080d16;
   color: var(--text);
   font-size: 14px;
 }
-input:focus {
-  outline: none;
-  border-color: var(--accent);
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+  border-color: var(--cyan);
 }
 button {
   width: 100%;
-  padding: 10px 14px;
+  padding: 11px 14px;
   border: 0;
   border-radius: 6px;
-  background: var(--accent);
-  color: #06131f;
+  background: var(--cyan);
+  color: #041320;
   font-weight: 700;
   font-size: 14px;
   cursor: pointer;
 }
 button:hover {
-  filter: brightness(1.06);
+  filter: brightness(1.07);
 }
 .footer-note {
-  margin-top: 14px;
+  margin: 16px 0 0 0;
   font-size: 12px;
   color: var(--muted);
   text-align: center;

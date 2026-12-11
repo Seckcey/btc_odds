@@ -17,6 +17,105 @@ function kvHtml(rows) {
     .join("");
 }
 
+function fmtTimeLeft(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return "--";
+  const s = Math.max(0, Math.round(Number(sec)));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return mins > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s left` : `${rem}s left`;
+}
+
+function setPill(id, text, tone) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.className = `pill-state ${tone}`;
+}
+
+function explainBotState(ld, pol, qg, secToClose) {
+  if (pol && pol.safety_gate_blocked) {
+    return {
+      pill: ["Safety Paused", "bad"],
+      headline: "Safety brake is on — practice trading is paused until you review the results.",
+    };
+  }
+  if (qg && qg.harm_stop_triggered) {
+    return {
+      pill: ["Safety Stop", "bad"],
+      headline: "Early 3-loss safety brake tripped — practice trading stopped automatically to protect you.",
+    };
+  }
+  if (!ld) {
+    return {
+      pill: ["Warming Up", "info"],
+      headline: "Connected and watching the live market — waiting for the next evaluation tick.",
+    };
+  }
+  const act = String(ld.action || "WAIT").toUpperCase();
+  const side = ld.side ? String(ld.side).toUpperCase() : "";
+  const reason = String(ld.skip_reason || "");
+
+  if (act === "ENTER") {
+    return {
+      pill: [`Entered ${side}`, "good"],
+      headline: `Placed a practice ${side} trade — holding toward $0-fee settlement at the bell.`,
+    };
+  }
+  if (act === "EXIT") {
+    return {
+      pill: [`Cashed Out ${side}`, "good"],
+      headline: `Cashing out ${side} early — a buyer bid above fair value even after the exit fee.`,
+    };
+  }
+  if (act === "HOLD") {
+    return {
+      pill: [`Holding ${side}`, "good"],
+      headline: `Holding open ${side} practice position — waiting for $0-fee settlement (or an overpriced early buyer).`,
+    };
+  }
+
+  const map = {
+    fee_multiplier_not_loaded: "Confirming Kalshi's official fee rate before considering any trade.",
+    macro_blackout_window: "Standing aside during a scheduled major US economic news window (CPI, Fed, or Jobs report).",
+    max_entries_per_window_reached: "Already finished our 1 allowed practice trade for this 15-minute round — waiting for the next round.",
+    active_order_already_pending: "An order is already in flight for this 15-minute round.",
+    stale_or_non_ws_orderbook: "Waiting for a fresh real-time WebSocket order-book quote.",
+    unusable_or_gapped_orderbook: "Skipping a gapped or crossed quote until the order book stabilizes.",
+    missing_or_stale_brti: "Waiting for fresh 1-second Bitcoin settlement price ticks (BRTI).",
+    insufficient_brti_window: "Collecting a full 60-second window of 1-second Bitcoin ticks before trading.",
+    recent_5s_brti_jump_shock: "Standing aside — Bitcoin jumped sharply in the last 5 seconds.",
+    waiting_for_late_window: "Watching quietly — waiting for the final 60-second settlement window when ticks begin locking in.",
+    waiting_for_theta_zone: "Watching quietly — waiting for the final 60-second settlement window when ticks begin locking in.",
+    outside_entry_time_window: "Watching quietly — waiting for the final 60-second settlement window when ticks begin locking in.",
+    insufficient_locked_settlement_ticks: "Final minute has started — waiting for enough 1-second Bitcoin ticks to lock into the settlement average.",
+    too_close_to_settlement_close: "Final few seconds before expiration — too close to the bell for new entries.",
+    ask_outside_fair_value_band: "Contract price is outside our $0.85–$0.98 target range — keeping practice cash on the sidelines.",
+    outside_selective_price_band: "Contract price is outside our target price zone — keeping practice cash on the sidelines.",
+    insufficient_fair_value_edge: "Final-minute odds are too expensive right now — no clear discount after fees, so we pass.",
+    insufficient_ask_depth: "Not enough contracts offered at the best price — skipping thin order book.",
+    insufficient_available_cash: "Waiting for practice cash to free up before opening a new position.",
+  };
+  for (const [key, plain] of Object.entries(map)) {
+    if (reason.includes(key)) {
+      const inFinalMin = secToClose !== null && secToClose !== undefined && secToClose > 0 && secToClose <= 60;
+      return {
+        pill: [inFinalMin ? "Checking Odds" : "Standing Aside", inFinalMin ? "warn" : "info"],
+        headline: plain,
+      };
+    }
+  }
+  if (!reason) {
+    return {
+      pill: ["Watching", "info"],
+      headline: "Watching the current 15-minute Bitcoin round for a mispriced final-minute setup.",
+    };
+  }
+  return {
+    pill: ["Standing Aside", "info"],
+    headline: `Passing right now (${reason.replace(/_/g, " ")}).`,
+  };
+}
+
 async function refresh() {
   try {
     const res = await fetch("/api/status", { cache: "no-store", credentials: "same-origin" });
@@ -226,6 +325,137 @@ async function refresh() {
       bandRow,
       exitRow,
     ]);
+
+    // Populate Plain-English "At a Glance" summary cards
+    const secLeft = mk && mk.seconds_to_close !== null && mk.seconds_to_close !== undefined ? Number(mk.seconds_to_close) : null;
+    const allFeedsGreen = Boolean(c.running && wsConnected && brtiLive);
+    setPill(
+      "glance-feeds-pill",
+      allFeedsGreen ? "All Feeds Live" : (c.running ? "Partial / Warming" : "Poller Idle"),
+      allFeedsGreen ? "good" : "warn"
+    );
+    const feedsLead = document.getElementById("glance-feeds-lead");
+    if (feedsLead) {
+      feedsLead.textContent = allFeedsGreen
+        ? "Connected live to Kalshi's order book and the 1-second Bitcoin settlement price feed."
+        : (wsConnected
+            ? "WebSocket connected; waiting for fresh 1-second Bitcoin ticks."
+            : "Running on 2-second REST audit poller while WebSocket reconnects or warms up.");
+    }
+    let plainGap = "--";
+    if (brti && brti.vs_strike_dollars !== null && brti.vs_strike_dollars !== undefined) {
+      const diff = Number(brti.vs_strike_dollars);
+      const aheadSide = brti.currently_in_the_money || (diff >= 0 ? "YES" : "NO");
+      plainGap = `${aheadSide} leads by $${Math.abs(diff).toFixed(2)}`;
+    }
+    const feedsKvEl = document.getElementById("glance-feeds-kv");
+    if (feedsKvEl) {
+      feedsKvEl.innerHTML = kvHtml([
+        ["Real-Money Lock", "Practice Only ($0 at risk)", "ok"],
+        ["Current 15m Round", mk ? `${mk.close_time_local} (${fmtTimeLeft(secLeft)})` : "Waiting for open round"],
+        ["Bitcoin Price (1s BRTI)", brti && brti.value !== null && brti.value !== undefined ? `$${Number(brti.value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "--"],
+        ["Line to Beat (Strike)", mk && mk.floor_strike !== null ? `$${Number(mk.floor_strike).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "--"],
+        ["Who Is Ahead Right Now", plainGap, brti && brti.currently_in_the_money === "YES" ? "ok" : "warn-text"],
+      ]);
+    }
+
+    const botExp = explainBotState(ld, pol, qg, secLeft);
+    setPill("glance-bot-pill", botExp.pill[0], botExp.pill[1]);
+    const botHeadlineEl = document.getElementById("glance-bot-headline");
+    if (botHeadlineEl) {
+      botHeadlineEl.textContent = botExp.headline;
+    }
+    const lockedTicks = (secLeft !== null && secLeft <= 60 && secLeft >= 0)
+      ? Math.min(60, Math.max(0, Math.floor(60 - secLeft)))
+      : 0;
+    const lockMeter = document.getElementById("glance-lock-meter");
+    if (lockMeter) {
+      lockMeter.value = lockedTicks;
+    }
+    const lockCount = document.getElementById("glance-lock-count");
+    if (lockCount) {
+      lockCount.textContent = (secLeft !== null && secLeft > 60)
+        ? `Starts at 60s left (${fmtTimeLeft(secLeft - 60)} to lock)`
+        : `${lockedTicks} / 60 ticks locked`;
+    }
+    const botKvEl = document.getElementById("glance-bot-kv");
+    if (botKvEl) {
+      const edgePct = ld && ld.expected_net_return !== null && ld.expected_net_return !== undefined
+        ? `${(Number(ld.expected_net_return) * 100).toFixed(2)}%`
+        : "--";
+      botKvEl.innerHTML = kvHtml([
+        ["Entry Window", "Final 60s only (25 to 57 ticks locked)"],
+        ["Target Price Zone", pol && pol.min_entry_ask ? `$${pol.min_entry_ask} to $${pol.max_entry_ask}` : "$0.85 to $0.98"],
+        ["Cash-Out Rule", "Hold for $0 settlement fee, or sell early if overpaid"],
+        ["Latest Estimated Edge", edgePct],
+      ]);
+    }
+
+    const startCash = 2500.0;
+    const curCash = acct && acct.cash_balance_usd !== undefined ? Number(acct.cash_balance_usd) : startCash;
+    const availCash = acct && acct.available_cash_usd !== undefined ? Number(acct.available_cash_usd) : curCash;
+    const netPnl = (isFairVal && qg && qg.total_net_pnl_usd !== undefined)
+      ? Number(qg.total_net_pnl_usd)
+      : (curCash - startCash);
+    const pnlSign = netPnl > 0 ? "+" : (netPnl < 0 ? "-" : "");
+    const netPnlEl = document.getElementById("glance-net-pnl");
+    if (netPnlEl) {
+      netPnlEl.textContent = `${pnlSign}$${Math.abs(netPnl).toFixed(2)}`;
+      netPnlEl.className = `hero-metric-value mono ${netPnl > 0 ? "ok" : (netPnl < 0 ? "bad-text" : "")}`;
+    }
+    const totalEps = isFairVal && qg ? Number(qg.episodes || 0) : Number(cnt.completed_position_episodes || 0);
+    const lossEps = isFairVal && qg ? Number(qg.losses || 0) : 0;
+    const winEps = Math.max(0, totalEps - lossEps);
+    const scoreKvEl = document.getElementById("glance-scorecard-kv");
+    if (scoreKvEl) {
+      scoreKvEl.innerHTML = kvHtml([
+        ["Starting Practice Cash", `$${startCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
+        ["Current Practice Cash", `$${curCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
+        ["Available to Trade", `$${availCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
+        ["Finished Practice Trades", isFairVal && qg ? `${totalEps} (${winEps} wins / ${lossEps} losses)` : `${totalEps} completed`],
+        ["Open Practice Positions", acct ? String(acct.open_episodes_count || 0) : "0"],
+      ]);
+    }
+
+    const daysDone = isFairVal && qg ? Number(qg.distinct_utc_days || 0) : 0;
+    const first100Losses = isFairVal && qg ? Number(qg.first_100_losses !== undefined ? qg.first_100_losses : (qg.losses || 0)) : 0;
+    const brakeMax = pol && pol.max_harm_losses_first_100 ? Number(pol.max_harm_losses_first_100) : 3;
+    const brakeTripped = Boolean((pol && pol.safety_gate_blocked) || (qg && qg.harm_stop_triggered));
+    const isQualified = Boolean(isFairVal && qg && qg.qualified && !brakeTripped);
+    setPill(
+      "glance-proof-pill",
+      brakeTripped ? "Brake Stopped" : (isQualified ? "Ready for Review" : "Collecting Proof"),
+      brakeTripped ? "bad" : (isQualified ? "good" : "info")
+    );
+    const proofLead = document.getElementById("glance-proof-lead");
+    if (proofLead) {
+      proofLead.textContent = brakeTripped
+        ? "The safety brake stopped new practice trades because losses hit the early limit."
+        : (isQualified
+            ? "30-day practice proof passed — ready for manual human review (auto-live remains permanently off)."
+            : "Proving whether final-minute fair-value trades stay profitable after fees across 30 separate days.");
+    }
+    const daysMeter = document.getElementById("glance-days-meter");
+    if (daysMeter) daysMeter.value = Math.min(30, Math.max(0, daysDone));
+    const daysCount = document.getElementById("glance-days-count");
+    if (daysCount) daysCount.textContent = `${daysDone} / 30 days`;
+
+    const brakeMeter = document.getElementById("glance-brake-meter");
+    if (brakeMeter) {
+      brakeMeter.max = brakeMax;
+      brakeMeter.value = Math.min(brakeMax, Math.max(0, first100Losses));
+    }
+    const brakeCount = document.getElementById("glance-brake-count");
+    if (brakeCount) brakeCount.textContent = `${first100Losses} / ${brakeMax} losses`;
+
+    const proofKvEl = document.getElementById("glance-proof-kv");
+    if (proofKvEl) {
+      proofKvEl.innerHTML = kvHtml([
+        ["Early Safety Brake", brakeTripped ? "TRIPPED (Paused)" : "Armed & Safe", brakeTripped ? "bad-text" : "ok"],
+        ["Auto-Switch to Real Money", "Permanently Off (Human Only)", "ok"],
+        ["Single-Day Profit Cap", qg && qg.max_day_pnl_share !== undefined ? `${(Number(qg.max_day_pnl_share) * 100).toFixed(1)}% (needs <= 20%)` : "Needs <= 20% from 1 day"],
+      ]);
+    }
 
     const h = d.historical_provenance;
     const p = d.parquet_analytics;

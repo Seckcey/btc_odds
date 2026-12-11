@@ -194,9 +194,11 @@ def test_browser_favicon_and_multitab_login_do_not_clobber_csrf_cookie(tmp_path:
         assert tab1.status_code == 200
         csrf_tab1 = _extract_csrf(tab1.data)
 
-        # Chrome automatic /favicon.ico fetch must not 302 -> /login or overwrite CSRF cookie
+        # Chrome automatic /favicon.ico fetch must serve real icon (200) and never 302 -> /login or overwrite CSRF cookie
         fav = client.get("/favicon.ico")
-        assert fav.status_code == 204
+        assert fav.status_code == 200
+        assert fav.data[:4] == b"\x00\x00\x01\x00"
+        assert "Set-Cookie" not in fav.headers
 
         # Opening /login in a second tab must not invalidate tab 1's CSRF token
         tab2 = client.get("/login")
@@ -373,5 +375,62 @@ def test_dynamic_trusted_proxy_lazy_dns_handles_caddy_starting_after_collector_h
             environ_base={"REMOTE_ADDR": "198.51.100.88"},
         )
         assert store.count_recent_failed_logins("198.51.100.88", 0) == 1
+    finally:
+        store.close()
+
+
+def test_apex_odds_branding_public_assets_plain_english_cards_and_csp(tmp_path: Path) -> None:
+    """Verifies Apex Odds icons/banners, unauthenticated login asset allowlist, plain-English 'At a Glance' cards, and strict zero-inline CSP."""
+    cfg, store, app = _make_auth_app(tmp_path)
+    try:
+        client = app.test_client()
+
+        # Public brand assets needed on /login load unauthenticated, while /static/dashboard.js stays auth-gated
+        for pub_path in (
+            "/favicon.ico",
+            "/static/favicon-32.png",
+            "/static/apple-touch-icon.png",
+            "/static/icon-192.png",
+            "/static/apex-mark.webp",
+            "/static/apex-banner.webp",
+            "/static/site.webmanifest",
+        ):
+            r_pub = client.get(pub_path)
+            assert r_pub.status_code == 200, f"expected 200 on {pub_path}, got {r_pub.status_code}"
+            assert len(r_pub.data) > 50
+            r_pub.close()
+
+        r_priv_js = client.get("/static/dashboard.js")
+        assert r_priv_js.status_code == 302
+
+        login_res = client.get("/login")
+        login_html = login_res.get_data(as_text=True)
+        assert "Apex Odds" in login_html
+        assert "/static/apex-banner.webp" in login_html
+        assert "/static/apple-touch-icon.png" in login_html
+        assert "style=" not in login_html
+
+        csrf = _extract_csrf(login_res.data)
+        ok = client.post(
+            "/login",
+            data={"username": "admin", "password": "correct-horse-battery-staple-99", "csrf_token": csrf},
+        )
+        assert ok.status_code == 302
+
+        dash_res = client.get("/")
+        assert dash_res.status_code == 200
+        csp = dash_res.headers.get("Content-Security-Policy", "")
+        assert "'unsafe-inline'" not in csp
+        assert "manifest-src 'self'" in csp
+        dash_html = dash_res.get_data(as_text=True)
+        assert "Apex Odds" in dash_html
+        assert "Kalshi KXBTC15M Research Lab" in dash_html
+        assert "/static/apex-mark.webp" in dash_html
+        assert "/static/apex-banner.webp" in dash_html
+        assert "glance-feeds-kv" in dash_html
+        assert "glance-bot-headline" in dash_html
+        assert "glance-scorecard-kv" in dash_html
+        assert "glance-proof-kv" in dash_html
+        assert "style=" not in dash_html
     finally:
         store.close()

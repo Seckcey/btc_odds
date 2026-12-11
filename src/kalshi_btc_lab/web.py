@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any
 
-from flask import Flask, Response, g, jsonify, redirect, render_template_string, request
+from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 from waitress.proxy_headers import proxy_headers_middleware
 
@@ -35,147 +35,272 @@ CSP_HEADER = (
     "script-src 'self'; "
     "style-src 'self'; "
     "img-src 'self' data:; "
+    "manifest-src 'self'; "
     "connect-src 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
     "form-action 'self'"
 )
 
-LOGIN_HTML = """<!DOCTYPE html>
+PUBLIC_AUTH_PATHS = frozenset(
+    {
+        "/healthz",
+        "/login",
+        "/favicon.ico",
+        "/static/login.css",
+        "/static/favicon.ico",
+        "/static/favicon-32.png",
+        "/static/apple-touch-icon.png",
+        "/static/icon-192.png",
+        "/static/apex-mark.webp",
+        "/static/apex-banner.webp",
+        "/static/site.webmanifest",
+    }
+)
+
+HEAD_BRAND_LINKS = """<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/site.webmanifest">
+<meta name="theme-color" content="#0b1018">"""
+
+LOGIN_HTML = (
+    """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign In — Kalshi KXBTC15M Research Lab</title>
+<title>Sign In — Apex Odds · Kalshi KXBTC15M Research Lab</title>
+"""
+    + HEAD_BRAND_LINKS
+    + """
 <link rel="stylesheet" href="/static/login.css">
 </head>
 <body>
   <main class="login-card">
-    <h1>Kalshi KXBTC15M Lab</h1>
-    <p class="subtitle">PAPER / READ-ONLY RESEARCH CONSOLE</p>
-    {% if error_message %}
-    <div class="error-banner">{{ error_message }}</div>
-    {% endif %}
-    <form method="post" action="/login" autocomplete="off">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label for="username">Username</label>
-      <input id="username" name="username" type="text" required autofocus autocomplete="username">
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" required autocomplete="current-password">
-      <button type="submit">Sign In</button>
-    </form>
-    <p class="footer-note">Authorized access only.</p>
+    <div class="login-hero">
+      <img src="/static/apex-banner.webp" alt="Apex Odds Bitcoin 15-Minute Research Console" width="640" height="274">
+    </div>
+    <div class="login-body">
+      <div class="safety-pill">PRACTICE MODE · $0 REAL MONEY AT RISK</div>
+      <h1>Apex Odds Sign In</h1>
+      <p class="subtitle">Kalshi KXBTC15M 15-Minute Bitcoin Console</p>
+      {% if error_message %}
+      <div class="error-banner" role="alert">{{ error_message }}</div>
+      {% endif %}
+      <form method="post" action="/login" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" required autofocus autocomplete="username">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password">
+        <button type="submit">Sign In to Apex Odds</button>
+      </form>
+      <p class="footer-note">Authorized read-only research access only.</p>
+    </div>
   </main>
 </body>
 </html>
 """
+)
 
-DASHBOARD_HTML = """<!DOCTYPE html>
+DASHBOARD_HTML = (
+    """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kalshi KXBTC15M Research Lab</title>
+<title>Apex Odds — Kalshi KXBTC15M Research Lab</title>
+"""
+    + HEAD_BRAND_LINKS
+    + """
 <link rel="stylesheet" href="/static/dashboard.css">
 </head>
 <body>
-<header>
-  <div>
-    <h1>Kalshi KXBTC15M Research Lab</h1>
-    <div class="muted mono" id="clock-line">Loading telemetry...</div>
+<header class="hero-header">
+  <div class="brand-identity">
+    <img class="brand-mark" src="/static/apex-mark.webp" alt="Apex Odds emblem" width="64" height="64">
+    <div class="brand-copy">
+      <div class="brand-title-row">
+        <h1>Apex Odds</h1>
+        <span class="brand-pill">Kalshi KXBTC15M Research Lab</span>
+      </div>
+      <div class="brand-tagline">Plain-English 15-Minute Bitcoin Settlement Monitor · Practice Money Only ($0 Real Money at Risk)</div>
+      <div class="muted mono" id="clock-line">Loading live clock and connection status...</div>
+    </div>
   </div>
-  <div class="header-actions">
-    <div class="badges" id="status-badges"></div>
-    {% if auth_enabled %}
-    <form method="post" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn-signout">Sign Out ({{ username }})</button>
-    </form>
-    {% endif %}
+  <div class="header-right">
+    <img class="brand-banner" src="/static/apex-banner.webp" alt="" aria-hidden="true" width="260" height="111">
+    <div class="header-actions">
+      <div class="badges" id="status-badges"></div>
+      {% if auth_enabled %}
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-signout">Sign Out ({{ username }})</button>
+      </form>
+      {% endif %}
+    </div>
   </div>
 </header>
 
-<div class="grid">
-  <section class="card">
-    <h2>Active 15m Contract <span class="tag" id="active-source-tag">MEASURED (REST + BRTI)</span></h2>
-    <div class="kv" id="active-market-kv"></div>
-  </section>
+<section class="glance-section" aria-label="Plain-English Summary">
+  <div class="section-heading">
+    <h2>At a Glance — Plain-English Live Summary</h2>
+    <span class="muted">Refreshes every 3 seconds · Raw math and audit tables are right below</span>
+  </div>
+  <div class="glance-grid">
+    <article class="card glance-card">
+      <div class="glance-top">
+        <h3>1. Live Feeds &amp; Current Round</h3>
+        <span class="pill-state info" id="glance-feeds-pill">Checking...</span>
+      </div>
+      <p class="glance-lead" id="glance-feeds-lead">Checking Kalshi order book and 1-second Bitcoin price stream...</p>
+      <div class="kv" id="glance-feeds-kv"></div>
+    </article>
 
-  <section class="card">
-    <h2>Collection Health &amp; Freshness <span class="tag">MEASURED</span></h2>
-    <div class="kv" id="health-kv"></div>
-    <div class="notice">
-      <strong id="limitations-heading">Collection Stream Notes:</strong>
-      <ul id="limitations-list"></ul>
+    <article class="card glance-card">
+      <div class="glance-top">
+        <h3>2. What the Bot Is Doing &amp; Why</h3>
+        <span class="pill-state info" id="glance-bot-pill">Watching</span>
+      </div>
+      <p class="glance-headline" id="glance-bot-headline">Waiting for first live evaluation...</p>
+      <div class="meter-block">
+        <div class="meter-labels">
+          <span id="glance-lock-label">Final-Minute Settlement Lock</span>
+          <span class="mono" id="glance-lock-count">0 / 60 ticks</span>
+        </div>
+        <progress class="meter" id="glance-lock-meter" max="60" value="0"></progress>
+      </div>
+      <div class="kv" id="glance-bot-kv"></div>
+    </article>
+
+    <article class="card glance-card">
+      <div class="glance-top">
+        <h3>3. Practice Money Scorecard</h3>
+        <span class="pill-state good" id="glance-scorecard-pill">$0 Real Risk</span>
+      </div>
+      <div class="hero-metric">
+        <span class="hero-metric-label">Practice Net Profit / Loss</span>
+        <span class="hero-metric-value mono" id="glance-net-pnl">$0.00</span>
+      </div>
+      <div class="kv" id="glance-scorecard-kv"></div>
+    </article>
+
+    <article class="card glance-card">
+      <div class="glance-top">
+        <h3>4. 30-Day Proof &amp; Safety Brake</h3>
+        <span class="pill-state good" id="glance-proof-pill">Protected</span>
+      </div>
+      <p class="glance-lead" id="glance-proof-lead">Collecting 30 separate days of live practice results before any real-money decision.</p>
+      <div class="meter-block">
+        <div class="meter-labels">
+          <span>30-Day Proof Calendar</span>
+          <span class="mono" id="glance-days-count">0 / 30 days</span>
+        </div>
+        <progress class="meter" id="glance-days-meter" max="30" value="0"></progress>
+      </div>
+      <div class="meter-block">
+        <div class="meter-labels">
+          <span>Early Safety Brake (Stops at 3 Losses in First 100)</span>
+          <span class="mono" id="glance-brake-count">0 / 3 losses</span>
+        </div>
+        <progress class="meter meter-warn" id="glance-brake-meter" max="3" value="0"></progress>
+      </div>
+      <div class="kv" id="glance-proof-kv"></div>
+    </article>
+  </div>
+</section>
+
+<details class="tech-drawer" open>
+  <summary class="tech-summary">
+    <span>Detailed Engineering &amp; Audit Telemetry (Order Book, Fee Friction, L2 Replay, Walk-Forward &amp; Storage)</span>
+    <span class="tag">CLICK TO COLLAPSE / EXPAND</span>
+  </summary>
+  <div class="tech-body">
+    <div class="grid">
+      <section class="card">
+        <h2>Active 15m Contract <span class="tag" id="active-source-tag">MEASURED (REST + BRTI)</span></h2>
+        <div class="kv" id="active-market-kv"></div>
+      </section>
+
+      <section class="card">
+        <h2>Collection Health &amp; Freshness <span class="tag">MEASURED</span></h2>
+        <div class="kv" id="health-kv"></div>
+        <div class="notice">
+          <strong id="limitations-heading">Collection Stream Notes:</strong>
+          <ul id="limitations-list"></ul>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Live +3% Net Target Friction (100 Contracts) <span class="tag">HYPOTHETICAL ARITHMETIC</span></h2>
+        <div id="friction-table-wrap"></div>
+      </section>
+
+      <section class="card">
+        <h2>Sample Integrity Counters <span class="tag">SEPARATED COUNTS</span></h2>
+        <div class="kv" id="counters-kv"></div>
+        <div class="muted note-sub">
+          Evaluations, orders, fills, contracts, completed episodes, and distinct markets are always tracked independently.
+        </div>
+      </section>
     </div>
-  </section>
 
-  <section class="card">
-    <h2>Live +3% Net Target Friction (100 Contracts) <span class="tag">HYPOTHETICAL ARITHMETIC</span></h2>
-    <div id="friction-table-wrap"></div>
-  </section>
+    <div class="grid">
+      <section class="card">
+        <h2>Coordinator &amp; Shadow Paper Policy <span class="tag" id="coord-phase-tag">SHADOW PAPER</span></h2>
+        <div class="kv" id="coordinator-kv"></div>
+      </section>
 
-  <section class="card">
-    <h2>Sample Integrity Counters <span class="tag">SEPARATED COUNTS</span></h2>
-    <div class="kv" id="counters-kv"></div>
-    <div class="muted note-sub">
-      Evaluations, orders, fills, contracts, completed episodes, and distinct markets are always tracked independently.
+      <section class="card">
+        <h2>Recorded L2 First-Passage Replay <span class="tag">PHASE B EMPIRICAL</span></h2>
+        <div id="replay-wrap"><div class="muted">Loading L2 replay summary...</div></div>
+      </section>
     </div>
-  </section>
-</div>
 
-<div class="grid">
-  <section class="card">
-    <h2>Coordinator &amp; Shadow Paper Policy <span class="tag" id="coord-phase-tag">SHADOW PAPER</span></h2>
-    <div class="kv" id="coordinator-kv"></div>
-  </section>
+    <div class="grid">
+      <section class="card">
+        <h2>Walk-Forward Out-of-Sample &amp; Holdout Verdict <span class="tag">60 / 20 / 20 CHRONOLOGICAL</span></h2>
+        <div id="walk-forward-wrap"><div class="muted">Loading walk-forward splits...</div></div>
+      </section>
 
-  <section class="card">
-    <h2>Recorded L2 First-Passage Replay <span class="tag">PHASE B EMPIRICAL</span></h2>
-    <div id="replay-wrap"><div class="muted">Loading L2 replay summary...</div></div>
-  </section>
-</div>
+      <section class="card">
+        <h2>Price-Zone &amp; Quiet-Moment Edge Discovery <span class="tag">FEE CURVE + VOLATILITY</span></h2>
+        <div id="zone-diag-wrap"><div class="muted">Loading zone &amp; volatility diagnostics...</div></div>
+      </section>
+    </div>
 
-<div class="grid">
-  <section class="card">
-    <h2>Walk-Forward Out-of-Sample &amp; Holdout Verdict <span class="tag">60 / 20 / 20 CHRONOLOGICAL</span></h2>
-    <div id="walk-forward-wrap"><div class="muted">Loading walk-forward splits...</div></div>
-  </section>
+    <div class="grid">
+      <section class="card">
+        <h2>Historical Import &amp; Storage Audit <span class="tag">PROVENANCE + PARQUET</span></h2>
+        <div class="kv" id="historical-kv"></div>
+      </section>
 
-  <section class="card">
-    <h2>Price-Zone &amp; Quiet-Moment Edge Discovery <span class="tag">FEE CURVE + VOLATILITY</span></h2>
-    <div id="zone-diag-wrap"><div class="muted">Loading zone &amp; volatility diagnostics...</div></div>
-  </section>
-</div>
+      <section class="card">
+        <h2>Recent Public Trades <span class="tag">DEDUPLICATED TAPE</span></h2>
+        <div id="trades-wrap"></div>
+      </section>
+    </div>
 
-<div class="grid">
-  <section class="card">
-    <h2>Historical Import &amp; Storage Audit <span class="tag">PROVENANCE + PARQUET</span></h2>
-    <div class="kv" id="historical-kv"></div>
-  </section>
+    <div class="grid">
+      <section class="card">
+        <h2>Recent Settled KXBTC15M Windows <span class="tag">OFFICIAL OUTCOMES</span></h2>
+        <div id="settled-wrap"></div>
+      </section>
 
-  <section class="card">
-    <h2>Recent Public Trades <span class="tag">DEDUPLICATED TAPE</span></h2>
-    <div id="trades-wrap"></div>
-  </section>
-</div>
-
-<div class="grid">
-  <section class="card">
-    <h2>Recent Settled KXBTC15M Windows <span class="tag">OFFICIAL OUTCOMES</span></h2>
-    <div id="settled-wrap"></div>
-  </section>
-
-  <section class="card">
-    <h2>Recent Data-Health &amp; Rotation Events <span class="tag">AUDIT LOG</span></h2>
-    <div id="events-wrap"></div>
-  </section>
-</div>
+      <section class="card">
+        <h2>Recent Data-Health &amp; Rotation Events <span class="tag">AUDIT LOG</span></h2>
+        <div id="events-wrap"></div>
+      </section>
+    </div>
+  </div>
+</details>
 
 <script src="/static/dashboard.js" defer></script>
 </body>
 </html>
 """
+)
 
 
 class _StrictFiniteJSONProvider(DefaultJSONProvider):
@@ -571,7 +696,7 @@ def create_app(
         g.auth_session = None
         if not config.auth_enabled:
             return None
-        if request.path in ("/healthz", "/login", "/static/login.css", "/favicon.ico"):
+        if request.path in PUBLIC_AUTH_PATHS:
             return None
         session = auth_manager.verify_session(request.cookies.get(SESSION_COOKIE_NAME))
         if session is not None:
@@ -596,7 +721,8 @@ def create_app(
 
     @app.get("/favicon.ico")
     def favicon() -> Response:
-        return Response("", status=204, mimetype="image/x-icon")
+        assert app.static_folder is not None
+        return send_from_directory(app.static_folder, "favicon.ico", mimetype="image/x-icon")
 
     @app.get("/login")
     def login_get() -> Response:
