@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 import hmac
+import ipaddress
 import secrets
+import socket
+import threading
 import time
 from typing import Any
 
 from flask import Flask, Response, g, jsonify, redirect, render_template_string, request
+from flask.json.provider import DefaultJSONProvider
+from waitress.proxy_headers import proxy_headers_middleware
 
 from .analytics import ParquetAnalytics
 from .auth import (
@@ -121,7 +126,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 <div class="grid">
   <section class="card">
-    <h2>Coordinator &amp; Shadow Paper Policy <span class="tag">PHASE C SELECTIVE</span></h2>
+    <h2>Coordinator &amp; Shadow Paper Policy <span class="tag" id="coord-phase-tag">SHADOW PAPER</span></h2>
     <div class="kv" id="coordinator-kv"></div>
   </section>
 
@@ -173,6 +178,100 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 """
 
 
+class _StrictFiniteJSONProvider(DefaultJSONProvider):
+    """Refuse non-standard NaN / Infinity JSON tokens on every jsonify() response."""
+
+    def dumps(self, obj: Any, **kwargs: Any) -> str:
+        kwargs["allow_nan"] = False
+        return super().dumps(obj, **kwargs)
+
+
+class DynamicTrustedProxyMiddleware:
+    """WSGI wrapper around Waitress proxy_headers_middleware supporting lazy DNS resolution (e.g. Docker `caddy`)."""
+
+    DNS_CACHE_TTL_SECONDS = 30.0
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        trusted_proxy: str | None,
+        trusted_proxy_count: int,
+        trusted_proxy_headers: set[str] | None = None,
+    ) -> None:
+        self.app = app
+        self.raw_trusted_proxy = (trusted_proxy or "").strip()
+        self.trusted_proxy_count = int(trusted_proxy_count)
+        self.trusted_proxy_headers = trusted_proxy_headers or {"x-forwarded-for", "x-forwarded-proto"}
+        self._lock = threading.Lock()
+        self._cached_ips: set[str] = set()
+        self._cache_expires_mono = 0.0
+        self._untrusted_handler = proxy_headers_middleware(
+            app,
+            clear_untrusted=True,
+        )
+        self._handler_by_ip: dict[str, Any] = {}
+
+    def _resolve_trusted_ips(self) -> set[str] | None:
+        if self.trusted_proxy_count <= 0 or not self.raw_trusted_proxy:
+            return set()
+        if self.raw_trusted_proxy == "*":
+            return None  # wildcard trust
+        try:
+            return {str(ipaddress.ip_address(self.raw_trusted_proxy))}
+        except ValueError:
+            pass
+
+        now_m = time.monotonic()
+        with self._lock:
+            if self._cached_ips and now_m < self._cache_expires_mono:
+                return set(self._cached_ips)
+
+        resolved: set[str] = set()
+        try:
+            infos = socket.getaddrinfo(self.raw_trusted_proxy, None)
+            for info in infos:
+                sockaddr = info[4]
+                if sockaddr and sockaddr[0]:
+                    try:
+                        resolved.add(str(ipaddress.ip_address(sockaddr[0])))
+                    except ValueError:
+                        continue
+        except OSError:
+            resolved = set()
+
+        if resolved:
+            with self._lock:
+                self._cached_ips = set(resolved)
+                self._cache_expires_mono = now_m + self.DNS_CACHE_TTL_SECONDS
+        return resolved
+
+    def _handler_for_peer(self, peer_ip: str) -> Any:
+        with self._lock:
+            h = self._handler_by_ip.get(peer_ip)
+            if h is None:
+                h = proxy_headers_middleware(
+                    self.app,
+                    trusted_proxy=peer_ip,
+                    trusted_proxy_count=self.trusted_proxy_count,
+                    trusted_proxy_headers=self.trusted_proxy_headers,
+                    clear_untrusted=True,
+                )
+                self._handler_by_ip[peer_ip] = h
+            return h
+
+    def __call__(self, environ: dict[str, Any], start_response: Any) -> Any:
+        if self.trusted_proxy_count <= 0 or not self.raw_trusted_proxy:
+            return self._untrusted_handler(environ, start_response)
+        trusted_ips = self._resolve_trusted_ips()
+        if trusted_ips is None:
+            return self._handler_for_peer("*")(environ, start_response)
+        remote_addr = str(environ.get("REMOTE_ADDR") or "").strip()
+        if remote_addr and remote_addr in trusted_ips:
+            return self._handler_for_peer(remote_addr)(environ, start_response)
+        return self._untrusted_handler(environ, start_response)
+
+
 def build_status_payload(
     *,
     config: LabConfig,
@@ -188,8 +287,6 @@ def build_status_payload(
     db_stats = store.get_db_stats()
     counters = store.get_counters()
     import_audit = store.get_latest_import_audit()
-    recent_obs = store.get_recent_book_observations(limit=1)
-    latest_db_obs = recent_obs[0] if recent_obs else None
 
     active_market_summary = None
     if collector and collector.active_market:
@@ -199,7 +296,8 @@ def build_status_payload(
         active_market_summary = {
             "ticker": mkt.get("ticker"),
             "title": mkt.get("title"),
-            "floor_strike": mkt.get("floor_strike"),
+            "floor_strike": mkt.get("floor_strike") if mkt.get("floor_strike") is not None else mkt.get("cap_strike"),
+            "cap_strike": mkt.get("cap_strike"),
             "strike_type": mkt.get("strike_type"),
             "round_digits": (mkt.get("custom_strike") or {}).get("round_digits"),
             "open_time_utc": mkt.get("open_time"),
@@ -211,40 +309,68 @@ def build_status_payload(
             "price_ranges": mkt.get("price_ranges"),
         }
 
-    latest_book = collector.latest_book_summary if collector else None
+    active_tkr = active_market_summary["ticker"] if active_market_summary else None
+    recent_obs = store.get_recent_book_observations(limit=1, ticker=active_tkr)
+    latest_db_obs = recent_obs[0] if recent_obs else None
+    latest_book: dict[str, Any] | None = None
+    if (
+        ws_adapter is not None
+        and active_tkr
+        and hasattr(ws_adapter, "is_live_book_fresh")
+        and ws_adapter.is_live_book_fresh(active_tkr, utc_iso(now_dt), max_age_seconds=5.0)
+    ):
+        ws_bk = ws_adapter.books.get(active_tkr)
+        if ws_bk is not None:
+            latest_book = ws_bk.summary_dict()
+    if latest_book is None and collector and collector.latest_book_summary is not None:
+        cand_bk = collector.latest_book_summary
+        if active_tkr is None or cand_bk.get("ticker") == active_tkr:
+            latest_book = cand_bk
     if latest_book is None and latest_db_obs is not None:
+        if active_tkr is None or latest_db_obs.get("ticker") == active_tkr:
+            latest_book = {
+                "ticker": latest_db_obs["ticker"],
+                "source_mode": latest_db_obs["source_mode"],
+                "usable": bool(latest_db_obs["usable"]),
+                "crossed_book": bool(latest_db_obs["crossed_book"]),
+                "degraded_gap_detected": bool(latest_db_obs["degraded_gap_detected"]),
+                "local_received_at_utc": latest_db_obs["received_at_utc"],
+                "yes": {
+                    "bid_dollars": latest_db_obs["yes_bid"],
+                    "bid_size_contracts": latest_db_obs["yes_bid_size"],
+                    "ask_dollars": latest_db_obs["yes_ask"],
+                    "ask_size_contracts": latest_db_obs["yes_ask_size"],
+                    "spread_dollars": latest_db_obs["spread_yes"],
+                    "bid_depth_contracts": latest_db_obs["yes_bid_depth"],
+                },
+                "no": {
+                    "bid_dollars": latest_db_obs["no_bid"],
+                    "bid_size_contracts": latest_db_obs["no_bid_size"],
+                    "ask_dollars": latest_db_obs["no_ask"],
+                    "ask_size_contracts": latest_db_obs["no_ask_size"],
+                    "bid_depth_contracts": latest_db_obs["no_bid_depth"],
+                },
+            }
+    if latest_book is not None:
+        bk_dt = parse_utc(latest_book.get("local_received_at_utc"))
         latest_book = {
-            "ticker": latest_db_obs["ticker"],
-            "source_mode": latest_db_obs["source_mode"],
-            "usable": bool(latest_db_obs["usable"]),
-            "crossed_book": bool(latest_db_obs["crossed_book"]),
-            "degraded_gap_detected": bool(latest_db_obs["degraded_gap_detected"]),
-            "local_received_at_utc": latest_db_obs["received_at_utc"],
-            "yes": {
-                "bid_dollars": latest_db_obs["yes_bid"],
-                "bid_size_contracts": latest_db_obs["yes_bid_size"],
-                "ask_dollars": latest_db_obs["yes_ask"],
-                "ask_size_contracts": latest_db_obs["yes_ask_size"],
-                "spread_dollars": latest_db_obs["spread_yes"],
-                "bid_depth_contracts": latest_db_obs["yes_bid_depth"],
-            },
-            "no": {
-                "bid_dollars": latest_db_obs["no_bid"],
-                "bid_size_contracts": latest_db_obs["no_bid_size"],
-                "ask_dollars": latest_db_obs["no_ask"],
-                "ask_size_contracts": latest_db_obs["no_ask_size"],
-                "bid_depth_contracts": latest_db_obs["no_bid_depth"],
-            },
+            **latest_book,
+            "age_seconds": round(max(0.0, (now_dt - bk_dt).total_seconds()), 2) if bk_dt is not None else None,
         }
 
+    coll_bk_matches = bool(
+        collector
+        and collector.latest_book_summary is not None
+        and (active_tkr is None or collector.latest_book_summary.get("ticker") == active_tkr)
+    )
     friction_yes = (
         collector.latest_friction_yes
-        if collector and collector.latest_friction_yes
+        if coll_bk_matches and collector and collector.latest_friction_yes
         else (latest_db_obs.get("friction_yes") if latest_db_obs else None)
     )
     friction_no = (
         collector.latest_friction_no
-        if collector and collector.latest_friction_no
+        if coll_bk_matches and collector and collector.latest_friction_no
         else (latest_db_obs.get("friction_no") if latest_db_obs else None)
     )
 
@@ -275,9 +401,19 @@ def build_status_payload(
         else store.get_latest_brti_observation()
     )
     latest_brti: dict[str, Any] | None = None
+    brti_eff_age_raw: float | None = None
     if raw_brti is not None:
         brti_recv_dt = parse_utc(raw_brti.get("received_at_utc"))
-        brti_age = round(max(0.0, (now_dt - brti_recv_dt).total_seconds()), 2) if brti_recv_dt else None
+        recv_age = max(0.0, (now_dt - brti_recv_dt).total_seconds()) if brti_recv_dt else None
+        src_ms = raw_brti.get("source_ts_ms")
+        src_age = (
+            max(0.0, (now_dt.timestamp() * 1000.0 - float(src_ms)) / 1000.0)
+            if isinstance(src_ms, (int, float)) and src_ms > 0
+            else None
+        )
+        eff_ages = [a for a in (recv_age, src_age) if a is not None]
+        brti_eff_age_raw = max(eff_ages) if eff_ages else None
+        brti_age = round(brti_eff_age_raw, 2) if brti_eff_age_raw is not None else None
         vs_strike: float | None = None
         vs_strike_pct: float | None = None
         avg60_vs_strike: float | None = None
@@ -386,13 +522,24 @@ def build_status_payload(
         "unavailable_or_pending": {
             "authenticated_websocket": ws_status,
             "brti_stream": {
-                "available": latest_brti is not None or db_stats["brti_observations_total"] > 0,
+                "available": bool(
+                    ws_status.get("state") == "connected"
+                    and latest_brti is not None
+                    and brti_eff_age_raw is not None
+                    and brti_eff_age_raw <= 5.0
+                ),
+                "historical_records_present": db_stats["brti_observations_total"] > 0,
                 "reason": "Streaming live CF Benchmarks BRTI"
-                if (latest_brti is not None or db_stats["brti_observations_total"] > 0)
+                if (
+                    ws_status.get("state") == "connected"
+                    and latest_brti is not None
+                    and brti_eff_age_raw is not None
+                    and brti_eff_age_raw <= 5.0
+                )
                 else (
                     "Requires authenticated Kalshi WebSocket credentials"
                     if not config.credentials_configured
-                    else "Waiting for ticks"
+                    else "Waiting for fresh live BRTI ticks"
                 ),
             },
             "live_order_execution": {
@@ -412,9 +559,11 @@ def create_app(
     collector: PublicRestCollector | None = None,
     ws_adapter: KalshiWebSocketAdapter | None = None,
     coordinator: Any | None = None,
+    proxy_normalized_by_server: bool = False,
 ) -> Flask:
     """Create the hardened Flask application serving authentication, dashboard, and telemetry API."""
     app = Flask(__name__, static_folder="static", static_url_path="/static")
+    app.json = _StrictFiniteJSONProvider(app)
     auth_manager = AuthManager(config, store)
 
     @app.before_request
@@ -499,11 +648,14 @@ def create_app(
             )
             return resp
 
-        client_ip = extract_client_ip(
-            request.remote_addr,
-            request.headers.get("X-Forwarded-For"),
-            config.trusted_proxy_count,
-        )
+        if proxy_normalized_by_server:
+            client_ip = request.remote_addr or "unknown"
+        else:
+            client_ip = extract_client_ip(
+                request.remote_addr,
+                request.headers.get("X-Forwarded-For"),
+                config.trusted_proxy_count,
+            )
         ok, err_code, session_info = auth_manager.authenticate(
             username=request.form.get("username", ""),
             password=request.form.get("password", ""),
@@ -647,6 +799,7 @@ def create_app(
                 store=store,
                 raw_dir=config.raw_dir,
                 cache_dir=config.parquet_dir,
+                balance_precision=config.balance_precision,
             )
         )
 
@@ -657,6 +810,7 @@ def create_app(
                 store=store,
                 raw_dir=config.raw_dir,
                 cache_dir=config.parquet_dir,
+                balance_precision=config.balance_precision,
             )
         )
 

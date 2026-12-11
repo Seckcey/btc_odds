@@ -7,6 +7,39 @@ from decimal import Decimal
 from typing import Any
 
 from .economics import ONE, ZERO, to_decimal, validate_price, validate_quantity
+from .time_utils import parse_utc
+
+
+MIN_PLAUSIBLE_EXCHANGE_TS_MS = 946_684_800_000  # 2000-01-01T00:00:00Z
+
+
+def _extract_ws_exchange_ts_ms(
+    msg: dict[str, Any],
+    envelope: dict[str, Any] | None = None,
+) -> tuple[bool, int | None]:
+    sources = (msg, envelope) if isinstance(envelope, dict) else (msg,)
+    for src in sources:
+        for ms_key in ("ts_ms", "sending_ts_ms", "timestamp_ms"):
+            if ms_key in src:
+                raw_ms = src.get(ms_key)
+                if raw_ms is None or isinstance(raw_ms, bool):
+                    continue
+                if isinstance(raw_ms, float) and (not raw_ms.is_integer()):
+                    continue
+                try:
+                    cand_ms = int(raw_ms)
+                except (TypeError, ValueError):
+                    continue
+                if cand_ms >= MIN_PLAUSIBLE_EXCHANGE_TS_MS:
+                    return True, cand_ms
+        for iso_key in ("ts", "sending_ts", "timestamp"):
+            if iso_key in src and src.get(iso_key):
+                dt = parse_utc(str(src[iso_key]))
+                if dt is not None:
+                    cand_ms = int(round(dt.timestamp() * 1000.0))
+                    if cand_ms >= MIN_PLAUSIBLE_EXCHANGE_TS_MS:
+                        return True, cand_ms
+    return False, None
 
 
 @dataclass
@@ -80,6 +113,7 @@ class OrderBookState:
         *,
         seq: int,
         received_at_utc: str,
+        envelope: dict[str, Any] | None = None,
     ) -> None:
         """Apply WebSocket `orderbook_snapshot` (`yes_dollars_fp`/`no_dollars_fp`), clearing any gap state."""
         if msg.get("market_ticker") and msg["market_ticker"] != self.ticker:
@@ -90,7 +124,8 @@ class OrderBookState:
         self.source_mode = "ws_stream"
         self.last_seq = seq
         self.last_clock = msg.get("clock")
-        self.exchange_ts_ms = msg.get("ts_ms")
+        _, exch_ms = _extract_ws_exchange_ts_ms(msg, envelope)
+        self.exchange_ts_ms = exch_ms
         self.local_received_at_utc = received_at_utc
         self.degraded_gap_detected = False
         self.gap_reason = None
@@ -101,12 +136,10 @@ class OrderBookState:
         *,
         seq: int,
         received_at_utc: str,
+        enforce_book_seq: bool = True,
+        envelope: dict[str, Any] | None = None,
     ) -> bool:
-        """Apply WebSocket `orderbook_delta` if `seq` is contiguous.
-
-        Returns True if applied cleanly; returns False and marks book degraded on sequence gap
-        or missing prior snapshot so callers rebuild via `get_snapshot` before trusting quotes.
-        """
+        """Apply WebSocket `orderbook_delta` if `seq` is contiguous (or sid-level seq was pre-validated)."""
         if msg.get("market_ticker") and msg["market_ticker"] != self.ticker:
             raise ValueError(f"Delta ticker mismatch: {msg['market_ticker']} != {self.ticker}")
 
@@ -119,9 +152,13 @@ class OrderBookState:
         if seq == self.last_seq:
             # Duplicate seq already processed: ignore idempotently without mutating twice.
             return True
-        if seq != self.last_seq + 1:
+        if enforce_book_seq and seq != self.last_seq + 1:
             self.degraded_gap_detected = True
             self.gap_reason = f"sequence_gap_expected_{self.last_seq + 1}_got_{seq}"
+            return False
+        if not enforce_book_seq and seq < self.last_seq:
+            self.degraded_gap_detected = True
+            self.gap_reason = f"non_monotonic_sid_seq_{seq}_lt_{self.last_seq}"
             return False
 
         side = msg.get("side")
@@ -141,10 +178,27 @@ class OrderBookState:
         self.last_seq = seq
         if "clock" in msg:
             self.last_clock = msg["clock"]
-        if "ts_ms" in msg:
-            self.exchange_ts_ms = msg["ts_ms"]
+        has_ts, exch_ms = _extract_ws_exchange_ts_ms(msg, envelope)
+        if has_ts:
+            self.exchange_ts_ms = exch_ms
         self.local_received_at_utc = received_at_utc
         return True
+
+    def immutable_copy(self) -> OrderBookState:
+        """Return a detached snapshot copy so mutating live WS books never corrupts historical features."""
+        return OrderBookState(
+            ticker=self.ticker,
+            yes_bids=dict(self.yes_bids),
+            no_bids=dict(self.no_bids),
+            source_mode=self.source_mode,
+            last_seq=self.last_seq,
+            last_clock=self.last_clock,
+            exchange_ts_ms=self.exchange_ts_ms,
+            local_received_at_utc=self.local_received_at_utc,
+            degraded_gap_detected=self.degraded_gap_detected,
+            gap_reason=self.gap_reason,
+            invalid_levels_count=self.invalid_levels_count,
+        )
 
     def bids_descending(self, side: str) -> list[tuple[Decimal, Decimal]]:
         """Executable bid ladder sorted highest bid first."""

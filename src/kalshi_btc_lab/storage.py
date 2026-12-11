@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections import OrderedDict
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import gzip
+import hashlib
+import io
 import json
+import math
+import os
 from pathlib import Path
+import secrets
 import shutil
 import sqlite3
 import threading
 import time
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator, Mapping, Sequence
+import weakref
 
-from .time_utils import utc_iso
+from .time_utils import parse_utc, utc_iso, utc_now
+
+TRADE_RECEIPT_HOT_RETENTION_HOURS = 12
+BACKFILL_STATE_KV_KEY = "trade_receipt_backfill_v1"
 
 STATISTICAL_COUNTERS = (
     "model_evaluations",
@@ -27,6 +38,7 @@ LIFETIME_TOTAL_COUNTERS = (
     "book_observations_total",
     "valid_books_total",
     "public_trades_total",
+    "brti_observations_total",
 )
 
 
@@ -37,14 +49,191 @@ def _safe_segment(value: str | None, fallback: str = "_global") -> str:
     return cleaned or fallback
 
 
-class RawEventWriter:
-    """Thread-safe append-only raw event writer partitioned by UTC date and market ticker."""
+_RAW_DIR_LOCKS_GUARD = threading.Lock()
+_RAW_DIR_LOCKS: dict[
+    str,
+    tuple[
+        threading.RLock,
+        list[int],
+        threading.RLock,
+        list[int],
+        dict[Path, int],
+        "weakref.WeakSet[RawEventWriter]",
+    ],
+] = {}
 
-    def __init__(self, raw_dir: Path, session_id: str) -> None:
+
+def _get_shared_raw_dir_lock(
+    raw_dir: Path,
+) -> tuple[
+    threading.RLock,
+    list[int],
+    threading.RLock,
+    list[int],
+    dict[Path, int],
+    "weakref.WeakSet[RawEventWriter]",
+]:
+    key = str(raw_dir.resolve())
+    with _RAW_DIR_LOCKS_GUARD:
+        entry = _RAW_DIR_LOCKS.get(key)
+        if entry is None:
+            entry = (threading.RLock(), [0], threading.RLock(), [0], {}, weakref.WeakSet())
+            _RAW_DIR_LOCKS[key] = entry
+        return entry
+
+
+@contextmanager
+def _reentrant_os_file_lock(lock_file: Path, rlock: threading.RLock, depth_box: list[int]) -> Iterator[None]:
+    with rlock:
+        if depth_box[0] > 0:
+            depth_box[0] += 1
+            try:
+                yield
+            finally:
+                depth_box[0] -= 1
+            return
+
+        fh = lock_file.open("a+b")
+        try:
+            fh.seek(0)
+            if lock_file.stat().st_size == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:  # pragma: no cover
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            depth_box[0] = 1
+            try:
+                yield
+            finally:
+                depth_box[0] = 0
+                fh.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:  # pragma: no cover
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+
+@contextmanager
+def _shared_raw_compress_guard(raw_dir: Path) -> Iterator[None]:
+    """Reentrant in-process + cross-process lock coordinating raw gzip & .gz.tmp.* cleanup across writers."""
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    rlock, depth_box, _, _, _, _ = _get_shared_raw_dir_lock(raw_dir)
+    with _reentrant_os_file_lock(raw_dir / ".raw_compress.lock", rlock, depth_box):
+        yield
+
+
+@contextmanager
+def _shared_raw_seal_guard(raw_dir: Path) -> Iterator[None]:
+    """Fast (<0.05ms) reentrant in-process + cross-process OS lock serializing append(inode_check->write) with seal rename."""
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    _, _, seal_rlock, seal_depth_box, _, _ = _get_shared_raw_dir_lock(raw_dir)
+    with _reentrant_os_file_lock(raw_dir / ".raw_seal.lock", seal_rlock, seal_depth_box):
+        yield
+
+
+def _sanitize_nonfinite_json(value: Any) -> Any:
+    """Recursively normalize legacy NaN / Infinity tokens to None when reading historical rows."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_nonfinite_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_nonfinite_json(v) for v in value]
+    return value
+
+
+def is_terminal_settled_market_row(mkt: dict[str, Any] | None) -> bool:
+    """Require result in ('yes','no') and terminal status ('finalized'/'settled'), allowing blank status ONLY for historical_package rows."""
+    if not mkt:
+        return False
+    result = str(mkt.get("result") or "").strip().lower()
+    if result not in ("yes", "no"):
+        return False
+    status = str(mkt.get("status") or "").strip().lower()
+    if status in ("finalized", "settled"):
+        return True
+    return status == "" and mkt.get("source_kind") == "historical_package"
+
+
+def normalized_terminal_market_result(mkt: dict[str, Any] | None) -> str | None:
+    """Return normalized 'yes' or 'no' outcome iff `mkt` satisfies `is_terminal_settled_market_row`, else None."""
+    if not is_terminal_settled_market_row(mkt) or not mkt:
+        return None
+    return str(mkt.get("result") or "").strip().lower()
+
+
+class RawEventWriter:
+    """Thread-safe append-only raw event writer with cached open handles and crash-safe gzip sealing."""
+
+    def __init__(self, raw_dir: Path, session_id: str, max_open_handles: int = 24) -> None:
         self.raw_dir = raw_dir
         self.session_id = session_id
-        self._lock = threading.Lock()
+        self.max_open_handles = max(4, int(max_open_handles))
+        (
+            self._compress_lock,
+            _,
+            self._lock,
+            _,
+            self._seal_epochs,
+            self._dir_writers,
+        ) = _get_shared_raw_dir_lock(raw_dir)
+        self._open_handles: dict[Path, Any] = {}
+        self._handle_epochs: dict[Path, int] = {}
+        self._dir_writers.add(self)
         self.raw_dir.mkdir(parents=True, exist_ok=True)
+        self.recover_orphaned_sealing_files()
+
+    def close(self) -> None:
+        with _shared_raw_seal_guard(self.raw_dir):
+            for handle in self._open_handles.values():
+                try:
+                    handle.flush()
+                    handle.close()
+                except OSError:
+                    pass
+            self._open_handles.clear()
+            self._handle_epochs.clear()
+
+    def _close_handle_locked(self, target: Path) -> None:
+        self._handle_epochs.pop(target, None)
+        handle = self._open_handles.pop(target, None)
+        if handle is not None:
+            try:
+                handle.flush()
+                handle.close()
+            except OSError:
+                pass
+
+    def _cached_handle_still_current_locked(self, target: Path, handle: Any) -> bool:
+        if handle.closed:
+            return False
+        if self._handle_epochs.get(target) != self._seal_epochs.get(target, 0):
+            return False
+        if not target.exists():
+            return False
+        try:
+            fd_st = os.fstat(handle.fileno())
+            path_st = target.stat()
+            if fd_st.st_nlink == 0:
+                return False
+            if fd_st.st_ino != 0 and (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino):
+                return False
+        except (AttributeError, OSError, io.UnsupportedOperation):
+            pass
+        return True
 
     def append(
         self,
@@ -54,7 +243,7 @@ class RawEventWriter:
         ticker: str | None = None,
         received_at_utc: str | None = None,
     ) -> str:
-        """Append one JSONL record with receipt and monotonic metadata; return relative path."""
+        """Append one JSONL record using cached file descriptors; return relative path."""
         ts = received_at_utc or utc_iso()
         date_part = ts[:10] if len(ts) >= 10 else datetime.now(timezone.utc).strftime("%Y-%m-%d")
         market_part = _safe_segment(ticker)
@@ -69,59 +258,129 @@ class RawEventWriter:
             **payload,
         }
         line = json.dumps(envelope, separators=(",", ":"), allow_nan=False) + "\n"
-        with self._lock:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("a", encoding="utf-8") as handle:
-                handle.write(line)
-                handle.flush()
+        with _shared_raw_seal_guard(self.raw_dir):
+            handle = self._open_handles.get(target)
+            if handle is not None and not self._cached_handle_still_current_locked(target, handle):
+                self._close_handle_locked(target)
+                handle = None
+            if handle is None:
+                if len(self._open_handles) >= self.max_open_handles:
+                    oldest = next(iter(self._open_handles))
+                    self._close_handle_locked(oldest)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                handle = target.open("a", encoding="utf-8")
+                self._open_handles[target] = handle
+                self._handle_epochs[target] = self._seal_epochs.get(target, 0)
+            handle.write(line)
+            handle.flush()
+            if os.name == "nt":
+                # Windows NTFS disallows cross-process os.replace while another process holds an open handle without FILE_SHARE_DELETE
+                self._close_handle_locked(target)
         return rel_path.as_posix()
 
-    def compress_market_raw_files(self, ticker: str) -> list[str]:
-        """Atomically gzip uncompressed .jsonl files for a closed market ticker."""
-        market_part = _safe_segment(ticker)
+    def _compress_sealed_pairs(
+        self,
+        sealed_pairs: list[tuple[Path, Path]],
+        *,
+        check_already_appended: bool = False,
+    ) -> list[str]:
         compressed: list[str] = []
-        with self._lock:
-            for jsonl_path in sorted(self.raw_dir.glob(f"date=*/market={market_part}/*.jsonl")):
-                gz_path = jsonl_path.with_name(jsonl_path.name + ".gz")
-                tmp_path = jsonl_path.with_name(jsonl_path.name + ".gz.tmp")
-                with gzip.open(tmp_path, "wb", compresslevel=6) as dst:
-                    if gz_path.exists():
-                        with gzip.open(gz_path, "rb") as prev_gz:
-                            shutil.copyfileobj(prev_gz, dst)
-                    with jsonl_path.open("rb") as src:
-                        shutil.copyfileobj(src, dst)
-                # Verify gzip stream readability before replacing
-                with gzip.open(tmp_path, "rb") as check:
-                    while check.read(65536):
+        if not sealed_pairs:
+            return compressed
+        with _shared_raw_compress_guard(self.raw_dir):
+            for orig_jsonl, seal_path in sealed_pairs:
+                if not seal_path.exists():
+                    continue
+                seal_bytes = seal_path.read_bytes()
+                if not seal_bytes:
+                    seal_path.unlink()
+                    continue
+                gz_path = orig_jsonl.with_name(orig_jsonl.name + ".gz")
+                if check_already_appended and gz_path.exists():
+                    tail_buf = bytearray()
+                    keep_n = len(seal_bytes)
+                    try:
+                        with gzip.open(gz_path, "rb") as prev_chk:
+                            while True:
+                                chunk = prev_chk.read(65536)
+                                if not chunk:
+                                    break
+                                tail_buf.extend(chunk)
+                                if len(tail_buf) > keep_n * 2:
+                                    del tail_buf[:-keep_n]
+                        if len(tail_buf) >= keep_n and bytes(tail_buf[-keep_n:]) == seal_bytes:
+                            seal_path.unlink()
+                            compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
+                            continue
+                    except OSError:
                         pass
-                tmp_path.replace(gz_path)
-                jsonl_path.unlink()
-                compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
+                tmp_path = orig_jsonl.with_name(f"{orig_jsonl.name}.gz.tmp.{secrets.token_hex(4)}.tmp")
+                try:
+                    with gzip.open(tmp_path, "wb", compresslevel=6) as dst:
+                        if gz_path.exists():
+                            with gzip.open(gz_path, "rb") as prev_gz:
+                                shutil.copyfileobj(prev_gz, dst)
+                        dst.write(seal_bytes)
+                    with gzip.open(tmp_path, "rb") as check:
+                        while check.read(65536):
+                            pass
+                    tmp_path.replace(gz_path)
+                    seal_path.unlink()
+                    compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
+                finally:
+                    if tmp_path.exists():
+                        try:
+                            tmp_path.unlink()
+                        except OSError:
+                            pass
         return compressed
 
+    def recover_orphaned_sealing_files(self) -> list[str]:
+        """Idempotently finish compressing any .sealing.* segments left by an interrupted process."""
+        with _shared_raw_compress_guard(self.raw_dir):
+            for stale_gz_tmp in self.raw_dir.glob("date=*/market=*/*.gz.tmp.*"):
+                try:
+                    stale_gz_tmp.unlink()
+                except OSError:
+                    pass
+            orphan_pairs: list[tuple[Path, Path]] = []
+            for seal_path in sorted(self.raw_dir.glob("date=*/market=*/*.jsonl.sealing.*")):
+                base_name = seal_path.name.split(".sealing.", 1)[0]
+                orig_jsonl = seal_path.with_name(base_name)
+                orphan_pairs.append((orig_jsonl, seal_path))
+            return self._compress_sealed_pairs(orphan_pairs, check_already_appended=True)
+
+    def _seal_and_compress_files(self, jsonl_paths: list[Path]) -> list[str]:
+        with _shared_raw_compress_guard(self.raw_dir):
+            self.recover_orphaned_sealing_files()
+            sealed_pairs: list[tuple[Path, Path]] = []
+            with _shared_raw_seal_guard(self.raw_dir):
+                active_writers = list(self._dir_writers)
+                for jsonl_path in jsonl_paths:
+                    for writer in active_writers:
+                        writer._close_handle_locked(jsonl_path)
+                    if not jsonl_path.exists():
+                        continue
+                    self._seal_epochs[jsonl_path] = self._seal_epochs.get(jsonl_path, 0) + 1
+                    seal_path = jsonl_path.with_name(f"{jsonl_path.name}.sealing.{secrets.token_hex(4)}.tmp")
+                    jsonl_path.replace(seal_path)
+                    sealed_pairs.append((jsonl_path, seal_path))
+            return self._compress_sealed_pairs(sealed_pairs)
+
+    def compress_market_raw_files(self, ticker: str) -> list[str]:
+        """Seal active .jsonl files in <0.1ms and gzip outside the append lock."""
+        market_part = _safe_segment(ticker)
+        candidates = sorted(self.raw_dir.glob(f"date=*/market={market_part}/*.jsonl"))
+        return self._seal_and_compress_files(candidates)
+
     def compress_prior_global_files(self, current_date_utc: str) -> list[str]:
-        """Atomically gzip _global/*.jsonl files (such as brti_ws.jsonl) from prior UTC dates."""
-        compressed: list[str] = []
-        with self._lock:
-            for jsonl_path in sorted(self.raw_dir.glob("date=*/market=_global/*.jsonl")):
-                date_folder = jsonl_path.parent.parent.name
-                if not date_folder.startswith("date=") or date_folder[5:] >= current_date_utc:
-                    continue
-                gz_path = jsonl_path.with_name(jsonl_path.name + ".gz")
-                tmp_path = jsonl_path.with_name(jsonl_path.name + ".gz.tmp")
-                with gzip.open(tmp_path, "wb", compresslevel=6) as dst:
-                    if gz_path.exists():
-                        with gzip.open(gz_path, "rb") as prev_gz:
-                            shutil.copyfileobj(prev_gz, dst)
-                    with jsonl_path.open("rb") as src:
-                        shutil.copyfileobj(src, dst)
-                with gzip.open(tmp_path, "rb") as check:
-                    while check.read(65536):
-                        pass
-                tmp_path.replace(gz_path)
-                jsonl_path.unlink()
-                compressed.append(gz_path.relative_to(self.raw_dir).as_posix())
-        return compressed
+        """Seal prior-date _global/*.jsonl files and gzip outside the append lock."""
+        candidates = []
+        for jsonl_path in sorted(self.raw_dir.glob("date=*/market=_global/*.jsonl")):
+            date_folder = jsonl_path.parent.parent.name
+            if date_folder.startswith("date=") and date_folder[5:] < current_date_utc:
+                candidates.append(jsonl_path)
+        return self._seal_and_compress_files(candidates)
 
 
 class OperationalStore:
@@ -130,7 +389,17 @@ class OperationalStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._parquet_dir: Path | None = (
+            (self.db_path.parent.parent / "parquet")
+            if self.db_path.parent.name == "state"
+            else None
+        )
+        self._cold_trade_receipt_cache: OrderedDict[str, dict[str, str]] = OrderedDict()
+        self._emitted_backfill_warnings: set[str] = set()
+        self._last_structural_hold_fingerprint: tuple[Any, ...] | None = None
+        self._last_receipt_backfill_complete: bool = True
         self._lock = threading.RLock()
+        self._read_lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(self.db_path),
             check_same_thread=False,
@@ -138,8 +407,17 @@ class OperationalStore:
         )
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+        self._read_conn = sqlite3.connect(
+            str(self.db_path),
+            check_same_thread=False,
+            timeout=30.0,
+        )
+        self._read_conn.row_factory = sqlite3.Row
+        self._read_conn.execute("PRAGMA query_only=ON;")
 
     def close(self) -> None:
+        with self._read_lock:
+            self._read_conn.close()
         with self._lock:
             self._conn.close()
 
@@ -385,10 +663,67 @@ class OperationalStore:
                 CREATE TABLE IF NOT EXISTS observed_markets (
                     ticker TEXT PRIMARY KEY,
                     first_seen_utc TEXT NOT NULL,
-                    trades_exported_and_pruned INTEGER NOT NULL DEFAULT 0
+                    trades_exported_and_pruned INTEGER NOT NULL DEFAULT 0,
+                    books_exported_and_pruned INTEGER NOT NULL DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS parquet_export_manifest (
+                    dataset_key TEXT PRIMARY KEY,
+                    row_count INTEGER NOT NULL,
+                    max_row_id INTEGER,
+                    sha256 TEXT NOT NULL,
+                    exported_at_utc TEXT NOT NULL,
+                    pruned_at_utc TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS seen_trade_receipts (
+                    trade_id TEXT PRIMARY KEY,
+                    ticker TEXT NOT NULL,
+                    first_received_at_utc TEXT NOT NULL,
+                    is_override INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_seen_trades_tkr ON seen_trade_receipts(ticker);
+
+                CREATE TABLE IF NOT EXISTS system_kv_state (
+                    state_key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS experiment_safety_latches (
+                    experiment_id TEXT PRIMARY KEY,
+                    latched INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    latched_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS experiment_cohort_starts (
+                    cohort_key TEXT PRIMARY KEY,
+                    experiment_id TEXT NOT NULL,
+                    cohort_spec_hash TEXT NOT NULL,
+                    forward_start_utc TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_brti_obs_source_ts ON brti_observations(source_ts_ms DESC);
+                CREATE INDEX IF NOT EXISTS idx_paper_ep_exp_tkr ON paper_episodes(experiment_id, ticker);
                 """
             )
+            obs_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(observed_markets)").fetchall()
+            }
+            if "books_exported_and_pruned" not in obs_cols:
+                cur.execute(
+                    "ALTER TABLE observed_markets ADD COLUMN books_exported_and_pruned INTEGER NOT NULL DEFAULT 0"
+                )
+            seen_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(seen_trade_receipts)").fetchall()
+            }
+            if "is_override" not in seen_cols:
+                cur.execute(
+                    "ALTER TABLE seen_trade_receipts ADD COLUMN is_override INTEGER NOT NULL DEFAULT 0"
+                )
             now = utc_iso()
             for name in STATISTICAL_COUNTERS:
                 cur.execute(
@@ -402,6 +737,20 @@ class OperationalStore:
                 r["counter_name"]: int(r["value"])
                 for r in cur.execute("SELECT counter_name, value FROM system_counters").fetchall()
             }
+            if "contracts_traded_hundredths" not in existing_counters:
+                base_ct = existing_counters.get("contracts_traded", 0)
+                cur.execute(
+                    "INSERT OR IGNORE INTO system_counters (counter_name, value, updated_at_utc) VALUES ('contracts_traded_hundredths', ?, ?)",
+                    (int(base_ct) * 100, now),
+                )
+            seen_tr_cnt = cur.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0]
+            if seen_tr_cnt == 0:
+                cur.execute(
+                    """
+                    INSERT OR IGNORE INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc)
+                    SELECT trade_id, ticker, received_at_utc FROM public_trades
+                    """
+                )
             if "book_observations_total" not in existing_counters:
                 b_tot = cur.execute("SELECT COUNT(*) FROM book_observations").fetchone()[0]
                 v_tot = cur.execute("SELECT COUNT(*) FROM book_observations WHERE usable = 1").fetchone()[0]
@@ -418,6 +767,12 @@ class OperationalStore:
                 cur.execute(
                     "INSERT OR IGNORE INTO system_counters (counter_name, value, updated_at_utc) VALUES ('public_trades_total', ?, ?)",
                     (int(t_tot), now),
+                )
+            if "brti_observations_total" not in existing_counters:
+                br_tot = cur.execute("SELECT COUNT(*) FROM brti_observations").fetchone()[0]
+                cur.execute(
+                    "INSERT OR IGNORE INTO system_counters (counter_name, value, updated_at_utc) VALUES ('brti_observations_total', ?, ?)",
+                    (int(br_tot), now),
                 )
             obs_mkt_count = cur.execute("SELECT COUNT(*) FROM observed_markets").fetchone()[0]
             if obs_mkt_count == 0:
@@ -674,14 +1029,172 @@ class OperationalStore:
             self._conn.commit()
             return int(obs_id)
 
+    def attach_parquet_dir(self, parquet_dir: Path) -> None:
+        self._parquet_dir = parquet_dir
+
+    @staticmethod
+    def _earlier_utc_pair(a: str, b: str) -> tuple[str, bool]:
+        """Return (earliest_timestamp_str, second_arg_b_was_strictly_earlier_than_a)."""
+        if not a:
+            return (b, bool(b))
+        if not b:
+            return (a, False)
+        dt_a = parse_utc(a)
+        dt_b = parse_utc(b)
+        if dt_a is not None and dt_b is not None:
+            if dt_b < dt_a:
+                return (b, True)
+            return (a, False)
+        if b < a:
+            return (b, True)
+        return (a, False)
+
+    @staticmethod
+    def _sync_persisted_backfill_receipt_count_cur(cur: sqlite3.Cursor, now_utc: str) -> None:
+        kv_row = cur.execute(
+            "SELECT value_json FROM system_kv_state WHERE state_key = ?",
+            (BACKFILL_STATE_KV_KEY,),
+        ).fetchone()
+        if kv_row is None:
+            return
+        try:
+            payload = json.loads(str(kv_row[0]))
+        except Exception:
+            return
+        if not payload.get("complete"):
+            return
+        cnt = int(cur.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0])
+        payload["hot_receipts_count"] = cnt
+        cur.execute(
+            "UPDATE system_kv_state SET value_json = ?, updated_at_utc = ? WHERE state_key = ?",
+            (json.dumps(payload, separators=(",", ":")), now_utc, BACKFILL_STATE_KV_KEY),
+        )
+
+    def _lookup_cold_archived_trade_receipt(self, ticker: str, trade_id: str) -> tuple[bool, str]:
+        """Check single-market archived Parquet partition on demand for cold pruned tickers (>12h old)."""
+        p_dir = self._parquet_dir
+        if p_dir is None:
+            return (False, "")
+        cached = self._cold_trade_receipt_cache.get(ticker)
+        if cached is not None:
+            self._cold_trade_receipt_cache.move_to_end(ticker)
+            return (trade_id in cached, cached.get(trade_id, ""))
+        safe_tkr = _safe_segment(ticker)
+        d_key = f"trades_by_market/{safe_tkr}.parquet"
+        part_file = p_dir / "trades_by_market" / f"{safe_tkr}.parquet"
+        if not part_file.exists():
+            return (False, "")
+        try:
+            import pyarrow.parquet as pq
+
+            m_info = self.get_parquet_manifest(d_key)
+            if m_info is not None and m_info.get("sha256"):
+                actual_sha = hashlib.sha256(part_file.read_bytes()).hexdigest()
+                if actual_sha != str(m_info["sha256"]):
+                    return (False, "")
+            if hasattr(pq, "ParquetFile"):
+                pf = pq.ParquetFile(part_file)
+                avail_cols = set(pf.schema_arrow.names) if hasattr(pf, "schema_arrow") else {"trade_id", "ticker", "received_at_utc"}
+                want_cols = [c for c in ("trade_id", "ticker", "received_at_utc", "created_time") if c in avail_cols]
+                batches = pf.iter_batches(batch_size=4096, columns=want_cols or None)
+            else:
+                batches = [pq.read_table(part_file)]
+            all_rows: list[dict[str, Any]] = []
+            for b in batches:
+                all_rows.extend(b.to_pylist())
+            if m_info is not None and m_info.get("row_count") is not None and len(all_rows) != int(m_info["row_count"]):
+                return (False, "")
+            t_map: dict[str, str] = {}
+            for r in all_rows:
+                if str(r.get("ticker") or "") != ticker:
+                    return (False, "")
+                rtid = r.get("trade_id")
+                if rtid:
+                    t_map[str(rtid)] = str(r.get("received_at_utc") or r.get("created_time") or "")
+            self._cold_trade_receipt_cache[ticker] = t_map
+            while len(self._cold_trade_receipt_cache) > 8:
+                self._cold_trade_receipt_cache.popitem(last=False)
+            return (trade_id in t_map, t_map.get(trade_id, ""))
+        except Exception:
+            return (False, "")
+
     def insert_public_trades(self, trades: Iterable[dict[str, Any]], source_mode: str = "rest_trades") -> int:
         received = utc_iso()
         inserted = 0
+        brand_new_total = 0
+        receipts_mutated = False
         tickers_in_batch: set[str] = set()
+        pruned_cache: dict[str, bool] = {}
         with self._lock:
             cur = self._conn.cursor()
             for trade in trades:
-                tickers_in_batch.add(trade["ticker"])
+                tid = str(trade["trade_id"])
+                tkr = str(trade["ticker"])
+                tickers_in_batch.add(tkr)
+                cand_recv = str(trade.get("received_at_utc") or received)
+                if tkr not in pruned_cache:
+                    om = cur.execute(
+                        "SELECT trades_exported_and_pruned FROM observed_markets WHERE ticker = ?",
+                        (tkr,),
+                    ).fetchone()
+                    pruned_cache[tkr] = bool(om and om[0])
+                seen_row = cur.execute(
+                    "SELECT first_received_at_utc FROM seen_trade_receipts WHERE trade_id = ?",
+                    (tid,),
+                ).fetchone()
+                if seen_row is not None:
+                    prev_recv = str(seen_row[0])
+                    eff_recv, cand_is_earlier = self._earlier_utc_pair(prev_recv, cand_recv)
+                    if cand_is_earlier:
+                        cur.execute(
+                            "UPDATE seen_trade_receipts SET first_received_at_utc = ?, is_override = CASE WHEN ? THEN 1 ELSE is_override END WHERE trade_id = ?",
+                            (eff_recv, 1 if pruned_cache[tkr] else 0, tid),
+                        )
+                        if not pruned_cache[tkr]:
+                            cur.execute(
+                                "UPDATE public_trades SET received_at_utc = ? WHERE trade_id = ? AND ticker = ?",
+                                (eff_recv, tid, tkr),
+                            )
+                    if pruned_cache[tkr]:
+                        # Already archived to Parquet and pruned from SQLite; skip hot re-insertion
+                        continue
+                else:
+                    if pruned_cache[tkr]:
+                        in_cold_arch, cold_recv = self._lookup_cold_archived_trade_receipt(tkr, tid)
+                        if in_cold_arch:
+                            eff_recv, cand_is_earlier = self._earlier_utc_pair(cold_recv, cand_recv)
+                            if cand_is_earlier:
+                                cur.execute(
+                                    "INSERT OR REPLACE INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 1)",
+                                    (tid, tkr, eff_recv),
+                                )
+                                receipts_mutated = True
+                            continue
+                    hot_existing = cur.execute(
+                        "SELECT received_at_utc FROM public_trades WHERE trade_id = ?",
+                        (tid,),
+                    ).fetchone()
+                    if hot_existing is not None:
+                        eff_recv, cand_is_earlier = self._earlier_utc_pair(str(hot_existing[0]), cand_recv)
+                        cur.execute(
+                            "INSERT INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 0)",
+                            (tid, tkr, eff_recv),
+                        )
+                        receipts_mutated = True
+                        if cand_is_earlier:
+                            cur.execute(
+                                "UPDATE public_trades SET received_at_utc = ? WHERE trade_id = ? AND ticker = ?",
+                                (eff_recv, tid, tkr),
+                            )
+                    else:
+                        brand_new_total += 1
+                        eff_recv = cand_recv
+                        cur.execute(
+                            "INSERT INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 0)",
+                            (tid, tkr, eff_recv),
+                        )
+                        receipts_mutated = True
+
                 cur.execute(
                     """
                     INSERT OR IGNORE INTO public_trades (
@@ -692,10 +1205,10 @@ class OperationalStore:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        trade["trade_id"],
-                        trade["ticker"],
+                        tid,
+                        tkr,
                         trade["created_time"],
-                        trade.get("received_at_utc", received),
+                        eff_recv,
                         str(trade["count_fp"]),
                         str(trade["yes_price_dollars"]),
                         str(trade["no_price_dollars"]),
@@ -709,17 +1222,30 @@ class OperationalStore:
                 inserted += cur.rowcount
             for tkr in tickers_in_batch:
                 self._record_observed_market(cur, tkr, received)
-            if inserted > 0:
+            if brand_new_total > 0:
                 cur.execute(
                     "UPDATE system_counters SET value = value + ?, updated_at_utc = ? WHERE counter_name = 'public_trades_total'",
-                    (inserted, received),
+                    (brand_new_total, received),
                 )
+            if receipts_mutated:
+                self._sync_persisted_backfill_receipt_count_cur(cur, received)
             self._conn.commit()
         return inserted
 
-    def insert_brti_observation(self, obs: dict[str, Any]) -> None:
+    def insert_brti_observation(self, obs: dict[str, Any]) -> bool:
+        src_ms = obs.get("source_ts_ms")
+        if src_ms is None or int(src_ms) <= 0:
+            return False
+        recv = obs.get("received_at_utc", utc_iso())
+        raw_payload = obs.get("raw_json")
+        if not isinstance(raw_payload, str) or not raw_payload:
+            raw_payload = json.dumps(
+                {k: v for k, v in obs.items() if k != "raw_json"},
+                separators=(",", ":"),
+            )
         with self._lock:
-            self._conn.execute(
+            cur = self._conn.cursor()
+            cur.execute(
                 """
                 INSERT OR IGNORE INTO brti_observations (
                     index_id, source_ts_ms, received_at_utc, value,
@@ -730,18 +1256,42 @@ class OperationalStore:
                 """,
                 (
                     obs["index_id"],
-                    obs["source_ts_ms"],
-                    obs.get("received_at_utc", utc_iso()),
+                    int(src_ms),
+                    recv,
                     obs["value"],
                     obs.get("avg_60s_value"),
                     obs.get("avg_60s_window_size"),
                     obs.get("final_15m_avg_value"),
                     obs.get("final_15m_window_size"),
                     obs["channel"],
-                    json.dumps(obs.get("raw", {})),
+                    raw_payload,
                 ),
             )
+            inserted = cur.rowcount > 0
+            if inserted:
+                cur.execute(
+                    "UPDATE system_counters SET value = value + 1, updated_at_utc = ? WHERE counter_name = 'brti_observations_total'",
+                    (recv,),
+                )
             self._conn.commit()
+            return inserted
+
+    def get_recent_brti_observations(self, limit: int = 2400) -> list[dict[str, Any]]:
+        with self._read_lock:
+            rows = self._read_conn.execute(
+                """
+                SELECT index_id, source_ts_ms, received_at_utc, value,
+                       avg_60s_value, avg_60s_window_size,
+                       final_15m_avg_value, final_15m_window_size, channel, raw_json
+                FROM brti_observations
+                ORDER BY source_ts_ms DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            out = [dict(r) for r in rows]
+            out.reverse()
+            return out
 
     def get_latest_brti_observation(self) -> dict[str, Any] | None:
         with self._lock:
@@ -749,7 +1299,7 @@ class OperationalStore:
                 """
                 SELECT index_id, source_ts_ms, received_at_utc, value,
                        avg_60s_value, avg_60s_window_size,
-                       final_15m_avg_value, final_15m_window_size, channel
+                       final_15m_avg_value, final_15m_window_size, channel, raw_json
                 FROM brti_observations
                 ORDER BY id DESC
                 LIMIT 1
@@ -832,13 +1382,17 @@ class OperationalStore:
             }
 
     def get_counters(self) -> dict[str, int]:
-        placeholders = ",".join("?" for _ in STATISTICAL_COUNTERS)
+        names = (*STATISTICAL_COUNTERS, "contracts_traded_hundredths")
+        placeholders = ",".join("?" for _ in names)
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT counter_name, value FROM system_counters WHERE counter_name IN ({placeholders})",
-                STATISTICAL_COUNTERS,
+                names,
             ).fetchall()
-            return {row["counter_name"]: int(row["value"]) for row in rows}
+            out = {row["counter_name"]: int(row["value"]) for row in rows}
+            hundredths = out.pop("contracts_traded_hundredths", out.get("contracts_traded", 0) * 100)
+            out["contracts_traded"] = max(out.get("contracts_traded", 0), hundredths // 100)
+            return out
 
     def ping(self) -> bool:
         """Fast O(1) liveness check without full-table scans."""
@@ -846,12 +1400,18 @@ class OperationalStore:
             self._conn.execute("SELECT 1").fetchone()
             return True
 
-    def get_recent_book_observations(self, limit: int = 25) -> list[dict[str, Any]]:
+    def get_recent_book_observations(self, limit: int = 25, ticker: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM book_observations ORDER BY id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if ticker:
+                rows = self._conn.execute(
+                    "SELECT * FROM book_observations WHERE ticker = ? ORDER BY id DESC LIMIT ?",
+                    (ticker, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM book_observations ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
             out = []
             for r in rows:
                 item = dict(r)
@@ -904,7 +1464,11 @@ class OperationalStore:
                 SELECT ticker, open_time, close_time, settlement_ts, result,
                        floor_strike_text, expiration_value_text, volume_fp, source_kind, anomaly_flags_json
                 FROM markets
-                WHERE result IN ('yes', 'no')
+                WHERE LOWER(TRIM(COALESCE(result, ''))) IN ('yes', 'no')
+                  AND (
+                      LOWER(TRIM(COALESCE(status, ''))) IN ('settled', 'finalized')
+                      OR (TRIM(COALESCE(status, '')) = '' AND source_kind = 'historical_package')
+                  )
                 ORDER BY close_time DESC
                 LIMIT ?
                 """,
@@ -913,39 +1477,41 @@ class OperationalStore:
             return [dict(r) for r in rows]
 
     def get_db_stats(self) -> dict[str, Any]:
-        with self._lock:
-            markets_total = self._conn.execute("SELECT COUNT(*) FROM markets").fetchone()[0]
-            markets_hist = self._conn.execute(
+        with self._read_lock:
+            c = self._read_conn
+            markets_total = c.execute("SELECT COUNT(*) FROM markets").fetchone()[0]
+            markets_hist = c.execute(
                 "SELECT COUNT(*) FROM markets WHERE source_kind = 'historical_package'"
             ).fetchone()[0]
-            markets_live = self._conn.execute(
+            markets_live = c.execute(
                 "SELECT COUNT(*) FROM markets WHERE source_kind = 'live_collector'"
             ).fetchone()[0]
-            markets_live_settled = self._conn.execute(
-                "SELECT COUNT(*) FROM markets WHERE source_kind = 'live_collector' AND result IN ('yes', 'no')"
+            markets_live_settled = c.execute(
+                "SELECT COUNT(*) FROM markets WHERE source_kind = 'live_collector' AND LOWER(TRIM(COALESCE(result, ''))) IN ('yes', 'no') AND LOWER(TRIM(COALESCE(status, ''))) IN ('settled', 'finalized')"
             ).fetchone()[0]
-            candles_total = self._conn.execute("SELECT COUNT(*) FROM minute_candles_descriptive").fetchone()[0]
+            candles_total = c.execute("SELECT COUNT(*) FROM minute_candles_descriptive").fetchone()[0]
             lifetime_rows = {
                 r["counter_name"]: int(r["value"])
-                for r in self._conn.execute(
-                    "SELECT counter_name, value FROM system_counters WHERE counter_name IN ('book_observations_total', 'valid_books_total', 'public_trades_total')"
+                for r in c.execute(
+                    "SELECT counter_name, value FROM system_counters WHERE counter_name IN ('book_observations_total', 'valid_books_total', 'public_trades_total', 'brti_observations_total')"
                 ).fetchall()
             }
             books_total = lifetime_rows.get("book_observations_total", 0)
             valid_books_total = lifetime_rows.get("valid_books_total", 0)
             trades_total = lifetime_rows.get("public_trades_total", 0)
-            brti_total = self._conn.execute("SELECT COUNT(*) FROM brti_observations").fetchone()[0]
-            health_errors = self._conn.execute(
+            brti_hot = int(c.execute("SELECT COUNT(*) FROM brti_observations").fetchone()[0])
+            brti_total = max(brti_hot, lifetime_rows.get("brti_observations_total", 0))
+            health_errors = c.execute(
                 "SELECT COUNT(*) FROM data_health_events WHERE severity IN ('error', 'warning')"
             ).fetchone()[0]
-            sessions_total = self._conn.execute("SELECT COUNT(*) FROM collector_sessions").fetchone()[0]
+            sessions_total = c.execute("SELECT COUNT(*) FROM collector_sessions").fetchone()[0]
             experiments = [
                 dict(r)
-                for r in self._conn.execute(
+                for r in c.execute(
                     "SELECT experiment_id, name, phase, status, created_at_utc FROM experiment_registry ORDER BY created_at_utc"
                 ).fetchall()
             ]
-            lat_rows = self._conn.execute(
+            lat_rows = c.execute(
                 "SELECT latency_ms FROM book_observations WHERE latency_ms IS NOT NULL ORDER BY id DESC LIMIT 200"
             ).fetchall()
             latencies = sorted(float(r[0]) for r in lat_rows)
@@ -992,38 +1558,911 @@ class OperationalStore:
 
     def get_pruned_trade_tickers(self) -> set[str]:
         """Return observed tickers whose trades are already verified in Parquet and pruned from SQLite."""
-        with self._lock:
-            rows = self._conn.execute(
+        with self._read_lock:
+            rows = self._read_conn.execute(
                 "SELECT ticker FROM observed_markets WHERE trades_exported_and_pruned = 1"
             ).fetchall()
             return {str(r[0]) for r in rows}
 
-    def prune_exported_market_trades(self, ticker: str) -> int:
-        """Delete closed market's trades from SQLite once verified in Parquet without altering lifetime totals."""
+    def get_pruned_book_tickers(self) -> set[str]:
+        """Return observed tickers whose book_observations are already verified in Parquet and pruned."""
+        with self._read_lock:
+            rows = self._read_conn.execute(
+                "SELECT ticker FROM observed_markets WHERE books_exported_and_pruned = 1"
+            ).fetchall()
+            return {str(r[0]) for r in rows}
+
+    def get_active_or_unpruned_observed_tickers(self, closed_before_utc: str | None = None) -> list[str]:
+        """Return observed tickers whose market is still open or that have any remaining hot rows in SQLite."""
+        cutoff = closed_before_utc or "1970-01-01T00:00:00Z"
+        with self._read_lock:
+            rows = self._read_conn.execute(
+                """
+                SELECT o.ticker
+                FROM observed_markets o
+                LEFT JOIN markets m ON m.ticker = o.ticker
+                WHERE m.close_time IS NULL OR m.close_time >= ?
+                UNION
+                SELECT DISTINCT ticker FROM book_observations
+                UNION
+                SELECT DISTINCT ticker FROM public_trades
+                ORDER BY ticker
+                """,
+                (cutoff,),
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def prune_cold_trade_receipts(
+        self,
+        parquet_dir: Path,
+        *,
+        now_override: datetime | None = None,
+    ) -> int:
+        """Drop non-override SQLite receipt rows for manifested, pruned markets closed longer than the hot redelivery horizon."""
+        self._parquet_dir = parquet_dir
+        ref_now = now_override or utc_now()
+        cutoff_dt = ref_now - timedelta(hours=TRADE_RECEIPT_HOT_RETENTION_HOURS)
+        with self._read_lock:
+            cand_rows = self._read_conn.execute(
+                """
+                SELECT DISTINCT s.ticker, m.close_time
+                FROM seen_trade_receipts s
+                JOIN observed_markets o ON o.ticker = s.ticker
+                JOIN markets m ON m.ticker = s.ticker
+                WHERE s.is_override = 0
+                  AND o.trades_exported_and_pruned = 1
+                  AND m.close_time IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM public_trades p WHERE p.ticker = s.ticker)
+                """
+            ).fetchall()
+            manifests = {
+                str(r[0])
+                for r in self._read_conn.execute(
+                    "SELECT dataset_key FROM parquet_export_manifest WHERE dataset_key LIKE 'trades_by_market/%.parquet'"
+                ).fetchall()
+            }
+        eligible_tickers: list[str] = []
+        for r in cand_rows:
+            tkr = str(r[0])
+            c_dt = parse_utc(r[1])
+            if c_dt is None or c_dt >= cutoff_dt:
+                continue
+            d_key = f"trades_by_market/{_safe_segment(tkr)}.parquet"
+            if d_key in manifests and (parquet_dir / d_key).exists():
+                eligible_tickers.append(tkr)
+        if not eligible_tickers:
+            return 0
+        deleted_total = 0
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("DELETE FROM public_trades WHERE ticker = ?", (ticker,))
-            deleted = cur.rowcount
-            cur.execute(
-                "UPDATE observed_markets SET trades_exported_and_pruned = 1 WHERE ticker = ?",
-                (ticker,),
+            now_s = utc_iso(ref_now)
+            try:
+                for offset in range(0, len(eligible_tickers), 400):
+                    chunk = eligible_tickers[offset : offset + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur.execute(
+                        f"DELETE FROM seen_trade_receipts WHERE is_override = 0 AND ticker IN ({placeholders})",
+                        tuple(chunk),
+                    )
+                    deleted_total += max(0, cur.rowcount)
+                if deleted_total > 0:
+                    self._sync_persisted_backfill_receipt_count_cur(cur, now_s)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return deleted_total
+
+    def backfill_seen_trade_receipts_from_parquet(
+        self,
+        parquet_dir: Path,
+        *,
+        now_override: datetime | None = None,
+        force: bool = True,
+    ) -> int:
+        """Backfill hot seen_trade_receipts from verified trade Parquet partitions with persistent completion & structural-hold gating."""
+        self._parquet_dir = parquet_dir
+        ref_now = now_override or utc_now()
+        cold_cutoff_dt = ref_now - timedelta(hours=TRADE_RECEIPT_HOT_RETENTION_HOURS)
+        with self._read_lock:
+            manifest_by_key = {
+                str(r["dataset_key"]): dict(r)
+                for r in self._read_conn.execute(
+                    "SELECT dataset_key, row_count, sha256 FROM parquet_export_manifest WHERE dataset_key LIKE 'trades_by_market/%.parquet'"
+                ).fetchall()
+            }
+            pruned_tickers = [
+                str(r[0])
+                for r in self._read_conn.execute(
+                    "SELECT ticker FROM observed_markets WHERE trades_exported_and_pruned = 1"
+                ).fetchall()
+            ]
+            market_close_by_tkr = {
+                str(r[0]): str(r[1])
+                for r in self._read_conn.execute(
+                    "SELECT ticker, close_time FROM markets WHERE close_time IS NOT NULL"
+                ).fetchall()
+            }
+            hot_tickers_set = {
+                str(r[0])
+                for r in self._read_conn.execute("SELECT DISTINCT ticker FROM public_trades").fetchall()
+            }
+            hot_trades_count = int(self._read_conn.execute("SELECT COUNT(*) FROM public_trades").fetchone()[0])
+            seen_count = int(self._read_conn.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0])
+            cur_tot_r0 = self._read_conn.execute(
+                "SELECT value FROM system_counters WHERE counter_name = 'public_trades_total'"
+            ).fetchone()
+            current_total_0 = int(cur_tot_r0[0]) if cur_tot_r0 is not None else 0
+            kv_row = self._read_conn.execute(
+                "SELECT value_json FROM system_kv_state WHERE state_key = ?",
+                (BACKFILL_STATE_KV_KEY,),
+            ).fetchone()
+        persisted_kv: dict[str, Any] = {}
+        if kv_row is not None:
+            try:
+                persisted_kv = json.loads(str(kv_row[0]))
+            except Exception:
+                persisted_kv = {}
+
+        pruned_set = set(pruned_tickers)
+        expected_keys: set[str] = {
+            k for k, m in manifest_by_key.items() if int(m.get("row_count") or 0) > 0
+        }
+        legacy_pruned_without_manifest_keys: set[str] = set()
+        for tkr in pruned_tickers:
+            d_key = f"trades_by_market/{_safe_segment(tkr)}.parquet"
+            m_entry = manifest_by_key.get(d_key)
+            if m_entry is None:
+                expected_keys.add(d_key)
+                legacy_pruned_without_manifest_keys.add(d_key)
+            elif int(m_entry.get("row_count") or 0) > 0:
+                expected_keys.add(d_key)
+
+        trades_dir = parquet_dir / "trades_by_market"
+        if not trades_dir.exists():
+            self._last_receipt_backfill_complete = len(expected_keys) == 0
+            return 0
+        try:
+            import pyarrow.parquet as pq
+        except ImportError:
+            self._last_receipt_backfill_complete = False
+            return 0
+
+        # Promote any committed `.gen_committed.<sha16>` trade partitions before verifying files on disk
+        for d_key, m_info in manifest_by_key.items():
+            exp_sha = str(m_info.get("sha256") or "")
+            if not exp_sha:
+                continue
+            canonical = parquet_dir / d_key
+            staged = canonical.with_name(f"{canonical.name}.gen_committed.{exp_sha[:16]}")
+            try:
+                if staged.exists() and hashlib.sha256(staged.read_bytes()).hexdigest() == exp_sha:
+                    staged.replace(canonical)
+            except OSError:
+                pass
+
+        if not force:
+            if (
+                persisted_kv.get("complete") is True
+                and int(persisted_kv.get("hot_receipts_count", -1)) == seen_count
+                and len(legacy_pruned_without_manifest_keys) == 0
+                and all((parquet_dir / k).exists() for k in expected_keys)
+            ):
+                self._last_receipt_backfill_complete = True
+                return 0
+
+            dir_sig_pre = tuple(
+                (p.name, st.st_size, st.st_mtime_ns)
+                for p in sorted(trades_dir.glob("*.parquet"))
+                for st in (p.stat(),)
             )
+            cur_hold_fp = (
+                dir_sig_pre,
+                len(expected_keys),
+                len(legacy_pruned_without_manifest_keys),
+                hot_trades_count,
+                current_total_0,
+            )
+            if (
+                self._last_structural_hold_fingerprint is not None
+                and cur_hold_fp == self._last_structural_hold_fingerprint
+            ):
+                self._last_receipt_backfill_complete = False
+                return 0
+
+        def _earlier_utc_str(a: str, b: str) -> tuple[str, bool]:
+            """Return (earliest_timestamp_str, existing_a_was_strictly_later_than_b)."""
+            if not a:
+                return (b, False)
+            if not b:
+                return (a, False)
+            dt_a = parse_utc(a)
+            dt_b = parse_utc(b)
+            if dt_a is not None and dt_b is not None:
+                if dt_a > dt_b:
+                    return b, True
+                return a, False
+            if a > b:
+                return b, True
+            return a, False
+
+        inserted_total = 0
+        io_read_errors = 0
+        missing_expected_keys = sorted(k for k in expected_keys if not (parquet_dir / k).exists())
+        # Clear warning suppression for any previously missing key that has now been restored on disk
+        for prev_w in list(self._emitted_backfill_warnings):
+            if prev_w.startswith("miss:") and prev_w[5:] not in missing_expected_keys:
+                self._emitted_backfill_warnings.discard(prev_w)
+        failed_files = len(missing_expected_keys)
+        emitted_this_pass = 0
+        for miss_key in missing_expected_keys:
+            w_tag = f"miss:{miss_key}"
+            if w_tag in self._emitted_backfill_warnings:
+                continue
+            self._emitted_backfill_warnings.add(w_tag)
+            if emitted_this_pass < 5:
+                self.record_health_event(
+                    session_id=None,
+                    severity="warning",
+                    event_type="parquet_missing_trade_partition",
+                    source="parquet_backfill",
+                    message=f"Expected archived trade partition missing during receipt backfill: {miss_key}",
+                    details={"dataset_key": miss_key},
+                )
+                emitted_this_pass += 1
+
+        cold_unique_digests: set[bytes] = set()
+        verified_legacy_manifests: list[tuple[str, int, str]] = []
+        for part_file in sorted(trades_dir.glob("*.parquet")):
+            d_key = f"trades_by_market/{part_file.name}"
+            m_info = manifest_by_key.get(d_key)
+            if m_info is None and d_key not in legacy_pruned_without_manifest_keys:
+                # Ignore stray unmanifested files so an unverified file never alters receipts, hot rows, or counters!
+                continue
+            try:
+                actual_sha = hashlib.sha256(part_file.read_bytes()).hexdigest()
+                if m_info is not None and m_info.get("sha256") and actual_sha != str(m_info["sha256"]):
+                    failed_files += 1
+                    continue
+                if hasattr(pq, "ParquetFile"):
+                    pf = pq.ParquetFile(part_file)
+                    avail_cols = set(pf.schema_arrow.names) if hasattr(pf, "schema_arrow") else {"trade_id", "ticker", "received_at_utc"}
+                    want_cols = [c for c in ("trade_id", "ticker", "received_at_utc", "created_time") if c in avail_cols]
+                    batches = pf.iter_batches(batch_size=4096, columns=want_cols or None)
+                else:
+                    batches = [pq.read_table(part_file)]
+                all_rows: list[dict[str, Any]] = []
+                for batch in batches:
+                    all_rows.extend(batch.to_pylist())
+                if m_info is not None and m_info.get("row_count") is not None and len(all_rows) != int(m_info["row_count"]):
+                    failed_files += 1
+                    continue
+                ticker_mismatch = False
+                params: list[tuple[str, str, str]] = []
+                for r in all_rows:
+                    if not r.get("trade_id"):
+                        continue
+                    row_tkr = str(r.get("ticker") or "")
+                    if not row_tkr or _safe_segment(row_tkr) != part_file.stem:
+                        ticker_mismatch = True
+                        break
+                    params.append(
+                        (
+                            str(r["trade_id"]),
+                            row_tkr,
+                            str(r.get("received_at_utc") or r.get("created_time") or ""),
+                        )
+                    )
+                if ticker_mismatch:
+                    failed_files += 1
+                    continue
+                if d_key in legacy_pruned_without_manifest_keys:
+                    verified_legacy_manifests.append((d_key, len(all_rows), actual_sha))
+                if not params:
+                    continue
+                part_tkr = params[0][1]
+                close_dt = parse_utc(market_close_by_tkr.get(part_tkr))
+                is_cold_tkr = (
+                    part_tkr in pruned_set
+                    and part_tkr not in hot_tickers_set
+                    and close_dt is not None
+                    and close_dt < cold_cutoff_dt
+                )
+                if is_cold_tkr:
+                    with self._read_lock:
+                        has_hot_seen = int(
+                            self._read_conn.execute(
+                                "SELECT COUNT(*) FROM seen_trade_receipts WHERE ticker = ?",
+                                (part_tkr,),
+                            ).fetchone()[0]
+                        )
+                    if has_hot_seen == 0:
+                        for tid, _, _ in params:
+                            cold_unique_digests.add(hashlib.blake2b(tid.encode("utf-8"), digest_size=12).digest())
+                        continue
+
+                with self._lock:
+                    try:
+                        cur = self._conn.cursor()
+                        now_utc = utc_iso(ref_now)
+                        reconciled_redeliveries = 0
+                        pruned_map: dict[str, bool] = {}
+                        for tid, tkr, arch_recv in params:
+                            if tkr not in pruned_map:
+                                om = cur.execute(
+                                    "SELECT trades_exported_and_pruned FROM observed_markets WHERE ticker = ?",
+                                    (tkr,),
+                                ).fetchone()
+                                pruned_map[tkr] = bool(om and om[0])
+                            existing = cur.execute(
+                                "SELECT first_received_at_utc FROM seen_trade_receipts WHERE trade_id = ?",
+                                (tid,),
+                            ).fetchone()
+                            if existing is None:
+                                cur.execute(
+                                    "INSERT INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override) VALUES (?, ?, ?, 0)",
+                                    (tid, tkr, arch_recv),
+                                )
+                                inserted_total += max(0, cur.rowcount)
+                            else:
+                                earliest_recv, existing_was_later = _earlier_utc_str(str(existing[0]), arch_recv)
+                                if earliest_recv and earliest_recv != str(existing[0]):
+                                    cur.execute(
+                                        "UPDATE seen_trade_receipts SET first_received_at_utc = ? WHERE trade_id = ?",
+                                        (earliest_recv, tid),
+                                    )
+                                if pruned_map[tkr]:
+                                    cur.execute(
+                                        "DELETE FROM public_trades WHERE trade_id = ? AND ticker = ?",
+                                        (tid, tkr),
+                                    )
+                                    deleted_hot_dup = cur.rowcount > 0
+                                    if deleted_hot_dup or existing_was_later:
+                                        reconciled_redeliveries += 1
+                                elif existing_was_later and earliest_recv:
+                                    cur.execute(
+                                        "UPDATE public_trades SET received_at_utc = ? WHERE trade_id = ? AND ticker = ?",
+                                        (earliest_recv, tid, tkr),
+                                    )
+                                    reconciled_redeliveries += 1
+                        if reconciled_redeliveries > 0:
+                            cur.execute(
+                                "UPDATE system_counters SET value = MAX(0, value - ?), updated_at_utc = ? WHERE counter_name = 'public_trades_total'",
+                                (reconciled_redeliveries, now_utc),
+                            )
+                        self._conn.commit()
+                    except Exception:
+                        self._conn.rollback()
+                        raise
+            except Exception:
+                failed_files += 1
+                io_read_errors += 1
+                continue
+
+        gap_event_payload: dict[str, Any] | None = None
+        if failed_files == 0:
+            with self._lock:
+                try:
+                    cur = self._conn.cursor()
+                    now_utc = utc_iso(ref_now)
+                    cur.execute(
+                        """
+                        INSERT OR IGNORE INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc, is_override)
+                        SELECT trade_id, ticker, received_at_utc, 0 FROM public_trades
+                        """
+                    )
+                    hot_seen_digests = {
+                        hashlib.blake2b(str(r[0]).encode("utf-8"), digest_size=12).digest()
+                        for r in cur.execute("SELECT trade_id FROM seen_trade_receipts").fetchall()
+                    }
+                    exact_unique = len(cold_unique_digests | hot_seen_digests)
+                    cur_tot_row = cur.execute(
+                        "SELECT value FROM system_counters WHERE counter_name = 'public_trades_total'"
+                    ).fetchone()
+                    current_total = int(cur_tot_row[0]) if cur_tot_row is not None else 0
+                    if legacy_pruned_without_manifest_keys and exact_unique < current_total:
+                        # Unmanifested legacy partition(s) + hot rows account for fewer unique trades than historical counter: preserve counter & hold incomplete!
+                        failed_files += 1
+                        gap_tag = f"gap:{exact_unique}:{current_total}"
+                        if gap_tag not in self._emitted_backfill_warnings:
+                            self._emitted_backfill_warnings.add(gap_tag)
+                            gap_event_payload = {
+                                "archive_plus_hot_unique": exact_unique,
+                                "public_trades_total": current_total,
+                                "legacy_unmanifested_partitions": len(legacy_pruned_without_manifest_keys),
+                            }
+                    else:
+                        if not legacy_pruned_without_manifest_keys or exact_unique > current_total:
+                            cur.execute(
+                                "UPDATE system_counters SET value = ?, updated_at_utc = ? WHERE counter_name = 'public_trades_total'",
+                                (exact_unique, now_utc),
+                            )
+                        for leg_key, leg_rows, leg_sha in verified_legacy_manifests:
+                            self._upsert_manifest_cur(
+                                cur,
+                                dataset_key=leg_key,
+                                row_count=leg_rows,
+                                sha256=leg_sha,
+                                max_row_id=None,
+                                pruned=True,
+                                now_utc=now_utc,
+                            )
+                        final_hot_cnt = int(cur.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0])
+                        cur.execute(
+                            """
+                            INSERT INTO system_kv_state (state_key, value_json, updated_at_utc)
+                            VALUES (?, ?, ?)
+                            ON CONFLICT(state_key) DO UPDATE SET
+                                value_json = excluded.value_json,
+                                updated_at_utc = excluded.updated_at_utc
+                            """,
+                            (
+                                BACKFILL_STATE_KV_KEY,
+                                json.dumps({"complete": True, "hot_receipts_count": final_hot_cnt}, separators=(",", ":")),
+                                now_utc,
+                            ),
+                        )
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
+
+        if gap_event_payload is not None:
+            self.record_health_event(
+                session_id=None,
+                severity="warning",
+                event_type="parquet_trade_archive_count_gap",
+                source="parquet_backfill",
+                message=(
+                    f"Trade archive + hot rows ({gap_event_payload['archive_plus_hot_unique']}) "
+                    f"below historical public_trades_total ({gap_event_payload['public_trades_total']}); "
+                    "preserving lifetime counter and holding legacy backfill open"
+                ),
+                details=gap_event_payload,
+            )
+
+        if failed_files == 0:
+            self._last_structural_hold_fingerprint = None
+            self.prune_cold_trade_receipts(parquet_dir, now_override=ref_now)
+        else:
+            with self._lock:
+                try:
+                    self._conn.execute(
+                        """
+                        INSERT INTO system_kv_state (state_key, value_json, updated_at_utc)
+                        VALUES (?, '{"complete":false}', ?)
+                        ON CONFLICT(state_key) DO UPDATE SET
+                            value_json = '{"complete":false}',
+                            updated_at_utc = excluded.updated_at_utc
+                        """,
+                        (BACKFILL_STATE_KV_KEY, utc_iso(ref_now)),
+                    )
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
+            if io_read_errors == 0:
+                dir_sig_post = tuple(
+                    (p.name, st.st_size, st.st_mtime_ns)
+                    for p in sorted(trades_dir.glob("*.parquet"))
+                    for st in (p.stat(),)
+                )
+                with self._read_lock:
+                    ht_after = int(self._read_conn.execute("SELECT COUNT(*) FROM public_trades").fetchone()[0])
+                    ct_r = self._read_conn.execute(
+                        "SELECT value FROM system_counters WHERE counter_name = 'public_trades_total'"
+                    ).fetchone()
+                    ct_after = int(ct_r[0]) if ct_r is not None else 0
+                self._last_structural_hold_fingerprint = (
+                    dir_sig_post,
+                    len(expected_keys),
+                    len(legacy_pruned_without_manifest_keys),
+                    ht_after,
+                    ct_after,
+                )
+            else:
+                self._last_structural_hold_fingerprint = None
+
+        self._last_receipt_backfill_complete = failed_files == 0
+        return inserted_total
+
+    def get_first_trade_receipts_for_ticker(self, ticker: str) -> dict[str, str]:
+        """Return durable earliest receipt timestamps by trade_id for `ticker`."""
+        with self._read_lock:
+            rows = self._read_conn.execute(
+                "SELECT trade_id, first_received_at_utc FROM seen_trade_receipts WHERE ticker = ?",
+                (ticker,),
+            ).fetchall()
+            return {str(r[0]): str(r[1]) for r in rows}
+
+    def are_all_brti_rows_hot(self, rows: Sequence[Mapping[str, Any]]) -> bool:
+        """Return True iff `rows` is non-empty and every archived BRTI row identically matches a hot row in `brti_observations`."""
+        if not rows:
+            return False
+        wanted: list[tuple[int, str, int, str, str]] = []
+        for r in rows:
+            if r.get("id") is None or r.get("source_ts_ms") is None:
+                return False
+            wanted.append(
+                (
+                    int(r["id"]),
+                    str(r.get("index_id") or ""),
+                    int(r["source_ts_ms"]),
+                    str(r.get("channel") or ""),
+                    str(r.get("value") or ""),
+                )
+            )
+        unique_ids = sorted({w[0] for w in wanted})
+        with self._read_lock:
+            hot_by_id: dict[int, tuple[str, int, str, str]] = {}
+            for offset in range(0, len(unique_ids), 800):
+                chunk = unique_ids[offset : offset + 800]
+                placeholders = ",".join("?" for _ in chunk)
+                fetched = self._read_conn.execute(
+                    f"SELECT id, index_id, source_ts_ms, channel, value FROM brti_observations WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall()
+                for fr in fetched:
+                    hot_by_id[int(fr[0])] = (str(fr[1]), int(fr[2]), str(fr[3]), str(fr[4]))
+        for rid, idx_id, ts_ms, chan, val in wanted:
+            if hot_by_id.get(rid) != (idx_id, ts_ms, chan, val):
+                return False
+        return True
+
+    def are_all_brti_ids_hot(self, ids: Sequence[int]) -> bool:
+        """Return True iff `ids` is non-empty and every integer id is currently hot in `brti_observations`."""
+        unique_ids = sorted({int(x) for x in ids})
+        if not unique_ids:
+            return False
+        with self._read_lock:
+            found = 0
+            for offset in range(0, len(unique_ids), 800):
+                chunk = unique_ids[offset : offset + 800]
+                placeholders = ",".join("?" for _ in chunk)
+                cnt = self._read_conn.execute(
+                    f"SELECT COUNT(*) FROM brti_observations WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchone()[0]
+                found += int(cnt)
+            return found == len(unique_ids)
+
+    def get_safety_latch(self, experiment_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT experiment_id, latched, reason, latched_at_utc FROM experiment_safety_latches WHERE experiment_id = ? AND latched = 1",
+                (experiment_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def set_safety_latch(self, experiment_id: str, reason: str) -> None:
+        now = utc_iso()
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO experiment_safety_latches (experiment_id, latched, reason, latched_at_utc)
+                    VALUES (?, 1, ?, ?)
+                    ON CONFLICT(experiment_id) DO UPDATE SET
+                        latched = 1,
+                        reason = excluded.reason,
+                        latched_at_utc = COALESCE(experiment_safety_latches.latched_at_utc, excluded.latched_at_utc)
+                    """,
+                    (experiment_id, str(reason), now),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def get_or_init_cohort_forward_start(
+        self,
+        experiment_id: str,
+        cohort_spec_hash: str,
+        default_start_utc: str | None = None,
+    ) -> str:
+        cohort_key = f"{experiment_id}:{cohort_spec_hash}"
+        start_val = default_start_utc or "1970-01-01T00:00:00Z"
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT forward_start_utc FROM experiment_cohort_starts WHERE cohort_key = ?",
+                (cohort_key,),
+            ).fetchone()
+            if row is not None:
+                return str(row["forward_start_utc"])
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO experiment_cohort_starts (cohort_key, experiment_id, cohort_spec_hash, forward_start_utc)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (cohort_key, experiment_id, cohort_spec_hash, start_val),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            return start_val
+
+    def get_parquet_manifest(self, dataset_key: str) -> dict[str, Any] | None:
+        with self._read_lock:
+            row = self._read_conn.execute(
+                "SELECT * FROM parquet_export_manifest WHERE dataset_key = ?",
+                (dataset_key,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def record_parquet_manifest(
+        self,
+        *,
+        dataset_key: str,
+        row_count: int,
+        sha256: str,
+        max_row_id: int | None = None,
+        pruned: bool = False,
+    ) -> None:
+        now = utc_iso()
+        with self._lock:
+            self._upsert_manifest_cur(
+                self._conn.cursor(),
+                dataset_key=dataset_key,
+                row_count=row_count,
+                sha256=sha256,
+                max_row_id=max_row_id,
+                pruned=pruned,
+                now_utc=now,
+            )
+            self._conn.commit()
+
+    @staticmethod
+    def _upsert_manifest_cur(
+        cur: sqlite3.Cursor,
+        *,
+        dataset_key: str,
+        row_count: int,
+        sha256: str,
+        max_row_id: int | None,
+        pruned: bool,
+        now_utc: str,
+    ) -> None:
+        cur.execute(
+            """
+            INSERT INTO parquet_export_manifest
+                (dataset_key, row_count, max_row_id, sha256, exported_at_utc, pruned_at_utc)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(dataset_key) DO UPDATE SET
+                row_count = excluded.row_count,
+                max_row_id = COALESCE(excluded.max_row_id, parquet_export_manifest.max_row_id),
+                sha256 = excluded.sha256,
+                exported_at_utc = excluded.exported_at_utc,
+                pruned_at_utc = COALESCE(excluded.pruned_at_utc, parquet_export_manifest.pruned_at_utc)
+            """,
+            (dataset_key, int(row_count), max_row_id, sha256, now_utc, now_utc if pruned else None),
+        )
+
+    def finalize_market_trades_archive(
+        self,
+        *,
+        ticker: str,
+        dataset_key: str,
+        row_count: int,
+        sha256: str,
+        verified_trade_ids: Sequence[str],
+        prune: bool,
+    ) -> int:
+        """Atomically record the trade Parquet manifest and prune verified trade_ids when closed (rolls back on error)."""
+        now = utc_iso()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = 0
+                if prune:
+                    ids = list(verified_trade_ids)
+                    for i in range(0, len(ids), 450):
+                        chunk = ids[i : i + 450]
+                        placeholders = ",".join("?" for _ in chunk)
+                        cur.execute(
+                            f"DELETE FROM public_trades WHERE ticker = ? AND trade_id IN ({placeholders})",
+                            [ticker, *chunk],
+                        )
+                        deleted += cur.rowcount
+                    cur.execute(
+                        "UPDATE observed_markets SET trades_exported_and_pruned = 1 WHERE ticker = ?",
+                        (ticker,),
+                    )
+                self._upsert_manifest_cur(
+                    cur,
+                    dataset_key=dataset_key,
+                    row_count=row_count,
+                    sha256=sha256,
+                    max_row_id=None,
+                    pruned=prune,
+                    now_utc=now,
+                )
+                cur.execute(
+                    "UPDATE seen_trade_receipts SET is_override = 0 WHERE ticker = ? AND is_override = 1",
+                    (ticker,),
+                )
+                self._conn.commit()
+                self._cold_trade_receipt_cache.pop(ticker, None)
+                return int(deleted)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def finalize_market_books_archive(
+        self,
+        *,
+        ticker: str,
+        dataset_key: str,
+        row_count: int,
+        sha256: str,
+        max_id: int,
+        prune: bool,
+    ) -> int:
+        """Atomically record the book Parquet manifest and prune verified book_observations up to max_id (rolls back on error)."""
+        now = utc_iso()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = 0
+                if prune:
+                    cur.execute("DELETE FROM book_observations WHERE ticker = ? AND id <= ?", (ticker, int(max_id)))
+                    deleted = cur.rowcount
+                    cur.execute(
+                        "UPDATE observed_markets SET books_exported_and_pruned = 1 WHERE ticker = ?",
+                        (ticker,),
+                    )
+                self._upsert_manifest_cur(
+                    cur,
+                    dataset_key=dataset_key,
+                    row_count=row_count,
+                    sha256=sha256,
+                    max_row_id=int(max_id),
+                    pruned=prune,
+                    now_utc=now,
+                )
+                self._conn.commit()
+                return int(deleted)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def prune_exported_market_trades(self, ticker: str, verified_trade_ids: Sequence[str] | None = None) -> int:
+        """Delete only verified exported trade_ids for a closed market, rolling back on error."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = 0
+                if verified_trade_ids is None:
+                    cur.execute("DELETE FROM public_trades WHERE ticker = ?", (ticker,))
+                    deleted = cur.rowcount
+                else:
+                    ids = list(verified_trade_ids)
+                    for i in range(0, len(ids), 450):
+                        chunk = ids[i : i + 450]
+                        placeholders = ",".join("?" for _ in chunk)
+                        cur.execute(
+                            f"DELETE FROM public_trades WHERE ticker = ? AND trade_id IN ({placeholders})",
+                            [ticker, *chunk],
+                        )
+                        deleted += cur.rowcount
+                cur.execute(
+                    "UPDATE observed_markets SET trades_exported_and_pruned = 1 WHERE ticker = ?",
+                    (ticker,),
+                )
+                self._conn.commit()
+                return int(deleted)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def prune_exported_market_books(self, ticker: str, max_id: int) -> int:
+        """Delete closed market book_observations up to verified high-water-mark max_id, rolling back on error."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                cur.execute("DELETE FROM book_observations WHERE ticker = ? AND id <= ?", (ticker, int(max_id)))
+                deleted = cur.rowcount
+                cur.execute(
+                    "UPDATE observed_markets SET books_exported_and_pruned = 1 WHERE ticker = ?",
+                    (ticker,),
+                )
+                self._conn.commit()
+                return int(deleted)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def iter_brti_observations_page(
+        self,
+        *,
+        after_id: int,
+        cutoff_source_ts_ms: int,
+        limit: int = 20_000,
+    ) -> list[dict[str, Any]]:
+        """Read one bounded page of older BRTI rows (including raw_json) via isolated reader connection."""
+        with self._read_lock:
+            rows = self._read_conn.execute(
+                """
+                SELECT id, index_id, source_ts_ms, received_at_utc, value,
+                       avg_60s_value, avg_60s_window_size,
+                       final_15m_avg_value, final_15m_window_size, channel, raw_json
+                FROM brti_observations
+                WHERE id > ? AND source_ts_ms <= ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (int(after_id), int(cutoff_source_ts_ms), int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def iter_brti_observations_before(self, cutoff_source_ts_ms: int, limit: int = 20_000) -> list[dict[str, Any]]:
+        return self.iter_brti_observations_page(after_id=0, cutoff_source_ts_ms=cutoff_source_ts_ms, limit=limit)
+
+    def finalize_brti_parts_and_prune_page(
+        self,
+        *,
+        manifests: Sequence[tuple[str, int, int, str]],
+        min_id: int,
+        max_id: int,
+        cutoff_source_ts_ms: int,
+    ) -> int:
+        """Atomically record verified BRTI part-file manifests and prune that bounded ID page (rolls back on error)."""
+        now = utc_iso()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                for dataset_key, row_cnt, part_max_id, sha in manifests:
+                    self._upsert_manifest_cur(
+                        cur,
+                        dataset_key=dataset_key,
+                        row_count=row_cnt,
+                        sha256=sha,
+                        max_row_id=part_max_id,
+                        pruned=True,
+                        now_utc=now,
+                    )
+                cur.execute(
+                    "DELETE FROM brti_observations WHERE id >= ? AND id <= ? AND source_ts_ms <= ?",
+                    (int(min_id), int(max_id), int(cutoff_source_ts_ms)),
+                )
+                deleted = cur.rowcount
+                self._conn.commit()
+                return int(deleted)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def prune_exported_brti_observations(self, max_id: int, cutoff_source_ts_ms: int) -> int:
+        """Delete archived BRTI observations up to verified max_id & cutoff_source_ts_ms while keeping recent hot rows."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "DELETE FROM brti_observations WHERE id <= ? AND source_ts_ms <= ?",
+                (int(max_id), int(cutoff_source_ts_ms)),
+            )
+            deleted = cur.rowcount
             self._conn.commit()
             return int(deleted)
 
     def iter_market_book_observations(self, ticker: str) -> list[dict[str, Any]]:
-        """Return all raw book_observations rows for one market ticker."""
-        with self._lock:
-            rows = self._conn.execute(
+        """Return all raw book_observations rows for one market ticker via isolated reader connection."""
+        with self._read_lock:
+            rows = self._read_conn.execute(
                 "SELECT * FROM book_observations WHERE ticker = ? ORDER BY id ASC",
                 (ticker,),
             ).fetchall()
             return [dict(r) for r in rows]
 
     def iter_market_public_trades(self, ticker: str) -> list[dict[str, Any]]:
-        """Return all raw public_trades rows for one market ticker."""
-        with self._lock:
-            rows = self._conn.execute(
+        """Return all raw public_trades rows for one market ticker via isolated reader connection."""
+        with self._read_lock:
+            rows = self._read_conn.execute(
                 "SELECT * FROM public_trades WHERE ticker = ? ORDER BY created_time ASC, trade_id ASC",
                 (ticker,),
             ).fetchall()
@@ -1133,84 +2572,218 @@ class OperationalStore:
             )
             self._conn.commit()
 
-    def get_episode_counts_by_ticker(self) -> dict[str, int]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT ticker, COUNT(*) AS cnt FROM paper_episodes GROUP BY ticker"
-            ).fetchall()
+    def get_episode_counts_by_ticker(self, experiment_id: str | None = None) -> dict[str, int]:
+        with self._read_lock:
+            if experiment_id is not None:
+                rows = self._read_conn.execute(
+                    "SELECT ticker, COUNT(*) AS cnt FROM paper_episodes WHERE experiment_id = ? GROUP BY ticker",
+                    (experiment_id,),
+                ).fetchall()
+            else:
+                rows = self._read_conn.execute(
+                    "SELECT ticker, COUNT(*) AS cnt FROM paper_episodes GROUP BY ticker"
+                ).fetchall()
             return {str(r["ticker"]): int(r["cnt"]) for r in rows}
+
+    def get_experiment_paper_state(self, experiment_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Load persisted episodes and orders for one experiment_id so PaperBroker recovers cleanly across restarts."""
+        with self._read_lock:
+            ep_rows = self._read_conn.execute(
+                "SELECT * FROM paper_episodes WHERE experiment_id = ? ORDER BY opened_at_utc ASC, episode_id ASC",
+                (experiment_id,),
+            ).fetchall()
+            ord_rows = self._read_conn.execute(
+                "SELECT * FROM paper_orders WHERE experiment_id = ? ORDER BY submitted_at_utc ASC",
+                (experiment_id,),
+            ).fetchall()
+            episodes = []
+            for r in ep_rows:
+                item = dict(r)
+                item["details"] = json.loads(item.pop("details_json")) if item.get("details_json") else {}
+                episodes.append(item)
+            orders = []
+            for r in ord_rows:
+                item = dict(r)
+                item["details"] = json.loads(item.pop("details_json")) if item.get("details_json") else {}
+                orders.append(item)
+            return {"episodes": episodes, "orders": orders}
+
+    def get_all_open_paper_episodes(self) -> list[dict[str, Any]]:
+        """Return all open paper_episodes across all experiments so cutover or delayed windows are drained."""
+        with self._read_lock:
+            rows = self._read_conn.execute(
+                "SELECT * FROM paper_episodes WHERE state = 'open' ORDER BY opened_at_utc ASC"
+            ).fetchall()
+            out = []
+            for r in rows:
+                item = dict(r)
+                item["details"] = json.loads(item.pop("details_json")) if item.get("details_json") else {}
+                out.append(item)
+            return out
+
+    @staticmethod
+    def _upsert_order_cur(cur: sqlite3.Cursor, order: dict[str, Any]) -> None:
+        cur.execute(
+            """
+            INSERT INTO paper_orders (
+                intent_id, experiment_id, episode_id, ticker, side, side_action,
+                requested_qty, filled_qty, limit_price, state,
+                submitted_at_utc, arrival_due_utc, updated_at_utc, reason, details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(intent_id) DO UPDATE SET
+                filled_qty = excluded.filled_qty,
+                state = excluded.state,
+                updated_at_utc = excluded.updated_at_utc,
+                details_json = excluded.details_json
+            """,
+            (
+                order["intent_id"],
+                order["experiment_id"],
+                order["episode_id"],
+                order["ticker"],
+                order["side"],
+                order["side_action"],
+                order["requested_qty"],
+                order["filled_qty"],
+                order.get("limit_price"),
+                order["state"],
+                order["submitted_at_utc"],
+                order["arrival_due_utc"],
+                order["updated_at_utc"],
+                order["reason"],
+                json.dumps(order.get("details", {})),
+            ),
+        )
+
+    @staticmethod
+    def _upsert_episode_cur(cur: sqlite3.Cursor, ep: dict[str, Any]) -> None:
+        cur.execute(
+            """
+            INSERT INTO paper_episodes (
+                episode_id, experiment_id, ticker, side, state,
+                opened_at_utc, closed_at_utc, committed_cash_usd,
+                realized_net_proceeds_usd, open_quantity, total_fees_usd,
+                exit_reason, details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(episode_id) DO UPDATE SET
+                state = excluded.state,
+                closed_at_utc = excluded.closed_at_utc,
+                committed_cash_usd = excluded.committed_cash_usd,
+                realized_net_proceeds_usd = excluded.realized_net_proceeds_usd,
+                open_quantity = excluded.open_quantity,
+                total_fees_usd = excluded.total_fees_usd,
+                exit_reason = excluded.exit_reason,
+                details_json = excluded.details_json
+            """,
+            (
+                ep["episode_id"],
+                ep["experiment_id"],
+                ep["ticker"],
+                ep["side"],
+                ep["state"],
+                ep["opened_at_utc"],
+                ep.get("closed_at_utc"),
+                ep["committed_cash_usd"],
+                ep["realized_net_proceeds_usd"],
+                ep["open_quantity"],
+                ep["total_fees_usd"],
+                ep.get("exit_reason"),
+                json.dumps(ep.get("details", {})),
+            ),
+        )
+
+    def commit_paper_transition(
+        self,
+        *,
+        orders: Sequence[dict[str, Any]] = (),
+        episodes: Sequence[dict[str, Any]] = (),
+        orders_submitted_delta: int = 0,
+        fills_recorded_delta: int = 0,
+        contracts_hundredths_delta: int = 0,
+        completed_episodes_delta: int = 0,
+        assign_completion_ordinal_for_experiment: str | None = None,
+    ) -> int | None:
+        """Atomically persist paper order(s), episode(s), completion ordinal, and statistical counters in one transaction."""
+        now = utc_iso()
+        assigned_ordinal: int | None = None
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                if assign_completion_ordinal_for_experiment:
+                    ord_key = f"completion_ordinal:{assign_completion_ordinal_for_experiment}"
+                    row = cur.execute(
+                        "SELECT value FROM system_counters WHERE counter_name = ?",
+                        (ord_key,),
+                    ).fetchone()
+                    if row is None:
+                        existing_closed = cur.execute(
+                            "SELECT COUNT(*) FROM paper_episodes WHERE experiment_id = ? AND state = 'closed'",
+                            (assign_completion_ordinal_for_experiment,),
+                        ).fetchone()[0]
+                        assigned_ordinal = int(existing_closed) + 1
+                        cur.execute(
+                            "INSERT INTO system_counters (counter_name, value, updated_at_utc) VALUES (?, ?, ?)",
+                            (ord_key, assigned_ordinal, now),
+                        )
+                    else:
+                        assigned_ordinal = int(row[0]) + 1
+                        cur.execute(
+                            "UPDATE system_counters SET value = ?, updated_at_utc = ? WHERE counter_name = ?",
+                            (assigned_ordinal, now, ord_key),
+                        )
+                    for ep in episodes:
+                        if ep.get("state") == "closed":
+                            det = dict(ep.get("details") or {})
+                            if det.get("completion_ordinal") is None:
+                                det["completion_ordinal"] = assigned_ordinal
+                                ep["details"] = det
+
+                for ord_dict in orders:
+                    self._upsert_order_cur(cur, ord_dict)
+                for ep_dict in episodes:
+                    self._upsert_episode_cur(cur, ep_dict)
+
+                if orders_submitted_delta:
+                    cur.execute(
+                        "UPDATE system_counters SET value = value + ?, updated_at_utc = ? WHERE counter_name = 'orders_submitted'",
+                        (int(orders_submitted_delta), now),
+                    )
+                if fills_recorded_delta:
+                    cur.execute(
+                        "UPDATE system_counters SET value = value + ?, updated_at_utc = ? WHERE counter_name = 'fills_recorded'",
+                        (int(fills_recorded_delta), now),
+                    )
+                if contracts_hundredths_delta:
+                    cur.execute(
+                        "UPDATE system_counters SET value = value + ?, updated_at_utc = ? WHERE counter_name = 'contracts_traded_hundredths'",
+                        (int(contracts_hundredths_delta), now),
+                    )
+                    new_hund = cur.execute(
+                        "SELECT value FROM system_counters WHERE counter_name = 'contracts_traded_hundredths'"
+                    ).fetchone()[0]
+                    cur.execute(
+                        "UPDATE system_counters SET value = ?, updated_at_utc = ? WHERE counter_name = 'contracts_traded'",
+                        (int(new_hund) // 100, now),
+                    )
+                if completed_episodes_delta:
+                    cur.execute(
+                        "UPDATE system_counters SET value = value + ?, updated_at_utc = ? WHERE counter_name = 'completed_position_episodes'",
+                        (int(completed_episodes_delta), now),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return assigned_ordinal
 
     def upsert_paper_order(self, order: dict[str, Any]) -> None:
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO paper_orders (
-                    intent_id, experiment_id, episode_id, ticker, side, side_action,
-                    requested_qty, filled_qty, limit_price, state,
-                    submitted_at_utc, arrival_due_utc, updated_at_utc, reason, details_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(intent_id) DO UPDATE SET
-                    filled_qty = excluded.filled_qty,
-                    state = excluded.state,
-                    updated_at_utc = excluded.updated_at_utc,
-                    details_json = excluded.details_json
-                """,
-                (
-                    order["intent_id"],
-                    order["experiment_id"],
-                    order["episode_id"],
-                    order["ticker"],
-                    order["side"],
-                    order["side_action"],
-                    order["requested_qty"],
-                    order["filled_qty"],
-                    order.get("limit_price"),
-                    order["state"],
-                    order["submitted_at_utc"],
-                    order["arrival_due_utc"],
-                    order["updated_at_utc"],
-                    order["reason"],
-                    json.dumps(order.get("details", {})),
-                ),
-            )
+            self._upsert_order_cur(self._conn.cursor(), order)
             self._conn.commit()
 
     def upsert_paper_episode(self, ep: dict[str, Any]) -> None:
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO paper_episodes (
-                    episode_id, experiment_id, ticker, side, state,
-                    opened_at_utc, closed_at_utc, committed_cash_usd,
-                    realized_net_proceeds_usd, open_quantity, total_fees_usd,
-                    exit_reason, details_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(episode_id) DO UPDATE SET
-                    state = excluded.state,
-                    closed_at_utc = excluded.closed_at_utc,
-                    committed_cash_usd = excluded.committed_cash_usd,
-                    realized_net_proceeds_usd = excluded.realized_net_proceeds_usd,
-                    open_quantity = excluded.open_quantity,
-                    total_fees_usd = excluded.total_fees_usd,
-                    exit_reason = excluded.exit_reason,
-                    details_json = excluded.details_json
-                """,
-                (
-                    ep["episode_id"],
-                    ep["experiment_id"],
-                    ep["ticker"],
-                    ep["side"],
-                    ep["state"],
-                    ep["opened_at_utc"],
-                    ep.get("closed_at_utc"),
-                    ep["committed_cash_usd"],
-                    ep["realized_net_proceeds_usd"],
-                    ep["open_quantity"],
-                    ep["total_fees_usd"],
-                    ep.get("exit_reason"),
-                    json.dumps(ep.get("details", {})),
-                ),
-            )
+            self._upsert_episode_cur(self._conn.cursor(), ep)
             self._conn.commit()
 
     def get_recent_paper_episodes(self, limit: int = 20) -> list[dict[str, Any]]:
@@ -1227,28 +2800,39 @@ class OperationalStore:
             return out
 
     def insert_coordinator_decision(self, row: dict[str, Any]) -> None:
+        p_t = row.get("p_target")
+        e_ret = row.get("expected_net_return")
+        if p_t is not None and not (isinstance(p_t, (int, float)) and abs(float(p_t)) < float("inf") and float(p_t) == float(p_t)):
+            raise ValueError(f"Non-finite p_target in coordinator decision: {p_t!r}")
+        if e_ret is not None and not (isinstance(e_ret, (int, float)) and abs(float(e_ret)) < float("inf") and float(e_ret) == float(e_ret)):
+            raise ValueError(f"Non-finite expected_net_return in coordinator decision: {e_ret!r}")
+        details_text = json.dumps(row.get("details", {}), allow_nan=False)
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO coordinator_decisions (
-                    experiment_id, coordinator_version, ticker, decision_utc,
-                    action, side, skip_reason, p_target, expected_net_return, details_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    row["experiment_id"],
-                    row["coordinator_version"],
-                    row["ticker"],
-                    row["decision_utc"],
-                    row["action"],
-                    row.get("side"),
-                    row.get("skip_reason"),
-                    row.get("p_target"),
-                    row.get("expected_net_return"),
-                    json.dumps(row.get("details", {})),
-                ),
-            )
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO coordinator_decisions (
+                        experiment_id, coordinator_version, ticker, decision_utc,
+                        action, side, skip_reason, p_target, expected_net_return, details_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["experiment_id"],
+                        row.get("coordinator_version", "unknown"),
+                        row["ticker"],
+                        row["decision_utc"],
+                        row["action"],
+                        row.get("side"),
+                        row.get("skip_reason"),
+                        p_t,
+                        e_ret,
+                        details_text,
+                    ),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def get_recent_coordinator_decisions(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._lock:
@@ -1260,7 +2844,7 @@ class OperationalStore:
             for r in rows:
                 item = dict(r)
                 item["details"] = json.loads(item.pop("details_json"))
-                out.append(item)
+                out.append(_sanitize_nonfinite_json(item))
             return out
 
     def get_recent_settled_for_features(self, before_utc: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -1269,7 +2853,13 @@ class OperationalStore:
                 """
                 SELECT ticker, open_time, close_time, settlement_ts, result
                 FROM markets
-                WHERE close_time IS NOT NULL AND close_time <= ?
+                WHERE close_time IS NOT NULL
+                  AND close_time <= ?
+                  AND LOWER(TRIM(COALESCE(result, ''))) IN ('yes', 'no')
+                  AND (
+                      LOWER(TRIM(COALESCE(status, ''))) IN ('settled', 'finalized')
+                      OR (TRIM(COALESCE(status, '')) = '' AND source_kind = 'historical_package')
+                  )
                 ORDER BY close_time DESC
                 LIMIT ?
                 """,
@@ -1286,6 +2876,6 @@ class OperationalStore:
         }
         if table not in allowed:
             raise ValueError(f"Unsupported export table: {table!r}")
-        with self._lock:
-            rows = self._conn.execute(f"SELECT * FROM {table}").fetchall()
+        with self._read_lock:
+            rows = self._read_conn.execute(f"SELECT * FROM {table}").fetchall()
             return [dict(r) for r in rows]

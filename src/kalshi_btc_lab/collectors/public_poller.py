@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal
 import logging
@@ -14,10 +15,20 @@ from ..config import ALLOWED_SERIES, LabConfig
 from ..economics import audit_entry_friction
 from ..importer import market_payload_to_row
 from ..orderbook import OrderBookState
+from ..paper_broker import PaperBroker
 from ..replay import run_recorded_l2_replay
-from ..storage import OperationalStore, RawEventWriter
+from ..storage import (
+    OperationalStore,
+    RawEventWriter,
+    _sanitize_nonfinite_json,
+    is_terminal_settled_market_row,
+)
 from ..time_utils import parse_utc, utc_iso, utc_now
-from .kalshi_http import KalshiPublicClient, parse_series_fee_multiplier
+from .kalshi_http import (
+    KalshiPublicClient,
+    has_explicit_series_fee_multiplier,
+    parse_series_fee_multiplier,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +60,7 @@ def choose_active_market(markets: list[dict[str, Any]], now_utc: datetime) -> di
 
 
 class PublicRestCollector:
-    """Async public REST collector rotating across 15m windows and computing live 3% target friction."""
+    """Async public REST collector rotating across 15m windows and computing live target friction."""
 
     def __init__(
         self,
@@ -77,6 +88,7 @@ class PublicRestCollector:
         self._owns_client = client is None
 
         self.running = False
+        self._shutting_down = False
         self.polls_completed = 0
         self.valid_books_session = 0
         self.errors_session = 0
@@ -93,37 +105,143 @@ class PublicRestCollector:
         self.latest_friction_yes: dict[str, Any] | None = None
         self.latest_friction_no: dict[str, Any] | None = None
         self.last_error: str | None = None
-        self._seen_trade_ids: set[str] = {
-            t["trade_id"] for t in store.get_recent_trades(limit=500) if t.get("trade_id")
-        }
+        recent_init = [t["trade_id"] for t in store.get_recent_trades(limit=500) if t.get("trade_id")]
+        self._seen_trade_fifo: deque[str] = deque(reversed(recent_init))
+        self._seen_trade_ids: set[str] = set(recent_init)
         self._last_settled_refresh = 0.0
         self._last_parquet_refresh = 0.0
         self._last_series_refresh = 0.0
         self._last_open_markets_mono = 0.0
         self._cached_open_markets: list[dict[str, Any]] = []
         self._compressed_tickers: set[str] = set()
+        self._maintenance_task: asyncio.Task[None] | None = None
+        self._pending_full_maintenance = False
 
     async def refresh_series_metadata(self) -> None:
         resp = await self.client.get_series()
-        if resp["ok"] and isinstance(resp.get("data"), dict):
-            self.series_metadata = resp["data"]
-            self.fee_multiplier = parse_series_fee_multiplier(resp["data"])
+        safe_resp = _sanitize_nonfinite_json(resp)
+        if resp["ok"]:
+            data_obj = resp.get("data")
+            explicit_mult = isinstance(data_obj, dict) and has_explicit_series_fee_multiplier(data_obj)
+            if explicit_mult and isinstance(data_obj, dict):
+                self.series_metadata = data_obj
+                self.fee_multiplier = parse_series_fee_multiplier(data_obj)
+                if self.coordinator is not None and hasattr(self.coordinator, "set_fee_multiplier"):
+                    self.coordinator.set_fee_multiplier(self.fee_multiplier)
+                self._last_series_refresh = time.monotonic()
+            else:
+                self.series_metadata = None
+                if self.coordinator is not None and hasattr(self.coordinator, "clear_fee_multiplier_confirmation"):
+                    self.coordinator.clear_fee_multiplier_confirmation()
             self.raw_writer.append(
                 stream="series_metadata",
                 ticker=None,
-                payload={"request": {k: v for k, v in resp.items() if k != "data"}, "data": resp["data"]},
+                payload={"request": {k: v for k, v in safe_resp.items() if k != "data"}, "data": safe_resp.get("data")},
                 received_at_utc=resp["received_at_utc"],
             )
-            self._last_series_refresh = time.monotonic()
+            if not (explicit_mult and isinstance(data_obj, dict)):
+                self.store.record_health_event(
+                    session_id=self.session_id,
+                    severity="warning",
+                    event_type="series_fee_multiplier_missing",
+                    source="kalshi_series",
+                    message="Series metadata response omitted explicit positive fee_multiplier; clearing fee confirmation for new entries",
+                    details=safe_resp,
+                )
         else:
+            if resp.get("http_status") == 200:
+                self.series_metadata = None
+                if self.coordinator is not None and hasattr(self.coordinator, "clear_fee_multiplier_confirmation"):
+                    self.coordinator.clear_fee_multiplier_confirmation()
             self.store.record_health_event(
                 session_id=self.session_id,
                 severity="warning",
                 event_type="series_metadata_fetch_failed",
                 source="kalshi_series",
                 message=str(resp.get("error", "Unknown error fetching KXBTC15M series metadata")),
-                details=resp,
+                details=safe_resp,
             )
+
+    @staticmethod
+    def _is_terminal_settled_market(market_row_or_payload: dict[str, Any]) -> bool:
+        """Require terminal settlement status (`finalized` or `settled`), never provisional `determined`."""
+        return is_terminal_settled_market_row(market_row_or_payload)
+
+    def _settle_open_episodes_for_market(self, ticker: str, result: str, settled_at_utc: str) -> None:
+        outcome_yes = str(result or "").strip().lower() == "yes"
+        active_exp_id = getattr(getattr(self.coordinator, "policy", None), "experiment_id", None)
+        if self.coordinator is not None:
+            if hasattr(self.coordinator, "settle_market"):
+                self.coordinator.settle_market(ticker, outcome_yes=outcome_yes, settled_at_utc=settled_at_utc)
+            else:
+                self.coordinator.broker.settle_market(ticker, outcome_yes=outcome_yes, settled_at_utc=settled_at_utc)
+
+        # Also drain any open paper episodes belonging to prior/cutover experiments (or unloaded active rows)
+        if hasattr(self.store, "get_all_open_paper_episodes"):
+            remaining_exps = {
+                str(ep["experiment_id"])
+                for ep in self.store.get_all_open_paper_episodes()
+                if ep.get("ticker") == ticker and ep.get("experiment_id")
+            }
+            for other_exp in sorted(remaining_exps):
+                if other_exp == active_exp_id and self.coordinator is not None:
+                    if hasattr(self.coordinator, "reload_and_settle_market"):
+                        self.coordinator.reload_and_settle_market(ticker, outcome_yes=outcome_yes, settled_at_utc=settled_at_utc)
+                    else:
+                        self.coordinator.settle_market(ticker, outcome_yes=outcome_yes, settled_at_utc=settled_at_utc)
+                    continue
+                legacy_broker = PaperBroker(
+                    experiment_id=other_exp,
+                    balance_precision=self.config.balance_precision,
+                    fee_multiplier=Decimal(self.fee_multiplier),
+                    target_roi=None,
+                    store=self.store,
+                    persist_to_store=True,
+                )
+                legacy_broker.settle_market(ticker, outcome_yes=outcome_yes, settled_at_utc=settled_at_utc)
+
+    async def _drain_overdue_open_paper_episodes(self) -> None:
+        """Resolve any open paper positions across all experiments whose market reached terminal settlement."""
+        if not hasattr(self.store, "get_all_open_paper_episodes"):
+            return
+        open_eps = self.store.get_all_open_paper_episodes()
+        if not open_eps:
+            return
+        now_dt = utc_now()
+        seen_tickers: set[str] = set()
+        for ep in open_eps:
+            tkr = str(ep.get("ticker") or "")
+            if not tkr or tkr in seen_tickers or tkr == self.active_ticker:
+                continue
+            seen_tickers.add(tkr)
+            local_mkt = self.store.get_market(tkr)
+            if local_mkt and self._is_terminal_settled_market(local_mkt):
+                self._settle_open_episodes_for_market(
+                    tkr,
+                    str(local_mkt["result"]),
+                    str(local_mkt.get("settlement_ts") or local_mkt.get("close_time") or utc_iso()),
+                )
+                continue
+            close_dt = parse_utc(local_mkt.get("close_time")) if local_mkt else None
+            if close_dt is not None and close_dt > now_dt:
+                continue
+            if not hasattr(self.client, "get_market"):
+                continue
+            resp = await self.client.get_market(tkr)
+            if not (resp.get("ok") and isinstance(resp.get("data"), dict)) and hasattr(self.client, "get_historical_market"):
+                resp = await self.client.get_historical_market(tkr)
+            if resp.get("ok") and isinstance(resp.get("data"), dict):
+                raw_m = resp["data"].get("market")
+                if isinstance(raw_m, dict) and str(raw_m.get("ticker", "")) == tkr:
+                    self.store.upsert_markets(
+                        [market_payload_to_row(raw_m, source_kind="live_collector", fee_multiplier=self.fee_multiplier)]
+                    )
+                    if self._is_terminal_settled_market(raw_m):
+                        self._settle_open_episodes_for_market(
+                            tkr,
+                            str(raw_m["result"]),
+                            str(raw_m.get("settlement_ts") or raw_m.get("close_time") or utc_iso()),
+                        )
 
     async def refresh_settled_markets(self, *, limit: int = 25) -> int:
         resp = await self.client.get_markets(status="settled", limit=limit)
@@ -135,6 +253,7 @@ class PublicRestCollector:
                 source="kalshi_settled_markets",
                 message=str(resp.get("error", "Unknown error fetching settled markets")),
             )
+            await self._drain_overdue_open_paper_episodes()
             return 0
         markets = resp["data"].get("markets", [])
         rows = [
@@ -143,23 +262,15 @@ class PublicRestCollector:
             if str(m.get("ticker", "")).startswith(ALLOWED_SERIES + "-")
         ]
         updated = self.store.upsert_markets(rows)
-        if self.coordinator is not None:
-            for m in markets:
-                tkr = m.get("ticker")
-                res = m.get("result")
-                if tkr and res in ("yes", "no"):
-                    if hasattr(self.coordinator, "settle_market"):
-                        self.coordinator.settle_market(
-                            tkr,
-                            outcome_yes=(res == "yes"),
-                            settled_at_utc=m.get("settlement_ts") or m.get("close_time") or utc_iso(),
-                        )
-                    else:
-                        self.coordinator.broker.settle_market(
-                            tkr,
-                            outcome_yes=(res == "yes"),
-                            settled_at_utc=m.get("settlement_ts") or m.get("close_time") or utc_iso(),
-                        )
+        for m in markets:
+            tkr = m.get("ticker")
+            if tkr and self._is_terminal_settled_market(m):
+                self._settle_open_episodes_for_market(
+                    str(tkr),
+                    str(m["result"]),
+                    str(m.get("settlement_ts") or m.get("close_time") or utc_iso()),
+                )
+        await self._drain_overdue_open_paper_episodes()
         self._last_settled_refresh = time.monotonic()
         return updated
 
@@ -171,16 +282,22 @@ class PublicRestCollector:
         self.polls_completed += 1
         seq = self.polls_completed
 
+        if self.coordinator is not None and hasattr(self.coordinator, "expire_stale_orders"):
+            self.coordinator.expire_stale_orders(poll_started_utc)
+
         if (
             seq == 1
             and self.coordinator is not None
             and hasattr(self.coordinator, "refresh_walk_forward_calibration")
         ):
-            await asyncio.to_thread(
-                self.coordinator.refresh_walk_forward_calibration,
-                raw_dir=self.config.raw_dir,
-                cache_dir=self.config.parquet_dir,
-            )
+            if self.running:
+                self._schedule_maintenance(calibrate_only=True)
+            else:
+                await asyncio.to_thread(
+                    self.coordinator.refresh_walk_forward_calibration,
+                    raw_dir=self.config.raw_dir,
+                    cache_dir=self.config.parquet_dir,
+                )
 
         if time.monotonic() - self._last_series_refresh > 3600.0 or self.series_metadata is None:
             await self.refresh_series_metadata()
@@ -276,6 +393,40 @@ class PublicRestCollector:
             assembled_utc = utc_iso(assembled_dt)
             close_dt = parse_utc(selected_market.get("close_time"))
             seconds_to_close = (close_dt - assembled_dt).total_seconds() if close_dt else None
+
+            if trades_resp["ok"] and isinstance(trades_resp.get("data"), dict):
+                raw_trades = trades_resp["data"].get("trades", [])
+                unseen = [t for t in raw_trades if t.get("trade_id") not in self._seen_trade_ids]
+                if unseen:
+                    self.raw_writer.append(
+                        stream="trades_rest",
+                        ticker=ticker,
+                        payload={
+                            "requested_at_utc": trades_resp["requested_at_utc"],
+                            "received_at_utc": trades_resp["received_at_utc"],
+                            "trades": unseen,
+                        },
+                        received_at_utc=trades_resp["received_at_utc"],
+                    )
+                    new_trades_inserted = self.store.insert_public_trades(unseen, source_mode="rest_trades")
+                    for t in unseen:
+                        tid = t["trade_id"]
+                        if tid not in self._seen_trade_ids:
+                            self._seen_trade_ids.add(tid)
+                            self._seen_trade_fifo.append(tid)
+                    while len(self._seen_trade_fifo) > 10000:
+                        evicted = self._seen_trade_fifo.popleft()
+                        self._seen_trade_ids.discard(evicted)
+            else:
+                self.errors_session += 1
+                self.store.record_health_event(
+                    session_id=self.session_id,
+                    severity="warning",
+                    event_type="trades_poll_error",
+                    source="kalshi_public_trades",
+                    ticker=ticker,
+                    message=str(trades_resp.get("error")),
+                )
 
             if book_resp["ok"] and isinstance(book_resp.get("data"), dict):
                 raw_ref = self.raw_writer.append(
@@ -374,18 +525,34 @@ class PublicRestCollector:
                         message=f"Slow REST orderbook latency: {book_resp['latency_ms']} ms",
                     )
                 if self.coordinator is not None:
-                    live_brti = (
-                        getattr(self.ws_adapter, "latest_brti", None)
-                        if self.ws_adapter is not None
-                        else None
+                    eval_now_utc = assembled_utc
+                    ws_driving_live = bool(
+                        self.ws_adapter is not None
+                        and getattr(self.ws_adapter, "coordinator", None) is not None
+                        and hasattr(self.ws_adapter, "is_live_book_fresh")
+                        and self.ws_adapter.is_live_book_fresh(ticker, eval_now_utc, max_age_seconds=2.5)
                     )
-                    self.coordinator.evaluate_live_tick(
-                        market_meta=selected_market,
-                        book=book_state,
-                        decision_utc=book_resp["received_at_utc"],
-                        poll_latency_ms=book_resp.get("latency_ms"),
-                        settlement_context=live_brti,
-                    )
+                    if not ws_driving_live:
+                        live_brti = (
+                            getattr(self.ws_adapter, "latest_brti", None)
+                            if self.ws_adapter is not None
+                            else None
+                        )
+                        live_ring = (
+                            getattr(self.ws_adapter, "brti_ring", None)
+                            if self.ws_adapter is not None
+                            else None
+                        )
+                        # Preserve true book receipt timestamp on book_state while evaluating at assembled_utc (post-gather)
+                        self.coordinator.evaluate_live_tick(
+                            market_meta=selected_market,
+                            book=book_state,
+                            decision_utc=eval_now_utc,
+                            poll_latency_ms=book_resp.get("latency_ms"),
+                            settlement_context=live_brti,
+                            brti_ring=live_ring,
+                            is_book_event=True,
+                        )
                 obs_summary = book_sum
             else:
                 self.errors_session += 1
@@ -401,66 +568,23 @@ class PublicRestCollector:
                     details={k: v for k, v in book_resp.items() if k != "data"},
                 )
 
-            if trades_resp["ok"] and isinstance(trades_resp.get("data"), dict):
-                raw_trades = trades_resp["data"].get("trades", [])
-                unseen = [t for t in raw_trades if t.get("trade_id") not in self._seen_trade_ids]
-                if unseen:
-                    self.raw_writer.append(
-                        stream="trades_rest",
-                        ticker=ticker,
-                        payload={
-                            "requested_at_utc": trades_resp["requested_at_utc"],
-                            "received_at_utc": trades_resp["received_at_utc"],
-                            "trades": unseen,
-                        },
-                        received_at_utc=trades_resp["received_at_utc"],
-                    )
-                    new_trades_inserted = self.store.insert_public_trades(unseen, source_mode="rest_trades")
-                    for t in unseen:
-                        self._seen_trade_ids.add(t["trade_id"])
-                    if len(self._seen_trade_ids) > 10000:
-                        self._seen_trade_ids = set(list(self._seen_trade_ids)[-5000:])
-            else:
-                self.errors_session += 1
-                self.store.record_health_event(
-                    session_id=self.session_id,
-                    severity="warning",
-                    event_type="trades_poll_error",
-                    source="kalshi_public_trades",
-                    ticker=ticker,
-                    message=str(trades_resp.get("error")),
-                )
-
         if rotated and previous_rotated_ticker and previous_rotated_ticker not in self._compressed_tickers:
             await asyncio.to_thread(self.raw_writer.compress_market_raw_files, previous_rotated_ticker)
             self._compressed_tickers.add(previous_rotated_ticker)
 
-        if rotated or (time.monotonic() - self._last_settled_refresh >= self.config.settled_refresh_seconds):
-            await self.refresh_settled_markets(limit=20)
+        if rotated or seq == 1 or (time.monotonic() - self._last_settled_refresh >= self.config.settled_refresh_seconds):
+            await self.refresh_settled_markets(limit=25)
 
         if (
             self._last_parquet_refresh == 0.0 and self.valid_books_session >= 1
         ) or (time.monotonic() - self._last_parquet_refresh >= self.config.parquet_refresh_seconds):
-            closed_before = utc_iso(utc_now() - timedelta(seconds=120))
-            for closed_ticker in self.store.get_closed_observed_tickers(closed_before):
-                if closed_ticker != self.active_ticker and closed_ticker not in self._compressed_tickers:
-                    await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
-                    self._compressed_tickers.add(closed_ticker)
-            await asyncio.to_thread(self.raw_writer.compress_prior_global_files, utc_iso()[:10])
-            await asyncio.to_thread(self.parquet_analytics.export_all, self.store)
-            await asyncio.to_thread(
-                run_recorded_l2_replay,
-                store=self.store,
-                raw_dir=self.config.raw_dir,
-                cache_dir=self.config.parquet_dir,
-            )
-            if self.coordinator is not None and hasattr(self.coordinator, "refresh_walk_forward_calibration"):
-                await asyncio.to_thread(
-                    self.coordinator.refresh_walk_forward_calibration,
-                    raw_dir=self.config.raw_dir,
-                    cache_dir=self.config.parquet_dir,
-                )
-            self._last_parquet_refresh = time.monotonic()
+            if self.running:
+                scheduled = self._schedule_maintenance(calibrate_only=False)
+                if scheduled:
+                    self._last_parquet_refresh = time.monotonic()
+            else:
+                self._last_parquet_refresh = time.monotonic()
+                await self._run_maintenance_async(calibrate_only=False)
 
         self.last_poll_completed_utc = utc_iso()
         self.last_poll_monotonic = time.monotonic()
@@ -473,9 +597,72 @@ class PublicRestCollector:
             "elapsed_ms": elapsed_ms,
         }
 
+    def _schedule_maintenance(self, *, calibrate_only: bool) -> bool:
+        if self._shutting_down:
+            return False
+        if self._maintenance_task is not None and not self._maintenance_task.done():
+            if not calibrate_only:
+                self._pending_full_maintenance = True
+            return False
+        self._maintenance_task = asyncio.create_task(self._run_maintenance_async(calibrate_only=calibrate_only))
+        return True
+
+    async def _run_maintenance_async(self, *, calibrate_only: bool = False) -> None:
+        run_full = not calibrate_only
+        while True:
+            try:
+                if self._shutting_down:
+                    return
+                if run_full:
+                    closed_before = utc_iso(utc_now() - timedelta(seconds=120))
+                    for closed_ticker in self.store.get_closed_observed_tickers(closed_before):
+                        if self._shutting_down:
+                            return
+                        if closed_ticker != self.active_ticker and closed_ticker not in self._compressed_tickers:
+                            await asyncio.to_thread(self.raw_writer.compress_market_raw_files, closed_ticker)
+                            self._compressed_tickers.add(closed_ticker)
+                    if self._shutting_down:
+                        return
+                    await asyncio.to_thread(self.raw_writer.compress_prior_global_files, utc_iso()[:10])
+                    if self._shutting_down:
+                        return
+                    await asyncio.to_thread(self.parquet_analytics.export_all, self.store)
+                    if self._shutting_down:
+                        return
+                    await asyncio.to_thread(
+                        run_recorded_l2_replay,
+                        store=self.store,
+                        raw_dir=self.config.raw_dir,
+                        cache_dir=self.config.parquet_dir,
+                        balance_precision=self.config.balance_precision,
+                    )
+                if not self._shutting_down and self.coordinator is not None and hasattr(self.coordinator, "refresh_walk_forward_calibration"):
+                    await asyncio.to_thread(
+                        self.coordinator.refresh_walk_forward_calibration,
+                        raw_dir=self.config.raw_dir,
+                        cache_dir=self.config.parquet_dir,
+                    )
+            except Exception as exc:  # pragma: no cover - defensive background guard
+                logger.exception("Background maintenance task failed")
+                if not self._shutting_down:
+                    self.store.record_health_event(
+                        session_id=self.session_id,
+                        severity="warning",
+                        event_type="background_maintenance_error",
+                        source="collector_maintenance",
+                        message=f"{type(exc).__name__}: {exc}",
+                    )
+            if self._pending_full_maintenance and not self._shutting_down:
+                self._pending_full_maintenance = False
+                self._last_parquet_refresh = time.monotonic()
+                run_full = True
+                continue
+            break
+
     async def run_forever(self, stop_event: asyncio.Event) -> None:
-        """Run continuous collection until stop_event is set."""
+        """Run continuous collection until stop_event is set, draining in-flight background threads before exit."""
         self.running = True
+        self._shutting_down = False
         try:
             while not stop_event.is_set():
                 loop_start = time.monotonic()
@@ -506,5 +693,13 @@ class PublicRestCollector:
                     pass
         finally:
             self.running = False
+            self._shutting_down = True
+            self._pending_full_maintenance = False
+            # Wait cleanly for any currently executing asyncio.to_thread maintenance step to finish before SQLite closes
+            if self._maintenance_task is not None and not self._maintenance_task.done():
+                try:
+                    await asyncio.shield(self._maintenance_task)
+                except Exception:
+                    pass
             if self._owns_client:
                 await self.client.aclose()

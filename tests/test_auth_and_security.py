@@ -61,7 +61,7 @@ def test_fail_closed_auth_config() -> None:
 
 def test_trusted_proxy_ip_extraction() -> None:
     assert extract_client_ip("127.0.0.1", "9.9.9.9, 1.2.3.4", trusted_proxy_count=0) == "127.0.0.1"
-    assert extract_client_ip("172.18.0.2", "9.9.9.9, 1.2.3.4", trusted_proxy_count=1) == "1.2.3.4"
+    assert extract_client_ip("192.0.2.10", "9.9.9.9, 1.2.3.4", trusted_proxy_count=1) == "1.2.3.4"
 
 
 def test_auth_gating_csrf_session_revocation_and_security_headers(tmp_path: Path) -> None:
@@ -211,5 +211,167 @@ def test_browser_favicon_and_multitab_login_do_not_clobber_csrf_cookie(tmp_path:
         assert ok.status_code == 302
         assert ok.headers["Location"].endswith("/")
         assert client.get("/api/status").status_code == 200
+    finally:
+        store.close()
+
+
+def test_waitress_proxy_headers_middleware_isolates_per_client_login_buckets(tmp_path: Path) -> None:
+    """Verifies Waitress proxy_headers_middleware + proxy_normalized_by_server=True preserves distinct client buckets."""
+    from waitress.proxy_headers import proxy_headers_middleware
+
+    pw_hash = hash_password("correct-horse-battery-staple-99")
+    secret = secrets.token_hex(32)
+    cfg = LabConfig(
+        data_dir=tmp_path / "data_proxy",
+        research_dir=None,
+        auth_enabled=True,
+        dashboard_username="admin",
+        dashboard_password_hash=pw_hash,
+        dashboard_session_secret=secret,
+        cookie_secure=False,
+        trusted_proxy_count=1,
+        trusted_proxy="198.51.100.1",
+    )
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    analytics = ParquetAnalytics(cfg.parquet_dir)
+    try:
+        app = create_app(
+            config=cfg,
+            store=store,
+            parquet_analytics=analytics,
+            proxy_normalized_by_server=True,
+        )
+        app.wsgi_app = proxy_headers_middleware(  # type: ignore[method-assign]
+            app.wsgi_app,
+            trusted_proxy="198.51.100.1",
+            trusted_proxy_count=1,
+            trusted_proxy_headers={"x-forwarded-for", "x-forwarded-proto"},
+        )
+        client_a = app.test_client()
+        for attempt in range(8):
+            r_get = client_a.get("/login", environ_base={"REMOTE_ADDR": "198.51.100.1"})
+            csrf = _extract_csrf(r_get.data)
+            res = client_a.post(
+                "/login",
+                data={"username": "admin", "password": f"wrong-{attempt}", "csrf_token": csrf},
+                headers={"X-Forwarded-For": "192.0.2.99, 203.0.113.11"},
+                environ_base={"REMOTE_ADDR": "198.51.100.1"},
+            )
+            assert res.status_code == 401
+
+        # Client A (203.0.113.11) is now rate-limited even if they try to spoof a new leading XFF entry
+        r_get_a = client_a.get("/login", environ_base={"REMOTE_ADDR": "198.51.100.1"})
+        csrf_a = _extract_csrf(r_get_a.data)
+        res_locked = client_a.post(
+            "/login",
+            data={"username": "admin", "password": "correct-horse-battery-staple-99", "csrf_token": csrf_a},
+            headers={"X-Forwarded-For": "192.0.2.250, 203.0.113.11"},
+            environ_base={"REMOTE_ADDR": "198.51.100.1"},
+        )
+        assert res_locked.status_code == 429
+
+        # Client B (203.0.113.22) coming through the same reverse proxy (198.51.100.1) is NOT throttled!
+        client_b = app.test_client()
+        r_get_b = client_b.get("/login", environ_base={"REMOTE_ADDR": "198.51.100.1"})
+        csrf_b = _extract_csrf(r_get_b.data)
+        res_b = client_b.post(
+            "/login",
+            data={"username": "admin", "password": "correct-horse-battery-staple-99", "csrf_token": csrf_b},
+            headers={"X-Forwarded-For": "203.0.113.22"},
+            environ_base={"REMOTE_ADDR": "198.51.100.1"},
+        )
+        assert res_b.status_code == 302
+    finally:
+        store.close()
+
+
+def test_dynamic_trusted_proxy_lazy_dns_handles_caddy_starting_after_collector_healthz(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Covers Astra R2 SHOULD_FIX 7: collector boots before caddy DNS exists, serves /healthz, then resolves caddy dynamically."""
+    import socket
+    from kalshi_btc_lab.web import DynamicTrustedProxyMiddleware
+
+    pw_hash = hash_password("correct-horse-battery-staple-99")
+    secret = secrets.token_hex(32)
+    cfg = LabConfig(
+        data_dir=tmp_path / "data_dyn_proxy",
+        research_dir=None,
+        auth_enabled=True,
+        dashboard_username="admin",
+        dashboard_password_hash=pw_hash,
+        dashboard_session_secret=secret,
+        cookie_secure=False,
+        trusted_proxy_count=1,
+        trusted_proxy="caddy",
+    )
+    cfg.ensure_directories()
+    store = OperationalStore(cfg.db_path)
+    analytics = ParquetAnalytics(cfg.parquet_dir)
+    dns_state = {"up": False}
+
+    def _fake_getaddrinfo(host: str, *_args: object, **_kwargs: object):
+        if host == "caddy":
+            if not dns_state["up"]:
+                raise socket.gaierror("Name or service not known")
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.51.100.77", 0))]
+        raise socket.gaierror("Unknown host")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
+    try:
+        app = create_app(
+            config=cfg,
+            store=store,
+            parquet_analytics=analytics,
+            proxy_normalized_by_server=True,
+        )
+        app.wsgi_app = DynamicTrustedProxyMiddleware(  # type: ignore[method-assign]
+            app.wsgi_app,
+            trusted_proxy=cfg.trusted_proxy,
+            trusted_proxy_count=cfg.trusted_proxy_count,
+        )
+        client = app.test_client()
+
+        # 1. Before caddy container starts, /healthz passes cleanly while DNS for 'caddy' fails!
+        assert client.get("/healthz").status_code == 200
+
+        # 2. Now caddy starts and resolves to 198.51.100.77 -> per-client XFF buckets work AND untrusted peer XFF is stripped!
+        dns_state["up"] = True
+        for attempt in range(8):
+            r_g = client.get("/login", environ_base={"REMOTE_ADDR": "198.51.100.77"})
+            csrf = _extract_csrf(r_g.data)
+            r_p = client.post(
+                "/login",
+                data={"username": "admin", "password": f"bad-{attempt}", "csrf_token": csrf},
+                headers={"X-Forwarded-For": "203.0.113.55"},
+                environ_base={"REMOTE_ADDR": "198.51.100.77"},
+            )
+            assert r_p.status_code == 401
+
+        # Second client 203.0.113.66 behind caddy is NOT throttled
+        client2 = app.test_client()
+        r_g2 = client2.get("/login", environ_base={"REMOTE_ADDR": "198.51.100.77"})
+        csrf2 = _extract_csrf(r_g2.data)
+        r_ok = client2.post(
+            "/login",
+            data={"username": "admin", "password": "correct-horse-battery-staple-99", "csrf_token": csrf2},
+            headers={"X-Forwarded-For": "203.0.113.66"},
+            environ_base={"REMOTE_ADDR": "198.51.100.77"},
+        )
+        assert r_ok.status_code == 302
+
+        # Untrusted direct peer (198.51.100.88 != caddy) trying to spoof XFF=203.0.113.66 has XFF stripped and is bucketed under 198.51.100.88!
+        client_untrusted = app.test_client()
+        r_gu = client_untrusted.get("/login", environ_base={"REMOTE_ADDR": "198.51.100.88"})
+        csrf_u = _extract_csrf(r_gu.data)
+        client_untrusted.post(
+            "/login",
+            data={"username": "admin", "password": "wrong-password-123", "csrf_token": csrf_u},
+            headers={"X-Forwarded-For": "203.0.113.55"},
+            environ_base={"REMOTE_ADDR": "198.51.100.88"},
+        )
+        assert store.count_recent_failed_logins("198.51.100.88", 0) == 1
     finally:
         store.close()

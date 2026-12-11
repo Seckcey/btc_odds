@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import json
 from math import sqrt
 from statistics import NormalDist
 from typing import Any, Sequence
 
-from .economics import DEFAULT_TARGET_ROI
+from .economics import DEFAULT_TARGET_ROI, is_realized_target_hit
 from .time_utils import parse_utc
 
 
@@ -138,6 +139,8 @@ class MatchedPathTableModel:
         side: str,
         target_open_time_utc: str | None = None,
         confidence: float = 0.95,
+        default_unseen_loss_return: float | None = None,
+        target_roi: Decimal | float | None = DEFAULT_TARGET_ROI,
     ) -> MatchedPathEstimate:
         key = self.make_bucket_key(features, side)
         raw = self._buckets.get(key, [])
@@ -162,7 +165,17 @@ class MatchedPathTableModel:
         else:
             causal = list(raw)
 
-        # Preserve one observation weight per unique market
+        # Preserve one deterministic, total-ordered, input-order-independent observation weight per unique market
+        causal.sort(
+            key=lambda item: (
+                parse_utc(item.get("close_time_utc")) or parse_utc("1970-01-01T00:00:00Z"),
+                str(item.get("ticker") or ""),
+                str(item.get("closed_at_utc") or ""),
+                str(item.get("exit_reason") or ""),
+                float(item.get("net_return") or 0.0),
+                json.dumps(item, sort_keys=True, default=str),
+            )
+        )
         by_market: dict[str, dict[str, Any]] = {}
         for r in causal:
             tkr = str(r["ticker"])
@@ -190,19 +203,39 @@ class MatchedPathTableModel:
                 conservative_expected_net_return=None,
             )
 
-        win_reasons = ("target_3pct", "mechanical_3pct_net_target")
         loss_reasons = ("loss_stop", "loss_budget_breached")
-        wins = [r for r in unique_rows if r["exit_reason"] in win_reasons]
-        losses = [r for r in unique_rows if r["exit_reason"] in loss_reasons]
-        timeouts = [r for r in unique_rows if r["exit_reason"] not in win_reasons + loss_reasons]
+        wins = [
+            r
+            for r in unique_rows
+            if is_realized_target_hit(r.get("exit_reason"), r["net_return"], target_roi)
+        ]
+        losses = [
+            r
+            for r in unique_rows
+            if r["exit_reason"] in loss_reasons
+            or (
+                r["exit_reason"] in ("market_settlement", "fair_value_overpriced_bid_exit")
+                and float(r["net_return"]) <= 0.0
+            )
+        ]
+        timeouts = [
+            r
+            for r in unique_rows
+            if r not in wins and r not in losses
+        ]
 
         p_t = len(wins) / n_mkt
         p_t_lo = wilson_lower_bound(len(wins), n_mkt, confidence=confidence)
         p_l = len(losses) / n_mkt
         p_to = len(timeouts) / n_mkt
 
+        if default_unseen_loss_return is not None:
+            default_unseen_loss = float(default_unseen_loss_return)
+        else:
+            is_settlement_bucket = key[1] == "subpenny_gt0958"
+            default_unseen_loss = -1.00 if is_settlement_bucket else (-0.20 if key[1].startswith("subpenny_") else -0.14)
         avg_w = sum(float(r["net_return"]) for r in wins) / len(wins) if wins else float(DEFAULT_TARGET_ROI)
-        avg_l = sum(float(r["net_return"]) for r in losses) / len(losses) if losses else -0.14
+        avg_l = sum(float(r["net_return"]) for r in losses) / len(losses) if losses else default_unseen_loss
         avg_to = sum(float(r["net_return"]) for r in timeouts) / len(timeouts) if timeouts else -0.04
 
         emp_ev = p_t * avg_w + p_l * avg_l + p_to * avg_to
@@ -212,7 +245,7 @@ class MatchedPathTableModel:
             loss_share = len(losses) / (len(losses) + len(timeouts))
             cons_non_win = loss_share * avg_l + (1.0 - loss_share) * avg_to
         else:
-            cons_non_win = -0.14
+            cons_non_win = default_unseen_loss
         cons_ev = p_t_lo * avg_w + non_win_mass * cons_non_win
 
         return MatchedPathEstimate(

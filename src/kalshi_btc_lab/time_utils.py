@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone, tzinfo
+import math
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
@@ -67,13 +68,18 @@ def utc_iso(dt: datetime | None = None) -> str:
 
 def parse_utc(value: str | int | float | None) -> datetime | None:
     """Parse an ISO-8601 string or epoch seconds/milliseconds into a UTC datetime."""
-    if value in (None, ""):
+    if value in (None, "") or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        seconds = float(value)
-        if seconds > 1e11:
-            seconds /= 1000.0
-        return datetime.fromtimestamp(seconds, tz=UTC)
+        try:
+            seconds = float(value)
+            if not math.isfinite(seconds):
+                return None
+            if abs(seconds) > 1e11:
+                seconds /= 1000.0
+            return datetime.fromtimestamp(seconds, tz=UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
     text = str(value).strip()
     if not text:
         return None
@@ -82,13 +88,17 @@ def parse_utc(value: str | int | float | None) -> datetime | None:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
+    except (OverflowError, OSError):
+        return None
     except ValueError:
         try:
             seconds = float(text)
-            if seconds > 1e11:
+            if not math.isfinite(seconds):
+                return None
+            if abs(seconds) > 1e11:
                 seconds /= 1000.0
             return datetime.fromtimestamp(seconds, tz=UTC)
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, OSError):
             return None
 
 

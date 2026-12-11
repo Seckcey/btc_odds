@@ -54,10 +54,16 @@ def allowed_kalshi_url(url: str) -> bool:
     if path.startswith(f"/trade-api/v2/markets/{ALLOWED_SERIES}-") and path.endswith("/orderbook"):
         parts = path.split("/")
         return len(parts) == 6 and is_valid_kxbtc15m_ticker(parts[4])
+    if path.startswith(f"/trade-api/v2/markets/{ALLOWED_SERIES}-"):
+        parts = path.split("/")
+        return len(parts) == 5 and is_valid_kxbtc15m_ticker(parts[4])
     if path == "/trade-api/v2/historical/cutoff":
         return True
     if path == "/trade-api/v2/historical/markets":
         return query.get("series_ticker") == [ALLOWED_SERIES]
+    if path.startswith(f"/trade-api/v2/historical/markets/{ALLOWED_SERIES}-"):
+        parts = path.split("/")
+        return len(parts) == 6 and is_valid_kxbtc15m_ticker(parts[5])
 
     return False
 
@@ -187,6 +193,24 @@ class KalshiPublicClient:
             params={"series_ticker": ALLOWED_SERIES, "status": status, "limit": limit},
         )
 
+    async def get_market(self, ticker: str) -> dict[str, Any]:
+        if not is_valid_kxbtc15m_ticker(ticker):
+            raise ValueError(f"Refused non-KXBTC15M ticker for market lookup: {ticker!r}")
+        encoded = quote(ticker, safe="")
+        return await self.get_json(
+            f"/markets/{encoded}",
+            source="kalshi_single_market",
+        )
+
+    async def get_historical_market(self, ticker: str) -> dict[str, Any]:
+        if not is_valid_kxbtc15m_ticker(ticker):
+            raise ValueError(f"Refused non-KXBTC15M ticker for historical market lookup: {ticker!r}")
+        encoded = quote(ticker, safe="")
+        return await self.get_json(
+            f"/historical/markets/{encoded}",
+            source="kalshi_historical_single_market",
+        )
+
     async def get_orderbook(self, ticker: str, *, depth: int = 0) -> dict[str, Any]:
         if not is_valid_kxbtc15m_ticker(ticker):
             raise ValueError(f"Refused non-KXBTC15M ticker for orderbook: {ticker!r}")
@@ -207,12 +231,24 @@ class KalshiPublicClient:
         )
 
 
-def parse_series_fee_multiplier(series_payload: dict[str, Any]) -> str:
-    """Extract fee_multiplier as a string, defaulting safely to '1'."""
+def has_explicit_series_fee_multiplier(series_payload: dict[str, Any]) -> bool:
+    """Return True only when the series response contains an explicit positive numeric fee_multiplier."""
     series = series_payload.get("series") if isinstance(series_payload, dict) else None
     if not isinstance(series, dict):
-        return "1"
+        return False
     raw = series.get("fee_multiplier")
-    if raw in (None, ""):
+    if raw in (None, "") or isinstance(raw, bool):
+        return False
+    try:
+        dec = Decimal(str(raw))
+        return dec.is_finite() and Decimal("0") < dec <= Decimal("10")
+    except Exception:
+        return False
+
+
+def parse_series_fee_multiplier(series_payload: dict[str, Any]) -> str:
+    """Extract fee_multiplier as a string, defaulting safely to '1'."""
+    if not has_explicit_series_fee_multiplier(series_payload):
         return "1"
+    raw = series_payload["series"]["fee_multiplier"]
     return str(Decimal(str(raw)))

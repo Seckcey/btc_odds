@@ -19,15 +19,15 @@ from waitress import serve as waitress_serve
 from .analytics import ParquetAnalytics
 from .auth import hash_password
 from .collectors.public_poller import PublicRestCollector
-from .collectors.ws_adapter import KalshiWebSocketAdapter
+from .collectors.ws_adapter import WEBSOCKETS_AVAILABLE, KalshiWebSocketAdapter
 from .config import LabConfig
-from .coordinator import StrategyCoordinator
+from .coordinator import FAIR_VALUE_SETTLEMENT_POLICY, StrategyCoordinator
 from .economics import DEFAULT_TAPERED_PRICE_RANGES, minimum_exit_grid_bid, net_buy_cost, net_sell_proceeds
 from .importer import import_research_package
 from .replay import run_recorded_l2_replay
 from .storage import OperationalStore, RawEventWriter
 from .walk_forward import run_walk_forward_study
-from .web import create_app
+from .web import DynamicTrustedProxyMiddleware, create_app
 
 
 def _setup_logging(level: str) -> None:
@@ -59,7 +59,7 @@ def cmd_collect_once(config: LabConfig) -> int:
     raw = RawEventWriter(config.raw_dir, session_id)
     analytics = ParquetAnalytics(config.parquet_dir)
     store.start_session(session_id, config.execution_mode, "public_rest", config.to_public_dict())
-    coordinator = StrategyCoordinator(store=store)
+    coordinator = StrategyCoordinator(store=store, balance_precision=config.balance_precision)
     collector = PublicRestCollector(
         config=config,
         store=store,
@@ -81,6 +81,7 @@ def cmd_collect_once(config: LabConfig) -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("book_usable") else 2
     finally:
+        raw.close()
         store.close()
 
 
@@ -131,12 +132,22 @@ def cmd_serve(config: LabConfig) -> int:
         "public_rest+ws_if_configured",
         config.to_public_dict(),
     )
-    coordinator = StrategyCoordinator(store=store)
+    enable_fair_value = bool(config.credentials_configured and config.ws_enable_brti and WEBSOCKETS_AVAILABLE)
+    active_policy = FAIR_VALUE_SETTLEMENT_POLICY if enable_fair_value else None
+    coordinator = StrategyCoordinator(
+        store=store,
+        policy=active_policy,
+        balance_precision=config.balance_precision,
+        require_confirmed_fee_multiplier=enable_fair_value,
+    )
+    collector_holder: dict[str, PublicRestCollector] = {}
     ws_adapter = KalshiWebSocketAdapter(
         config=config,
         store=store,
         raw_writer=raw,
         session_id=session_id,
+        coordinator=coordinator,
+        get_active_market_meta=lambda: collector_holder["c"].active_market if "c" in collector_holder else None,
     )
     collector = PublicRestCollector(
         config=config,
@@ -147,6 +158,7 @@ def cmd_serve(config: LabConfig) -> int:
         coordinator=coordinator,
         ws_adapter=ws_adapter,
     )
+    collector_holder["c"] = collector
 
     stop_event = asyncio.Event()
     loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
@@ -165,11 +177,16 @@ def cmd_serve(config: LabConfig) -> int:
         try:
             loop.run_until_complete(_runner())
         finally:
+            try:
+                loop.run_until_complete(loop.shutdown_default_executor())
+            except Exception:
+                pass
             loop.close()
 
     worker = threading.Thread(target=_collector_thread, name="kalshi-collector", daemon=True)
     worker.start()
 
+    use_dynamic_proxy = config.trusted_proxy_count > 0 and bool((config.trusted_proxy or "caddy").strip())
     app = create_app(
         config=config,
         store=store,
@@ -177,7 +194,15 @@ def cmd_serve(config: LabConfig) -> int:
         collector=collector,
         ws_adapter=ws_adapter,
         coordinator=coordinator,
+        proxy_normalized_by_server=use_dynamic_proxy,
     )
+    if use_dynamic_proxy:
+        app.wsgi_app = DynamicTrustedProxyMiddleware(  # type: ignore[method-assign]
+            app.wsgi_app,
+            trusted_proxy=(config.trusted_proxy or "caddy").strip(),
+            trusted_proxy_count=config.trusted_proxy_count,
+            trusted_proxy_headers={"x-forwarded-for", "x-forwarded-proto"},
+        )
 
     def _handle_signal(signum: int, _frame: object) -> None:
         logger.info("Received signal %s; shutting down cleanly...", signum)
@@ -189,18 +214,42 @@ def cmd_serve(config: LabConfig) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    logger.info("Serving dashboard on http://%s:%s (mode=%s)", config.http_host, config.http_port, config.execution_mode)
+    logger.info(
+        "Serving dashboard on http://%s:%s (mode=%s, trusted_proxy=%s, proxy_hops=%d)",
+        config.http_host,
+        config.http_port,
+        config.execution_mode,
+        (config.trusted_proxy or "caddy").strip() if use_dynamic_proxy else None,
+        config.trusted_proxy_count,
+    )
+    waitress_kwargs: dict[str, object] = {
+        "host": config.http_host,
+        "port": config.http_port,
+        "threads": 4,
+    }
+    if use_dynamic_proxy:
+        # DynamicTrustedProxyMiddleware invokes Waitress proxy_headers_middleware(clear_untrusted=True) per request
+        # with lazy DNS resolution so `caddy` starting AFTER `collector` passes /healthz is still trusted cleanly.
+        waitress_kwargs["clear_untrusted_proxy_headers"] = False
+
     try:
-        waitress_serve(app, host=config.http_host, port=config.http_port, threads=4)
+        waitress_serve(app, **waitress_kwargs)
     except (KeyboardInterrupt, SystemExit):
         pass
     finally:
         loop = loop_holder.get("loop")
         if loop and loop.is_running():
             loop.call_soon_threadsafe(stop_event.set)
-        worker.join(timeout=10.0)
-        store.end_session(session_id, "stopped")
-        store.close()
+        worker.join(timeout=30.0)
+        if worker.is_alive():
+            logger.warning("Collector worker still draining background tasks after 30s; waiting up to 30s more before closing SQLite")
+            worker.join(timeout=30.0)
+        raw.close()
+        if not worker.is_alive():
+            store.end_session(session_id, "stopped")
+            store.close()
+        else:
+            logger.error("Collector worker did not exit within 60s; skipping store.close() so active thread does not corrupt SQLite")
     return 0
 
 
@@ -250,7 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run-replay":
         store = OperationalStore(config.db_path)
         try:
-            summary = run_recorded_l2_replay(store=store, raw_dir=config.raw_dir, cache_dir=config.parquet_dir)
+            summary = run_recorded_l2_replay(
+                store=store,
+                raw_dir=config.raw_dir,
+                cache_dir=config.parquet_dir,
+                balance_precision=config.balance_precision,
+            )
             print(json.dumps(summary, indent=2))
             return 0
         finally:
@@ -258,7 +312,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "walk-forward-study":
         store = OperationalStore(config.db_path)
         try:
-            wf = run_walk_forward_study(store=store, raw_dir=config.raw_dir, cache_dir=config.parquet_dir)
+            wf = run_walk_forward_study(
+                store=store,
+                raw_dir=config.raw_dir,
+                cache_dir=config.parquet_dir,
+                balance_precision=config.balance_precision,
+            )
             wf.pop("analogue_records", None)
             print(json.dumps(wf, indent=2))
             return 0

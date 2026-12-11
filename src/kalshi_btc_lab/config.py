@@ -56,6 +56,7 @@ class LabConfig:
     cookie_secure: bool = True
     session_ttl_seconds: int = 43200
     trusted_proxy_count: int = 0
+    trusted_proxy: str | None = None
 
     def __post_init__(self) -> None:
         if self.execution_mode != ALLOWED_EXECUTION_MODE:
@@ -162,6 +163,7 @@ class LabConfig:
             "auth_enabled": self.auth_enabled,
             "cookie_secure": self.cookie_secure,
             "trusted_proxy_count": self.trusted_proxy_count,
+            "trusted_proxy": self.trusted_proxy,
             "data_dir": str(self.data_dir),
             "research_dir": str(self.research_dir) if self.research_dir else None,
         }
@@ -207,4 +209,5 @@ class LabConfig:
             cookie_secure=_parse_bool(source.get("COOKIE_SECURE"), True),
             session_ttl_seconds=int(source.get("SESSION_TTL_SECONDS") or 43200),
             trusted_proxy_count=int(source.get("TRUSTED_PROXY_COUNT") or 0),
+            trusted_proxy=(source.get("TRUSTED_PROXY") or "").strip() or None,
         )

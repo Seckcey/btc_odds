@@ -23,10 +23,12 @@ from .economics import (
     DEFAULT_TAPERED_PRICE_RANGES,
     ONE,
     ZERO,
+    is_realized_target_hit,
     minimum_exit_grid_bid,
     walk_book_to_buy,
     walk_book_to_sell,
 )
+from .features import compute_1s_resampled_quote_dynamics
 from .models import wilson_lower_bound
 from .orderbook import OrderBookState
 from .paper_broker import PaperBroker
@@ -35,11 +37,15 @@ from .replay import (
     _utc_day_cluster_bootstrap,
     load_raw_l2_observations,
 )
-from .storage import OperationalStore
+from .storage import (
+    OperationalStore,
+    is_terminal_settled_market_row,
+    normalized_terminal_market_result,
+)
 from .time_utils import parse_utc, utc_iso
 
 EXP_ALL_WINDOW_SUBPENNY = "exp_002_subpenny_calm_theta_all_window"
-WALK_FORWARD_ENGINE_VERSION = "wf_v1"
+WALK_FORWARD_ENGINE_VERSION = "wf_v4"
 
 
 @dataclass(frozen=True)
@@ -49,8 +55,8 @@ class WalkForwardPolicySpec:
     policy_id: str
     label: str
     contracts: Decimal = Decimal("100")
-    target_roi: Decimal = Decimal("0.03")
-    loss_stop_net_roi: Decimal = Decimal("-0.14")
+    target_roi: Decimal | None = Decimal("0.03")
+    loss_stop_net_roi: Decimal | None = Decimal("-0.14")
     max_entry_drag: float = 0.095
     max_hold_seconds: int = 240
     close_buffer_seconds: int = 45
@@ -162,7 +168,7 @@ ZONE_DIAGNOSTIC_SPECS: tuple[WalkForwardPolicySpec, ...] = (
 )
 
 
-_WF_CACHE_LOCK = threading.Lock()
+_WF_CACHE_LOCK = threading.RLock()
 
 
 def _specs_digest(specs: Sequence[WalkForwardPolicySpec]) -> str:
@@ -182,6 +188,9 @@ def _side_entry_audit(
     side: str,
     contracts: Decimal,
     price_ranges: Sequence[dict[str, str]] | None,
+    fee_multiplier: Decimal = ONE,
+    balance_precision: Decimal = Decimal("0.0001"),
+    require_3pct_interior_bid: bool = True,
 ) -> dict[str, Any]:
     asks = book.asks_ascending(side)
     bids = book.bids_descending(side)
@@ -191,24 +200,29 @@ def _side_entry_audit(
     best_bid = bids[0][0]
     if best_bid > best_ask:
         return {"eligible": False}
-    eq = walk_book_to_buy(asks, contracts)
-    xq = walk_book_to_sell(bids, contracts)
-    if not eq.fully_fillable or not xq.fully_fillable or eq.net_cash_usd <= ZERO:
+    eq = walk_book_to_buy(asks, contracts, precision=balance_precision, multiplier=fee_multiplier)
+    xq = walk_book_to_sell(bids, contracts, precision=balance_precision, multiplier=fee_multiplier)
+    if not eq.fully_fillable or not xq.fully_fillable or eq.net_cash_usd <= ZERO or eq.net_cash_usd >= contracts:
         return {"eligible": False}
     committed_c = eq.net_cash_usd
-    if contracts < committed_c * Decimal("1.03"):
-        return {"eligible": False}
-    target_bid = minimum_exit_grid_bid(
-        committed_c,
-        contracts,
-        price_ranges=price_ranges or DEFAULT_TAPERED_PRICE_RANGES,
-    )
-    if target_bid is None:
+    reachable_3pct = False
+    if contracts >= committed_c * Decimal("1.03"):
+        target_bid = minimum_exit_grid_bid(
+            committed_c,
+            contracts,
+            precision=balance_precision,
+            multiplier=fee_multiplier,
+            price_ranges=price_ranges or DEFAULT_TAPERED_PRICE_RANGES,
+        )
+        reachable_3pct = target_bid is not None
+    if require_3pct_interior_bid and not reachable_3pct:
         return {"eligible": False}
     drag_dec = (committed_c - xq.net_cash_usd) / committed_c
     top3_bid = float(sum((sz for _, sz in bids[:3]), ZERO))
     return {
         "eligible": True,
+        "reachable_3pct": reachable_3pct,
+        "committed_c": committed_c,
         "best_ask": float(best_ask),
         "best_bid": float(best_bid),
         "worst_fill_ask": eq.worst_fill_price,
@@ -223,6 +237,7 @@ def build_causal_window_ticks(
     market_meta: dict[str, Any],
     snapshots: Sequence[tuple[str, OrderBookState]],
     contracts: Decimal = Decimal("100"),
+    balance_precision: Decimal = Decimal("0.0001"),
 ) -> list[dict[str, Any]]:
     """Precompute O(N) strictly causal tick features for one 15-minute L2 window."""
     open_dt = parse_utc(market_meta.get("open_time"))
@@ -235,16 +250,17 @@ def build_causal_window_ticks(
             price_ranges = json.loads(market_meta["price_ranges_json"])
         except Exception:
             price_ranges = None
+    fee_mult = Decimal(str(market_meta.get("fee_multiplier") or "1"))
 
-    q30: deque[tuple[datetime, float]] = deque()
-    q60: deque[tuple[datetime, float]] = deque()
+    resampled_30_dt: dict[int, tuple[datetime, float]] = {}
+    resampled_60_dt: dict[int, tuple[datetime, float]] = {}
     max_yes_bid = 0.0
     max_no_bid = 0.0
     rows: list[dict[str, Any]] = []
 
     for ts_utc, book in snapshots:
         ts_dt = parse_utc(ts_utc)
-        if ts_dt is None:
+        if ts_dt is None or ts_dt >= close_dt:
             continue
         sec_elapsed = max(0.0, (ts_dt - open_dt).total_seconds())
         sec_to_close = (close_dt - ts_dt).total_seconds()
@@ -255,37 +271,62 @@ def build_causal_window_ticks(
         nb = book.bids_descending("no")
         mid_yes = float((yb[0][0] + ya[0][0]) / Decimal("2")) if (clean and yb and ya) else None
 
+        sec_bucket = int(ts_dt.timestamp())
         if clean:
             if yb:
                 max_yes_bid = max(max_yes_bid, float(yb[0][0]))
             if nb:
                 max_no_bid = max(max_no_bid, float(nb[0][0]))
             if mid_yes is not None:
-                q30.append((ts_dt, mid_yes))
-                q60.append((ts_dt, mid_yes))
+                resampled_30_dt[sec_bucket] = (ts_dt, mid_yes)
+                resampled_60_dt[sec_bucket] = (ts_dt, mid_yes)
 
-        cut30 = ts_dt - timedelta(seconds=30)
-        cut60 = ts_dt - timedelta(seconds=60)
-        while q30 and q30[0][0] < cut30:
-            q30.popleft()
-        while q60 and q60[0][0] < cut60:
-            q60.popleft()
+        cutoff_30 = ts_dt - timedelta(seconds=30)
+        cutoff_60 = ts_dt - timedelta(seconds=60)
+        for old_k in [k for k, (b_dt, _) in resampled_30_dt.items() if b_dt < cutoff_30]:
+            del resampled_30_dt[old_k]
+        for old_k in [k for k, (b_dt, _) in resampled_60_dt.items() if b_dt < cutoff_60]:
+            del resampled_60_dt[old_k]
 
-        delta_30 = (mid_yes - q30[0][1]) if (mid_yes is not None and q30) else 0.0
-        vol_60 = 0.0
-        if len(q60) >= 2:
-            mids = [x[1] for x in q60]
-            diffs = [b - a for a, b in zip(mids, mids[1:])]
-            md = sum(diffs) / len(diffs)
-            vol_60 = math.sqrt(sum((d - md) ** 2 for d in diffs) / len(diffs))
+        resampled_30 = {k: v for k, (_, v) in resampled_30_dt.items()}
+        resampled_60 = {k: v for k, (_, v) in resampled_60_dt.items()}
+        dyn = compute_1s_resampled_quote_dynamics(
+            resampled_60=resampled_60,
+            resampled_30=resampled_30,
+            mid_now=mid_yes,
+        )
+        delta_30 = float(dyn["quote_mid_delta_30s"])
+        vol_60 = float(dyn["quote_mid_vol_60s"])
+        dip_yes = float(dyn["dip_from_60s_high_yes"])
+        dip_no = float(dyn["dip_from_60s_high_no"])
+        usable_books_60s = int(dyn["usable_books_60s"])
 
-        max_m60 = max(x[1] for x in q60) if q60 else mid_yes
-        min_m60 = min(x[1] for x in q60) if q60 else mid_yes
-        dip_yes = max(0.0, max_m60 - mid_yes) if (mid_yes is not None and max_m60 is not None) else 0.0
-        dip_no = max(0.0, mid_yes - min_m60) if (mid_yes is not None and min_m60 is not None) else 0.0
-
-        aud_yes = _side_entry_audit(book, "yes", contracts, price_ranges) if clean else {"eligible": False}
-        aud_no = _side_entry_audit(book, "no", contracts, price_ranges) if clean else {"eligible": False}
+        aud_yes = (
+            _side_entry_audit(
+                book,
+                "yes",
+                contracts,
+                price_ranges,
+                fee_multiplier=fee_mult,
+                balance_precision=balance_precision,
+                require_3pct_interior_bid=False,
+            )
+            if clean
+            else {"eligible": False}
+        )
+        aud_no = (
+            _side_entry_audit(
+                book,
+                "no",
+                contracts,
+                price_ranges,
+                fee_multiplier=fee_mult,
+                balance_precision=balance_precision,
+                require_3pct_interior_bid=False,
+            )
+            if clean
+            else {"eligible": False}
+        )
 
         rows.append(
             {
@@ -295,7 +336,7 @@ def build_causal_window_ticks(
                 "clean": clean,
                 "sec_elapsed": round(sec_elapsed, 3),
                 "sec_to_close": round(sec_to_close, 3),
-                "usable_books_60s": len(q60),
+                "usable_books_60s": usable_books_60s,
                 "delta_30_yes": round(delta_30, 6),
                 "vol_60": round(vol_60, 6),
                 "dip_yes": round(dip_yes, 6),
@@ -326,6 +367,10 @@ def _evaluate_spec_entry(spec: WalkForwardPolicySpec, row: dict[str, Any]) -> tu
     for side in ("yes", "no"):
         s = row[side]
         if not s["eligible"]:
+            continue
+        if spec.target_roi == Decimal("0.03") and not s.get("reachable_3pct", True):
+            continue
+        if spec.target_roi is not None and spec.contracts < s["committed_c"] * (ONE + spec.target_roi):
             continue
         ask = s["best_ask"]
         if spec.min_ask is not None and ask < spec.min_ask - 1e-9:
@@ -364,20 +409,25 @@ def replay_spec_on_window(
     tick_rows: Sequence[dict[str, Any]],
     spec: WalkForwardPolicySpec,
     latency_ms: int = 250,
+    balance_precision: Decimal = Decimal("0.0001"),
 ) -> dict[str, Any]:
     """Run deterministic L2 PaperBroker execution for one WalkForwardPolicySpec on one settled window."""
     ticker = market_meta["ticker"]
     close_dt = parse_utc(market_meta.get("close_time"))
-    result = market_meta.get("result")
-    if close_dt is None or result not in ("yes", "no") or len(tick_rows) < 5:
+    norm_result = normalized_terminal_market_result(market_meta)
+    if close_dt is None or norm_result is None or len(tick_rows) < 5:
         return {"ticker": ticker, "completed": False, "unfilled_entry": False}
 
+    fee_mult = Decimal(str(market_meta.get("fee_multiplier") or "1"))
+    close_utc_str = str(market_meta["close_time"])
     broker = PaperBroker(
         experiment_id=f"{spec.policy_id}_{latency_ms}ms",
         initial_cash_usd=Decimal("10000.0000"),
         execution_latency_ms=latency_ms,
-        order_timeout_ms=max(3000, latency_ms * 3),
+        order_timeout_ms=max(4500, latency_ms * 3),
         depth_haircut_fraction=ONE,
+        balance_precision=balance_precision,
+        fee_multiplier=fee_mult,
         target_roi=spec.target_roi,
         persist_to_store=False,
     )
@@ -385,12 +435,17 @@ def replay_spec_on_window(
     entered = False
     exit_attempts = 0
     last_exit_reason: str | None = None
+    first_submitted_exit_reason: str | None = None
+    target_triggered = False
     deadline_dt: datetime | None = None
     entry_bucket_key: list[str] | None = None
 
     for row in tick_rows:
         ts_utc = row["ts_utc"]
         ts_dt = row["ts_dt"]
+        if ts_dt >= close_dt:
+            broker.expire_stale_orders(ts_utc)
+            continue
         book = row["book"]
         broker.on_book_arrival(book, ts_utc)
         ep = broker.episodes.get(ep_id)
@@ -398,6 +453,8 @@ def replay_spec_on_window(
 
         if not entered:
             if not row["clean"]:
+                continue
+            if ts_dt + timedelta(milliseconds=latency_ms) >= close_dt:
                 continue
             chosen = _evaluate_spec_entry(spec, row)
             if chosen is not None:
@@ -412,6 +469,7 @@ def replay_spec_on_window(
                     submitted_at_utc=ts_utc,
                     limit_price=worst_ask,
                     reason=spec.policy_id,
+                    market_close_utc=close_utc_str,
                 )
                 entered = True
                 deadline_dt = min(
@@ -440,16 +498,24 @@ def replay_spec_on_window(
             exit_reason: str | None = None
             if eval_res["target_met"]:
                 exit_reason = "target_3pct"
-            elif net_ret <= spec.loss_stop_net_roi:
+            elif (
+                spec.loss_stop_net_roi is not None
+                and eval_res["fully_fillable"]
+                and net_ret <= spec.loss_stop_net_roi
+            ):
                 exit_reason = "loss_stop"
             elif deadline_dt is not None and ts_dt >= deadline_dt:
                 exit_reason = "time_deadline"
             elif ep.total_sold_qty > ZERO and last_exit_reason is not None:
                 exit_reason = last_exit_reason
 
-            if exit_reason is not None:
+            if exit_reason is not None and (ts_dt + timedelta(milliseconds=latency_ms)) < close_dt:
                 exit_attempts += 1
                 last_exit_reason = exit_reason
+                if first_submitted_exit_reason is None:
+                    first_submitted_exit_reason = exit_reason
+                if exit_reason in ("target_3pct", "mechanical_3pct_net_target"):
+                    target_triggered = True
                 broker.submit_order_intent(
                     intent_id=f"{ep_id}:exit:{exit_attempts}",
                     episode_id=ep_id,
@@ -459,11 +525,12 @@ def replay_spec_on_window(
                     quantity=ep.open_quantity,
                     submitted_at_utc=ts_utc,
                     reason=exit_reason,
+                    market_close_utc=close_utc_str,
                 )
 
     broker.settle_market(
         ticker,
-        outcome_yes=(result == "yes"),
+        outcome_yes=(norm_result == "yes"),
         settled_at_utc=market_meta.get("settlement_ts") or market_meta["close_time"],
     )
     ep = broker.episodes.get(ep_id)
@@ -483,6 +550,9 @@ def replay_spec_on_window(
         "close_time_utc": market_meta["close_time"],
         "settlement_ts_utc": market_meta.get("settlement_ts") or market_meta["close_time"],
         "exit_reason": ep_meta["exit_reason"],
+        "trigger_exit_reason": first_submitted_exit_reason or ep_meta["exit_reason"],
+        "target_triggered": target_triggered,
+        "target_hit": is_realized_target_hit(ep_meta["exit_reason"], net_ret, spec.target_roi),
         "committed_cash_usd": format(ep.committed_cash_usd, "f"),
         "net_pnl_usd": format(net_pnl, "f"),
         "total_fees_usd": format(ep.total_fees_usd, "f"),
@@ -491,7 +561,12 @@ def replay_spec_on_window(
     }
 
 
-def _summarize_outcomes(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def _summarize_outcomes(
+    outcomes: Sequence[dict[str, Any]],
+    *,
+    has_stop: bool = True,
+    target_roi: Decimal | None = Decimal("0.03"),
+) -> dict[str, Any]:
     comp = [o for o in outcomes if o.get("completed")]
     unfilled = sum(1 for o in outcomes if o.get("unfilled_entry"))
     n_c = len(comp)
@@ -501,10 +576,12 @@ def _summarize_outcomes(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "completed_trades": 0,
             "unfilled_entries": unfilled,
             "target_hits": 0,
+            "target_triggers": 0,
             "loss_stops": 0,
             "time_deadlines": 0,
             "settlements": 0,
             "target_hit_rate": None,
+            "realized_win_rate": None,
             "wilson_lower_95": None,
             "total_committed_cash_usd": "0.0000",
             "total_net_pnl_usd": "0.0000",
@@ -515,7 +592,18 @@ def _summarize_outcomes(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "utc_day_cluster_bootstrap": {"status": "no_trades"},
         }
 
-    hits = [o for o in comp if o["exit_reason"] == "target_3pct"]
+    hits = [
+        o
+        for o in comp
+        if is_realized_target_hit(o.get("exit_reason"), o["net_return"], target_roi)
+    ]
+    triggers = [
+        o
+        for o in comp
+        if o.get("target_triggered")
+        or o.get("trigger_exit_reason") in ("target_3pct", "mechanical_3pct_net_target")
+        or o.get("exit_reason") in ("target_3pct", "mechanical_3pct_net_target")
+    ]
     stops = [o for o in comp if o["exit_reason"] == "loss_stop"]
     touts = [o for o in comp if o["exit_reason"] == "time_deadline"]
     setts = [o for o in comp if o["exit_reason"] == "market_settlement"]
@@ -528,19 +616,22 @@ def _summarize_outcomes(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
     wins_pos = [float(o["net_return"]) for o in comp if float(o["net_pnl_usd"]) > 0]
     losses_neg = [abs(float(o["net_return"])) for o in comp if float(o["net_pnl_usd"]) <= 0]
     avg_w = (sum(wins_pos) / len(wins_pos)) if wins_pos else 0.032
-    avg_l = (sum(losses_neg) / len(losses_neg)) if losses_neg else 0.200
+    avg_l = (sum(losses_neg) / len(losses_neg)) if losses_neg else (0.200 if has_stop else 1.000)
     be_rate = round(avg_l / (avg_w + avg_l), 4) if (avg_w + avg_l) > 0 else None
+    win_count = len(wins_pos)
 
     return {
         "markets": len(outcomes),
         "completed_trades": n_c,
         "unfilled_entries": unfilled,
         "target_hits": len(hits),
+        "target_triggers": len(triggers),
         "loss_stops": len(stops),
         "time_deadlines": len(touts),
         "settlements": len(setts),
         "target_hit_rate": round(len(hits) / n_c, 4),
-        "wilson_lower_95": round(wilson_lower_bound(len(hits), n_c) or 0.0, 4),
+        "realized_win_rate": round(win_count / n_c, 4),
+        "wilson_lower_95": round(wilson_lower_bound(win_count, n_c) or 0.0, 4),
         "total_committed_cash_usd": f"{tot_comm:.4f}",
         "total_net_pnl_usd": f"{tot_pnl:.4f}",
         "total_fees_usd": f"{tot_fees:.4f}",
@@ -557,18 +648,41 @@ def run_walk_forward_study(
     raw_dir: Path,
     cache_dir: Path | None = None,
     min_trades_for_gate: int = 25,
+    balance_precision: Decimal = Decimal("0.0001"),
 ) -> dict[str, Any]:
     """Evaluate chronological 60/20/20 splits across registered policies and compute shadow safety gate."""
+    with _WF_CACHE_LOCK:
+        return _run_walk_forward_study_unlocked(
+            store=store,
+            raw_dir=raw_dir,
+            cache_dir=cache_dir,
+            min_trades_for_gate=min_trades_for_gate,
+            balance_precision=balance_precision,
+        )
+
+
+def _run_walk_forward_study_unlocked(
+    *,
+    store: OperationalStore,
+    raw_dir: Path,
+    cache_dir: Path | None = None,
+    min_trades_for_gate: int = 25,
+    balance_precision: Decimal = Decimal("0.0001"),
+) -> dict[str, Any]:
     observed = store.get_observed_market_tickers()
     settled_mkts: list[tuple[str, dict[str, Any], str]] = []
     for ticker in observed:
         mkt = store.get_market(ticker)
-        if not mkt or mkt.get("result") not in ("yes", "no"):
+        if not is_terminal_settled_market_row(mkt):
             continue
+        assert mkt is not None
         sig = _raw_files_signature(raw_dir, ticker)
         if not sig:
             continue
-        settled_mkts.append((ticker, mkt, sig))
+        fee_sig = str(mkt.get("fee_multiplier") or "1")
+        close_sig = str(mkt.get("close_time") or "")
+        pr_sig = json.dumps(mkt.get("price_ranges"), sort_keys=True) if mkt.get("price_ranges") else str(mkt.get("price_ranges_json") or "")
+        settled_mkts.append((ticker, mkt, f"{sig}|fm={fee_sig}|ct={close_sig}|pr={pr_sig}|bp={balance_precision}"))
 
     settled_mkts.sort(
         key=lambda item: (
@@ -595,7 +709,7 @@ def run_walk_forward_study(
     valid_tickers: list[tuple[str, dict[str, Any], str]] = []
 
     for ticker, mkt, raw_sig in settled_mkts:
-        res_str = mkt.get("result") or ""
+        res_str = normalized_terminal_market_result(mkt) or ""
         settle_ts = mkt.get("settlement_ts") or ""
         base_key = f"{WALK_FORWARD_ENGINE_VERSION}:{specs_hash}|{ticker}|{res_str}|{settle_ts}|{raw_sig}"
         cached_entry = wf_cache.get(base_key)
@@ -606,7 +720,7 @@ def run_walk_forward_study(
                 wf_cache[base_key] = {"_ineligible": True}
                 cache_dirty = True
                 continue
-            tick_rows = build_causal_window_ticks(mkt, snaps)
+            tick_rows = build_causal_window_ticks(mkt, snaps, balance_precision=balance_precision)
             per_spec: dict[str, Any] = {}
             for sp in all_specs:
                 per_spec[sp.policy_id] = {}
@@ -618,6 +732,7 @@ def run_walk_forward_study(
                         tick_rows=tick_rows,
                         spec=sp,
                         latency_ms=lat,
+                        balance_precision=balance_precision,
                     )
             cached_entry = {"outcomes": per_spec}
             wf_cache[base_key] = cached_entry
@@ -666,7 +781,11 @@ def run_walk_forward_study(
             for lat in latencies:
                 lat_key = f"{lat}ms"
                 outs = [wf_cache[bkey]["outcomes"][sp.policy_id][lat_key] for _, _, bkey in s_items]
-                sp_dict[s_name][lat_key] = _summarize_outcomes(outs)
+                sp_dict[s_name][lat_key] = _summarize_outcomes(
+                    outs,
+                    has_stop=(sp.loss_stop_net_roi is not None),
+                    target_roi=sp.target_roi,
+                )
         policies_out[sp.policy_id] = sp_dict
 
     zone_diag_out: list[dict[str, Any]] = []
@@ -676,7 +795,11 @@ def run_walk_forward_study(
             {
                 "zone_id": zsp.policy_id,
                 "label": zsp.label,
-                "summary_250ms": _summarize_outcomes(outs_all),
+                "summary_250ms": _summarize_outcomes(
+                    outs_all,
+                    has_stop=(zsp.loss_stop_net_roi is not None),
+                    target_roi=zsp.target_roi,
+                ),
             }
         )
 
@@ -746,6 +869,7 @@ def run_walk_forward_study(
     public_summary = {
         "generated_at_utc": utc_iso(),
         "engine_version": WALK_FORWARD_ENGINE_VERSION,
+        "balance_precision": str(balance_precision),
         "minute_candles_excluded": True,
         "total_settled_l2_markets": n_total,
         "do_nothing_control": {"net_pnl_usd": "0.0000", "fees_usd": "0.0000"},
@@ -769,6 +893,7 @@ def get_cached_or_run_walk_forward(
     raw_dir: Path,
     cache_dir: Path,
     max_age_seconds: float = 600.0,
+    balance_precision: Decimal = Decimal("0.0001"),
 ) -> dict[str, Any]:
     """Serve cached walk_forward_summary.json instantaneously when fresh; otherwise compute incrementally."""
     summary_path = cache_dir / "walk_forward_summary.json"
@@ -780,12 +905,18 @@ def get_cached_or_run_walk_forward(
                 if (
                     gen_dt is not None
                     and cached.get("engine_version") == WALK_FORWARD_ENGINE_VERSION
+                    and str(cached.get("balance_precision")) == str(balance_precision)
                 ):
                     now_dt = parse_utc(utc_iso())
                     if now_dt is not None and (now_dt - gen_dt).total_seconds() <= max_age_seconds:
                         return cached
             except (OSError, ValueError):
                 pass
-        res = run_walk_forward_study(store=store, raw_dir=raw_dir, cache_dir=cache_dir)
+        res = run_walk_forward_study(
+            store=store,
+            raw_dir=raw_dir,
+            cache_dir=cache_dir,
+            balance_precision=balance_precision,
+        )
         res.pop("analogue_records", None)
         return res

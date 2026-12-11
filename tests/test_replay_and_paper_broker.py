@@ -162,6 +162,7 @@ def test_replay_rejects_candles_and_stop_loss_trap_and_simulates_latency(tmp_pat
         "open_time": "2026-12-01T22:45:00Z",
         "close_time": "2026-12-01T23:00:00Z",
         "settlement_ts": "2026-12-01T23:00:05Z",
+        "status": "settled",
         "result": "yes",
     }
     # Entry at YES ask $0.60 (no_bid $0.40) -> C = $61.6800 (drag 7.09%); NO ask $0.41 has 10.24% drag > 9.5%.
@@ -227,6 +228,7 @@ def test_incremental_replay_cache_matches_uncached_and_serves_fast(tmp_path: Pat
         "open_time": "2026-12-01T22:45:00Z",
         "close_time": "2026-12-01T23:00:00Z",
         "settlement_ts": "2026-12-01T23:00:05Z",
+        "status": "settled",
         "result": "yes",
     }
     snapshots = [
@@ -305,6 +307,7 @@ def test_replay_retries_expired_exit_order_instead_of_stranding_to_settlement() 
         "open_time": "2026-12-05T03:15:00Z",
         "close_time": "2026-12-05T03:30:00Z",
         "settlement_ts": "2026-12-05T03:30:05Z",
+        "status": "settled",
         "result": "no",
     }
     gap_book = OrderBookState(
@@ -339,6 +342,7 @@ def test_replay_ignores_transient_unusable_book_for_stop_loss_evaluation() -> No
         "open_time": "2026-12-05T03:30:00Z",
         "close_time": "2026-12-05T03:45:00Z",
         "settlement_ts": "2026-12-05T03:45:05Z",
+        "status": "settled",
         "result": "yes",
     }
     empty_book = OrderBookState(ticker=ticker, source_mode="rest_snapshot")

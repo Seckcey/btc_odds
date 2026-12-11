@@ -16,6 +16,28 @@ D = Decimal
 ZERO = D("0")
 ONE = D("1")
 DEFAULT_TARGET_ROI = D("0.03")
+
+TARGET_ELIGIBLE_EXIT_REASONS = (
+    "target_3pct",
+    "mechanical_3pct_net_target",
+    "market_settlement",
+    "fair_value_overpriced_bid_exit",
+)
+
+
+def is_realized_target_hit(
+    exit_reason: str | None,
+    net_return: object,
+    target_roi: object | None,
+) -> bool:
+    """Exact realized-return target check (zero tolerance slack) shared across replay, walk-forward, and analogue model."""
+    if str(exit_reason or "") not in TARGET_ELIGIBLE_EXIT_REASONS:
+        return False
+    ret_dec = to_decimal(net_return)
+    if target_roi is None:
+        return ret_dec > ZERO
+    return ret_dec >= to_decimal(target_roi)
+
 TAKER_COEFFICIENT = D("0.07")
 FEE_PRECISION = D("0.000001")
 DIRECT_PRECISION = D("0.0001")
@@ -408,7 +430,7 @@ def continuous_exit_threshold(
         return +(D("2") * required_per_contract / ((ONE - a) + root.sqrt()))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=256)
 def _cached_grid_sell_proceeds(
     ranges_key: tuple[tuple[str, str, str], ...],
     contracts: Decimal,
@@ -455,7 +477,7 @@ class PositionEpisodeLedger:
     episode_id: str
     ticker: str
     side: str
-    target_roi: Decimal = DEFAULT_TARGET_ROI
+    target_roi: Decimal | None = DEFAULT_TARGET_ROI
     balance_precision: Decimal = DIRECT_PRECISION
     fee_multiplier: Decimal = ONE
     committed_cash_usd: Decimal = ZERO
@@ -471,17 +493,22 @@ class PositionEpisodeLedger:
     def __post_init__(self) -> None:
         if self.side not in ("yes", "no"):
             raise ValueError(f"side must be 'yes' or 'no', got {self.side!r}")
-        self.target_roi = validate_quantity(self.target_roi)
+        self.target_roi = validate_quantity(self.target_roi) if self.target_roi is not None else None
         self.balance_precision = validate_precision(self.balance_precision)
         self.fee_multiplier = validate_quantity(self.fee_multiplier)
 
     @property
-    def required_total_proceeds_usd(self) -> Decimal:
+    def required_total_proceeds_usd(self) -> Decimal | None:
+        if self.target_roi is None:
+            return None
         return self.committed_cash_usd * (ONE + self.target_roi)
 
     @property
-    def required_remaining_net_proceeds_usd(self) -> Decimal:
-        return self.required_total_proceeds_usd - self.realized_net_proceeds_usd
+    def required_remaining_net_proceeds_usd(self) -> Decimal | None:
+        req = self.required_total_proceeds_usd
+        if req is None:
+            return None
+        return req - self.realized_net_proceeds_usd
 
     def record_buy_fill(
         self,
@@ -577,6 +604,8 @@ class PositionEpisodeLedger:
         if self.open_quantity == ZERO:
             total_r = self.realized_net_proceeds_usd
             net_ret = (total_r - self.committed_cash_usd) / self.committed_cash_usd
+            req_tot = self.required_total_proceeds_usd
+            req_rem = self.required_remaining_net_proceeds_usd
             return {
                 "episode_id": self.episode_id,
                 "open_quantity": "0",
@@ -584,11 +613,11 @@ class PositionEpisodeLedger:
                 "realized_net_proceeds_usd": format(self.realized_net_proceeds_usd, "f"),
                 "remaining_liquidation_net_usd": "0",
                 "total_value_R_usd": format(total_r, "f"),
-                "required_total_R_usd": format(self.required_total_proceeds_usd, "f"),
-                "required_remaining_net_usd": format(self.required_remaining_net_proceeds_usd, "f"),
+                "required_total_R_usd": format(req_tot, "f") if req_tot is not None else None,
+                "required_remaining_net_usd": format(req_rem, "f") if req_rem is not None else None,
                 "net_return": format(net_ret, "f"),
                 "fully_fillable": True,
-                "target_met": total_r >= self.required_total_proceeds_usd,
+                "target_met": (req_tot is not None) and (total_r >= req_tot),
             }
 
         liq = walk_book_to_sell(
@@ -599,6 +628,8 @@ class PositionEpisodeLedger:
         )
         total_r = self.realized_net_proceeds_usd + liq.net_cash_usd
         net_ret = (total_r - self.committed_cash_usd) / self.committed_cash_usd
+        req_tot = self.required_total_proceeds_usd
+        req_rem = self.required_remaining_net_proceeds_usd
         return {
             "episode_id": self.episode_id,
             "open_quantity": format(self.open_quantity, "f"),
@@ -606,12 +637,12 @@ class PositionEpisodeLedger:
             "realized_net_proceeds_usd": format(self.realized_net_proceeds_usd, "f"),
             "remaining_liquidation_net_usd": format(liq.net_cash_usd, "f"),
             "total_value_R_usd": format(total_r, "f"),
-            "required_total_R_usd": format(self.required_total_proceeds_usd, "f"),
-            "required_remaining_net_usd": format(self.required_remaining_net_proceeds_usd, "f"),
+            "required_total_R_usd": format(req_tot, "f") if req_tot is not None else None,
+            "required_remaining_net_usd": format(req_rem, "f") if req_rem is not None else None,
             "net_return": format(net_ret, "f"),
             "fully_fillable": liq.fully_fillable,
             "fillable_qty": format(liq.fillable_qty, "f"),
-            "target_met": liq.fully_fillable and (total_r >= self.required_total_proceeds_usd),
+            "target_met": (req_tot is not None) and liq.fully_fillable and (total_r >= req_tot),
         }
 
 
@@ -624,15 +655,15 @@ def audit_entry_friction(
     price_ranges: Sequence[dict[str, str]] | None = None,
     precision: object = DIRECT_PRECISION,
     multiplier: object = ONE,
-    target_roi: object = DEFAULT_TARGET_ROI,
+    target_roi: object | None = DEFAULT_TARGET_ROI,
 ) -> dict:
-    """Compute exact entry friction, immediate liquidation drag, and 3% target reachability."""
+    """Compute exact entry friction, immediate liquidation drag, and target/settlement reachability."""
     if side not in ("yes", "no"):
         raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
     qty = validate_quantity(contracts)
     if qty <= ZERO:
         raise ValueError("contracts must be positive")
-    target = validate_quantity(target_roi)
+    target = validate_quantity(target_roi) if target_roi is not None else None
     grid_idx_map = _cached_grid_index_map(_ranges_cache_key(price_ranges))
 
     best_ask = asks_ascending[0][0] if asks_ascending else None
@@ -650,7 +681,7 @@ def audit_entry_friction(
 
     if not bids_descending:
         reasons.append("no_bid_liquidity")
-    elif not exit_quote.fully_fillable:
+    elif target is not None and not exit_quote.fully_fillable:
         reasons.append("insufficient_bid_depth_for_immediate_exit")
 
     if best_bid is not None and best_ask is not None and best_bid > best_ask:
@@ -670,34 +701,39 @@ def audit_entry_friction(
 
     if entry_quote.fully_fillable and entry_quote.net_cash_usd > ZERO:
         committed_c = entry_quote.net_cash_usd
-        required_proceeds = committed_c * (ONE + target)
         max_settlement_roi = (qty - committed_c) / committed_c
-        target_reachable_at_one_dollar = qty >= required_proceeds
-        if not target_reachable_at_one_dollar:
-            reasons.append("target_mathematically_unreachable_even_at_settlement")
+        if target is None:
+            target_reachable_at_one_dollar = qty > committed_c
+            if not target_reachable_at_one_dollar:
+                reasons.append("non_positive_settlement_upside")
+        else:
+            required_proceeds = committed_c * (ONE + target)
+            target_reachable_at_one_dollar = qty >= required_proceeds
+            if not target_reachable_at_one_dollar:
+                reasons.append("target_mathematically_unreachable_even_at_settlement")
 
-        first_target_bid = minimum_exit_grid_bid(
-            committed_c,
-            qty,
-            target_roi=target,
-            price_ranges=price_ranges,
-            precision=precision,
-            multiplier=multiplier,
-            include_payout_endpoints=False,
-        )
-        if first_target_bid is None and target_reachable_at_one_dollar:
-            reasons.append("no_interior_grid_bid_reaches_target")
-        elif first_target_bid is not None:
-            target_bid_net_proceeds = net_sell_proceeds(
-                first_target_bid, qty, precision=precision, multiplier=multiplier
+            first_target_bid = minimum_exit_grid_bid(
+                committed_c,
+                qty,
+                target_roi=target,
+                price_ranges=price_ranges,
+                precision=precision,
+                multiplier=multiplier,
+                include_payout_endpoints=False,
             )
-            target_bid_actual_roi = (target_bid_net_proceeds - committed_c) / committed_c
-            if best_bid is not None:
-                required_bid_move = first_target_bid - best_bid
-                b_idx = grid_idx_map.get(best_bid)
-                t_idx = grid_idx_map.get(first_target_bid)
-                if b_idx is not None and t_idx is not None:
-                    ticks_above_best_bid = t_idx - b_idx
+            if first_target_bid is None and target_reachable_at_one_dollar:
+                reasons.append("no_interior_grid_bid_reaches_target")
+            elif first_target_bid is not None:
+                target_bid_net_proceeds = net_sell_proceeds(
+                    first_target_bid, qty, precision=precision, multiplier=multiplier
+                )
+                target_bid_actual_roi = (target_bid_net_proceeds - committed_c) / committed_c
+                if best_bid is not None:
+                    required_bid_move = first_target_bid - best_bid
+                    b_idx = grid_idx_map.get(best_bid)
+                    t_idx = grid_idx_map.get(first_target_bid)
+                    if b_idx is not None and t_idx is not None:
+                        ticks_above_best_bid = t_idx - b_idx
 
         if exit_quote.fully_fillable:
             immediate_net_roi = (exit_quote.net_cash_usd - committed_c) / committed_c

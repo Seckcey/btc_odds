@@ -31,7 +31,9 @@ async function refresh() {
     const bk = m.latest_book;
     const brti = m.latest_brti;
     const ws = d.unavailable_or_pending.authenticated_websocket;
+    const brtiStream = d.unavailable_or_pending.brti_stream || {};
     const wsConnected = Boolean(ws && ws.enabled && ws.state === "connected");
+    const brtiLive = Boolean(brtiStream.available);
 
     document.getElementById("clock-line").textContent =
       `Local (${d.config.display_timezone}): ${fmt(d.timestamps.now_local)}  |  UTC: ${fmt(d.timestamps.now_utc)}`;
@@ -40,13 +42,15 @@ async function refresh() {
       `<span class="badge info">SERIES: ${escapeHtml(d.config.series_ticker)} ONLY</span>`,
       `<span class="badge good">MODE: ${escapeHtml(d.config.execution_mode.toUpperCase())}</span>`,
       `<span class="badge ${c.running ? "good" : "warn"}">REST POLLER: ${c.running ? "RUNNING" : "IDLE"}</span>`,
-      `<span class="badge ${wsConnected ? "good" : "warn"}">AUTH WS / BRTI: ${escapeHtml(ws.state.toUpperCase())}</span>`,
+      `<span class="badge ${wsConnected && brtiLive ? "good" : "warn"}">AUTH WS / BRTI: ${escapeHtml(ws.state.toUpperCase())}${wsConnected && !brtiLive ? " (BRTI STALE)" : ""}</span>`,
     ];
     document.getElementById("status-badges").innerHTML = badges.join("");
 
     const srcTag = document.getElementById("active-source-tag");
     if (srcTag) {
-      srcTag.textContent = wsConnected ? "MEASURED (AUTH WS + BRTI + REST)" : "MEASURED (REST)";
+      const bookSrc = bk && bk.source_mode ? String(bk.source_mode) : "none";
+      const bookAge = bk && bk.age_seconds !== null && bk.age_seconds !== undefined ? ` ${Number(bk.age_seconds).toFixed(1)}s` : "";
+      srcTag.textContent = `BOOK: ${bookSrc.toUpperCase()}${bookAge} | BRTI: ${brtiLive ? "LIVE" : "IDLE/STALE"}`;
     }
 
     let brtiSpotText = "--";
@@ -156,17 +160,71 @@ async function refresh() {
     const acct = coord.paper_account;
     const pol = coord.policy;
     const cal = coord.calibration;
+    const qg = coord.qualification_gate;
+    const isFairVal = Boolean(pol && pol.require_brti_fair_value);
+    const phaseTag = document.getElementById("coord-phase-tag");
+    if (phaseTag) {
+      phaseTag.textContent = isFairVal ? "PHASE D FAIR-VALUE" : "PHASE C SELECTIVE";
+    }
+    let gateLabel = "Forward Qualification Gate";
+    let gateText = "Calibrating...";
+    let gateCls = "";
+    if (isFairVal && qg) {
+      if (pol.safety_gate_blocked || qg.harm_stop_triggered) {
+        gateText = `SAFETY STOP (${pol.safety_gate_reason || "harm_stop"})`;
+        gateCls = "bad-text";
+      } else if (qg.qualified) {
+        gateText = `QUALIFIED FOR MANUAL REVIEW (${qg.episodes} eps, ${qg.distinct_utc_days}d)`;
+        gateCls = "ok";
+      } else {
+        gateText = `ACTIVE FORWARD SHADOW (${qg.episodes} eps, ${qg.losses} losses, ${qg.distinct_utc_days}/30d)`;
+        gateCls = "ok";
+      }
+    } else if (cal) {
+      gateLabel = "Walk-Forward Gate";
+      gateText = cal.gate_passed ? `ACTIVE SHADOW (${cal.settled_l2_markets} mkts)` : `SAFETY HOLD (${cal.gate_reason})`;
+      gateCls = cal.gate_passed ? "ok" : "warn-text";
+    }
+    const statRow = (isFairVal && qg)
+      ? [
+          "Forward Surplus / +1-Loss Test",
+          `SM $${Number(qg.supermartingale_surplus_usd || 0).toFixed(2)} | +1L $${Number(qg.one_more_loss_surplus_usd || 0).toFixed(2)} | E=${Number(qg.e_process_value || 1).toFixed(2)}`,
+        ]
+      : [
+          "OOS Hit Rate vs Break-Even",
+          cal && cal.oos_hit_rate !== null
+            ? `${(cal.oos_hit_rate * 100).toFixed(1)}% vs ${cal.break_even_hit_rate ? (cal.break_even_hit_rate * 100).toFixed(1) + "%" : "--"} (OOS $${cal.oos_net_pnl_usd})`
+            : "--",
+        ];
+    const bandRow = isFairVal
+      ? [
+          "Ask Cap / Locked Ticks / Edge",
+          pol ? `$${pol.min_entry_ask}–$${pol.max_entry_ask} | k=${pol.min_locked_settlement_ticks}–${fmt(pol.max_locked_settlement_ticks, 57)} ticks | edge>=${(Number(pol.min_fair_value_edge || 0) * 100).toFixed(2)}%` : "--",
+        ]
+      : [
+          "Selective Band / Max Vol60",
+          pol && pol.min_entry_ask ? `$${pol.min_entry_ask}–$${pol.max_entry_ask} / vol<=${fmt(pol.max_quote_vol_60s)}` : "Unfiltered baseline",
+        ];
+    const exitRow = isFairVal
+      ? [
+          "Exit Mode / TIF / Harm Stop",
+          pol ? `${pol.exit_mode} (${String(pol.time_in_force || "ioc").toUpperCase()}) / ${fmt(pol.max_harm_losses_first_100, 3)} losses in 100` : "--",
+        ]
+      : [
+          "Loss Stop / Max Hold / Buffer",
+          pol ? `${pol.loss_stop_net_roi} / ${pol.max_hold_seconds}s / ${pol.close_buffer_seconds}s` : "--",
+        ];
     document.getElementById("coordinator-kv").innerHTML = kvHtml([
       ["Experiment / Version", coord.experiment_id ? `${coord.experiment_id} (${coord.coordinator_version})` : "--"],
-      ["Walk-Forward Gate", cal ? (cal.gate_passed ? `ACTIVE SHADOW (${cal.settled_l2_markets} mkts)` : `SAFETY HOLD (${cal.gate_reason})`) : "Calibrating...", cal ? (cal.gate_passed ? "ok" : "warn-text") : ""],
-      ["OOS Hit Rate vs Break-Even", cal && cal.oos_hit_rate !== null ? `${(cal.oos_hit_rate * 100).toFixed(1)}% vs ${cal.break_even_hit_rate ? (cal.break_even_hit_rate * 100).toFixed(1) + "%" : "--"} (OOS $${cal.oos_net_pnl_usd})` : "--"],
+      [gateLabel, gateText, gateCls],
+      statRow,
       ["Latest Action / Side", ld ? `${ld.action}${ld.side ? " (" + ld.side.toUpperCase() + ")" : ""}` : "--"],
       ["Reason / Skip Gate", ld ? fmt(ld.skip_reason, "eligible") : "--"],
-      ["Target Prob / Cons. EV", ld ? `${fmt(ld.p_target)} / ${fmt(ld.expected_net_return)}` : "--"],
+      ["Lower Prob / Cons. Edge", ld ? `${fmt(ld.p_target)} / ${fmt(ld.expected_net_return)}` : "--"],
       ["Paper Cash / Available", acct ? `$${acct.cash_balance_usd} / $${acct.available_cash_usd}` : "--"],
       ["Open Paper Episodes", acct ? acct.open_episodes_count : 0],
-      ["Selective Band / Max Vol60", pol && pol.min_entry_ask ? `$${pol.min_entry_ask}–$${pol.max_entry_ask} / vol<=${pol.max_quote_vol_60s}` : "Unfiltered baseline"],
-      ["Loss Stop / Max Hold / Buffer", pol ? `${pol.loss_stop_net_roi} / ${pol.max_hold_seconds}s / ${pol.close_buffer_seconds}s` : "--"],
+      bandRow,
+      exitRow,
     ]);
 
     const h = d.historical_provenance;
