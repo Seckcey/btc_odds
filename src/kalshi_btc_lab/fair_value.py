@@ -232,7 +232,7 @@ def _contiguous_1s_sigma(ticks: Sequence[BrtiTick], newest_ms: int, window_secon
     if len(diffs) < 5:
         return 0.0
     mean_d = sum(diffs) / len(diffs)
-    return math.sqrt(sum((d - mean_d) ** 2 for d in diffs) / len(diffs))
+    return math.hypot(*((d - mean_d) for d in diffs)) / math.sqrt(len(diffs))
 
 
 def _conservative_lower_prob(z: float, stress_sigma_mult: float = 1.5) -> float:
@@ -623,10 +623,16 @@ def evaluate_qualification_gate(
             "qualified": False,
             "reason": f"harm_stop_triggered ({eff_first_100_0}_losses_in_first_100)" if harm_stop_0 else "no_forward_episodes",
             "episodes": 0,
+            "wins": 0,
             "losses": 0,
+            "flat": 0,
             "first_100_losses": eff_first_100_0,
             "distinct_utc_days": 0,
+            "max_single_day_share": 0.0,
             "total_net_pnl_usd": 0.0,
+            "avg_win_usd": None,
+            "avg_loss_usd": None,
+            "max_drawdown_usd": 0.0,
             "supermartingale_surplus_usd": -417.0,
             "log_e_process": 0.0,
             "e_process_value": 1.0,
@@ -671,42 +677,61 @@ def evaluate_qualification_gate(
     else:
         ordered = unnumbered_items
 
+    def _round4_dec(val: Decimal) -> float:
+        return float(val.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+
     m_face = max(100.0, max(float(ep.get("filled_qty") or 100.0) for _, ep in ordered))
-    total_pnl = 0.0
+    total_pnl_dec = Decimal("0")
+    peak_pnl_dec = Decimal("0")
+    max_drawdown_dec = Decimal("0")
     gross_margin_sum = 0.0
     shortfall_units_sum = 0.0
+    wins_count = 0
     losses_count = 0
     first_100_losses = 0
-    max_catastrophe = 0.0
-    wins_pnl: list[float] = []
-    losses_abs_pnl: list[float] = []
+    max_catastrophe_dec = Decimal("0")
+    wins_sum_dec = Decimal("0")
+    losses_abs_sum_dec = Decimal("0")
     day_counts: dict[str, int] = {}
     log_e = 0.0
 
     for comp_idx, (_, ep) in enumerate(ordered):
         q_face = float(ep.get("filled_qty") or 100.0)
-        c_in = float(ep.get("committed_cash_usd") or 0.0)
-        pnl = float(ep.get("net_pnl_usd") or 0.0)
-        realized_proceeds = float(ep["realized_net_proceeds_usd"]) if "realized_net_proceeds_usd" in ep else (c_in + pnl)
+        c_in_dec = Decimal(str(ep.get("committed_cash_usd") if ep.get("committed_cash_usd") is not None else "0"))
+        pnl_dec = Decimal(str(ep.get("net_pnl_usd") if ep.get("net_pnl_usd") is not None else "0"))
+        c_in = float(c_in_dec)
+        pnl = float(pnl_dec)
+        realized_proceeds = (
+            float(Decimal(str(ep["realized_net_proceeds_usd"])))
+            if ep.get("realized_net_proceeds_usd") is not None
+            else float(c_in_dec + pnl_dec)
+        )
         day = str(ep.get("opened_at_utc") or "")[:10]
         if day:
             day_counts[day] = day_counts.get(day, 0) + 1
 
-        total_pnl += pnl
+        total_pnl_dec += pnl_dec
+        if total_pnl_dec > peak_pnl_dec:
+            peak_pnl_dec = total_pnl_dec
+        dd_dec = peak_pnl_dec - total_pnl_dec
+        if dd_dec > max_drawdown_dec:
+            max_drawdown_dec = dd_dec
         gross_margin_sum += q_face - c_in - min_margin_per_contract * q_face
         # Continuous bounded shortfall X_i = (Q_i - R_i) / M_face in [0, 1]: exact for both settlement holds and early exits!
         x_i = max(0.0, min(1.0, (q_face - realized_proceeds) / m_face))
         shortfall_units_sum += x_i
-        max_catastrophe = max(max_catastrophe, c_in, abs(pnl) if pnl < 0.0 else 0.0)
+        cat_dec = max(c_in_dec, abs(pnl_dec) if pnl_dec < Decimal("0") else Decimal("0"))
+        if cat_dec > max_catastrophe_dec:
+            max_catastrophe_dec = cat_dec
 
-        is_strict_loss = Decimal(str(ep.get("net_pnl_usd") if ep.get("net_pnl_usd") is not None else "0")) < Decimal("0")
-        if is_strict_loss:
+        if pnl_dec < Decimal("0"):
             losses_count += 1
             if comp_idx < 100:
                 first_100_losses += 1
-            losses_abs_pnl.append(abs(pnl) if pnl < 0.0 else c_in)
-        elif pnl > 0.0:
-            wins_pnl.append(pnl)
+            losses_abs_sum_dec += abs(pnl_dec)
+        elif pnl_dec > Decimal("0"):
+            wins_count += 1
+            wins_sum_dec += pnl_dec
 
         hurdle_i = min_margin_per_contract * q_face
         denom_i = c_in + hurdle_i
@@ -723,10 +748,12 @@ def evaluate_qualification_gate(
         for lam in lambdas
     )
     supermartingale_surplus = gross_margin_sum - m_face * u_bound
-    one_more_loss_surplus = total_pnl - max_catastrophe
+    one_more_loss_surplus_dec = total_pnl_dec - max_catastrophe_dec
 
-    avg_w = (sum(wins_pnl) / len(wins_pnl)) if wins_pnl else 1.50
-    avg_l = (sum(losses_abs_pnl) / len(losses_abs_pnl)) if losses_abs_pnl else max(max_catastrophe, 95.0)
+    avg_w_dec = (wins_sum_dec / Decimal(wins_count)) if wins_count > 0 else None
+    avg_l_dec = (losses_abs_sum_dec / Decimal(losses_count)) if losses_count > 0 else None
+    avg_w = float(avg_w_dec) if avg_w_dec is not None else 1.50
+    avg_l = float(avg_l_dec) if avg_l_dec is not None else max(float(max_catastrophe_dec), 95.0)
     q_star = avg_w / (avg_w + avg_l) if (avg_w + avg_l) > 0.0 else 0.0
     q_upper_anytime = _anytime_ville_upper_loss_bound(losses_count, n, alpha=(alpha / m_pol))
     q_upper_cp = _clopper_pearson_upper_loss_bound(losses_count, n, alpha=alpha)
@@ -751,8 +778,8 @@ def evaluate_qualification_gate(
         reasons.append(f"e_process_below_threshold ({e_val_finite:.2f}<{m_pol / alpha:.1f})")
     if q_upper_anytime >= 0.80 * q_star:
         reasons.append(f"anytime_loss_bound_too_high ({q_upper_anytime:.4f}>={0.80 * q_star:.4f})")
-    if one_more_loss_surplus <= 0.0:
-        reasons.append(f"fails_one_more_loss_test ({one_more_loss_surplus:.2f})")
+    if one_more_loss_surplus_dec <= Decimal("0"):
+        reasons.append(f"fails_one_more_loss_test ({_round4_dec(one_more_loss_surplus_dec):.2f})")
     if distinct_days < min_distinct_utc_days:
         reasons.append(f"insufficient_distinct_utc_days ({distinct_days}/{min_distinct_utc_days})")
     if max_day_frac > max_single_day_share:
@@ -762,12 +789,17 @@ def evaluate_qualification_gate(
         "qualified": len(reasons) == 0,
         "reason": "passed_all_time_uniform_qualification_gates" if not reasons else "; ".join(reasons),
         "episodes": n,
+        "wins": wins_count,
         "losses": losses_count,
+        "flat": max(0, n - wins_count - losses_count),
         "first_100_losses": eff_first_100_losses,
         "harm_stop_triggered": harm_stop,
         "distinct_utc_days": distinct_days,
         "max_single_day_share": round(max_day_frac, 4),
-        "total_net_pnl_usd": round(total_pnl, 4),
+        "total_net_pnl_usd": _round4_dec(total_pnl_dec),
+        "avg_win_usd": _round4_dec(avg_w_dec) if avg_w_dec is not None else None,
+        "avg_loss_usd": _round4_dec(avg_l_dec) if avg_l_dec is not None else None,
+        "max_drawdown_usd": _round4_dec(max_drawdown_dec),
         "supermartingale_upper_loss_units": round(u_bound, 4),
         "supermartingale_surplus_usd": round(supermartingale_surplus, 4),
         "log_e_process": log_e if math.isfinite(log_e) else -1e9,
@@ -776,6 +808,6 @@ def evaluate_qualification_gate(
         "break_even_loss_rate_q_star": round(q_star, 6),
         "anytime_loss_upper_95": round(q_upper_anytime, 6),
         "clopper_pearson_loss_upper_95": round(q_upper_cp, 6),
-        "one_more_loss_surplus_usd": round(one_more_loss_surplus, 4),
+        "one_more_loss_surplus_usd": _round4_dec(one_more_loss_surplus_dec),
         "auto_promote_live": False,
     }

@@ -120,9 +120,47 @@ class PublicRestCollector:
     async def refresh_series_metadata(self) -> None:
         resp = await self.client.get_series()
         safe_resp = _sanitize_nonfinite_json(resp)
-        if resp["ok"]:
+        raw_ok = resp.get("ok") if isinstance(resp, dict) else None
+        raw_status = resp.get("http_status") if isinstance(resp, dict) else None
+        envelope_valid = (
+            isinstance(resp, dict)
+            and "http_status" in resp
+            and type(raw_ok) is bool
+            and (raw_status is None or type(raw_status) is int)
+            and not (raw_ok is True and raw_status != 200)
+        )
+        # Preserve error envelopes too. A transient failure has no fee transition,
+        # even when its response body is a list or another non-series payload.
+        if isinstance(safe_resp, dict):
+            recv_utc = resp.get("received_at_utc")
+            self.raw_writer.append(
+                stream="series_metadata",
+                ticker=None,
+                payload={"request": {k: v for k, v in safe_resp.items() if k != "data"}, "data": safe_resp.get("data")},
+                received_at_utc=recv_utc if isinstance(recv_utc, str) else utc_iso(),
+            )
+        if not envelope_valid:
+            self.series_metadata = None
+            if self.coordinator is not None and hasattr(self.coordinator, "clear_fee_multiplier_confirmation"):
+                self.coordinator.clear_fee_multiplier_confirmation()
+            self.store.record_health_event(
+                session_id=self.session_id,
+                severity="warning",
+                event_type="series_metadata_fetch_failed",
+                source="kalshi_series",
+                message="Malformed or contradictory series metadata response envelope; clearing fee confirmation for new entries",
+                details=safe_resp if isinstance(safe_resp, dict) else {"raw": safe_resp},
+            )
+            return
+        if raw_ok is True:
             data_obj = resp.get("data")
-            explicit_mult = isinstance(data_obj, dict) and has_explicit_series_fee_multiplier(data_obj)
+            series_obj = data_obj.get("series") if isinstance(data_obj, dict) else None
+            explicit_mult = (
+                isinstance(data_obj, dict)
+                and isinstance(series_obj, dict)
+                and str(series_obj.get("ticker") or "").strip() == ALLOWED_SERIES
+                and has_explicit_series_fee_multiplier(data_obj)
+            )
             if explicit_mult and isinstance(data_obj, dict):
                 self.series_metadata = data_obj
                 self.fee_multiplier = parse_series_fee_multiplier(data_obj)
@@ -133,12 +171,6 @@ class PublicRestCollector:
                 self.series_metadata = None
                 if self.coordinator is not None and hasattr(self.coordinator, "clear_fee_multiplier_confirmation"):
                     self.coordinator.clear_fee_multiplier_confirmation()
-            self.raw_writer.append(
-                stream="series_metadata",
-                ticker=None,
-                payload={"request": {k: v for k, v in safe_resp.items() if k != "data"}, "data": safe_resp.get("data")},
-                received_at_utc=resp["received_at_utc"],
-            )
             if not (explicit_mult and isinstance(data_obj, dict)):
                 self.store.record_health_event(
                     session_id=self.session_id,
@@ -149,7 +181,7 @@ class PublicRestCollector:
                     details=safe_resp,
                 )
         else:
-            if resp.get("http_status") == 200:
+            if raw_status == 200:
                 self.series_metadata = None
                 if self.coordinator is not None and hasattr(self.coordinator, "clear_fee_multiplier_confirmation"):
                     self.coordinator.clear_fee_multiplier_confirmation()

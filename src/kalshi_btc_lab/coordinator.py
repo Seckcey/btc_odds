@@ -528,17 +528,16 @@ class StrategyCoordinator:
                     continue
                 if opened_dt is None or forward_start_dt is None or opened_dt < forward_start_dt:
                     continue
-                pnl = float(pnl_dec)
                 closed_eps.append(
                     {
                         "episode_id": str(ep_id),
                         "opened_at_utc": opened_utc,
                         "closed_at_utc": meta.get("closed_at_utc"),
                         "completion_ordinal": meta.get("completion_ordinal"),
-                        "filled_qty": float(ledger.total_bought_qty),
-                        "committed_cash_usd": float(ledger.committed_cash_usd),
-                        "realized_net_proceeds_usd": float(ledger.realized_net_proceeds_usd),
-                        "net_pnl_usd": pnl,
+                        "filled_qty": format(ledger.total_bought_qty, "f"),
+                        "committed_cash_usd": format(ledger.committed_cash_usd, "f"),
+                        "realized_net_proceeds_usd": format(ledger.realized_net_proceeds_usd, "f"),
+                        "net_pnl_usd": format(pnl_dec, "f"),
                         "won": pnl_dec > ZERO,
                     }
                 )
@@ -1017,78 +1016,91 @@ class StrategyCoordinator:
         reentry_reject_reason: str | None = None
         model_stage_reject_reason: str | None = None
         best_estimate_meta: dict[str, Any] | None = None
+        side_reject_reasons: dict[str, str] = {}
 
-        for side_key in ("yes", "no"):
+        if self.policy.require_brti_fair_value and fv_info is not None:
+            p_yes_lo_hint = float(fv_info.get("p_yes_lower") or 0.0)
+            p_no_lo_hint = float(fv_info.get("p_no_lower") or 0.0)
+            signed_gap_hint = float(fv_info.get("signed_clearance_yes_usd") or 0.0)
+            no_favored = (p_no_lo_hint > p_yes_lo_hint) or (p_no_lo_hint == p_yes_lo_hint and signed_gap_hint < 0.0)
+            has_clear_fv_favorite = (p_no_lo_hint != p_yes_lo_hint) or (signed_gap_hint != 0.0)
+            candidate_sides = ("no", "yes") if no_favored else ("yes", "no")
+        else:
+            has_clear_fv_favorite = False
+            candidate_sides = ("yes", "no")
+
+        for side_key in candidate_sides:
             fr = features[f"friction_{side_key}"]
             if not fr["eligible_for_study_entry"]:
-                structural_reject_reason = structural_reject_reason or fr["ineligible_reasons"][0]
+                reason_i = str(fr["ineligible_reasons"][0])
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             ask_dec = Decimal(fr["best_ask_dollars"])
             worst_fill_dec = Decimal(fr["entry_quote"]["worst_fill_price"])
             if self.policy.min_entry_ask is not None and ask_dec < self.policy.min_entry_ask:
-                structural_reject_reason = (
-                    structural_reject_reason
-                    or f"entry_ask_outside_selective_band ({ask_dec}<{self.policy.min_entry_ask})"
-                )
+                reason_i = f"entry_ask_outside_selective_band ({ask_dec}<{self.policy.min_entry_ask})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             if self.policy.max_entry_ask is not None and (
                 ask_dec > self.policy.max_entry_ask or worst_fill_dec > self.policy.max_entry_ask
             ):
-                structural_reject_reason = (
-                    structural_reject_reason
-                    or f"entry_worst_fill_above_cap ({worst_fill_dec}>{self.policy.max_entry_ask})"
-                )
+                reason_i = f"entry_worst_fill_above_cap ({worst_fill_dec}>{self.policy.max_entry_ask})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             spread_dec = Decimal(fr["spread_dollars"])
             if self.policy.max_spread_dollars is not None and spread_dec > self.policy.max_spread_dollars:
-                structural_reject_reason = (
-                    structural_reject_reason
-                    or f"spread_exceeds_max ({spread_dec}>{self.policy.max_spread_dollars})"
-                )
+                reason_i = f"spread_exceeds_max ({spread_dec}>{self.policy.max_spread_dollars})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             top3_bid = float(features.get(f"top3_bid_depth_{side_key}") or 0.0)
             if self.policy.min_top3_bid_depth is not None and top3_bid < self.policy.min_top3_bid_depth:
-                structural_reject_reason = (
-                    structural_reject_reason
-                    or f"top3_bid_depth_below_min ({int(top3_bid)}<{int(self.policy.min_top3_bid_depth)})"
-                )
+                reason_i = f"top3_bid_depth_below_min ({int(top3_bid)}<{int(self.policy.min_top3_bid_depth)})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             sgn = 1.0 if side_key == "yes" else -1.0
             signed_d30 = float(features.get("quote_mid_delta_30s") or 0.0) * sgn
             if self.policy.min_signed_mid_delta_30s is not None and signed_d30 < self.policy.min_signed_mid_delta_30s - 1e-9:
-                structural_reject_reason = (
-                    structural_reject_reason or f"adverse_30s_quote_drift ({signed_d30:.4f})"
-                )
+                reason_i = f"adverse_30s_quote_drift ({signed_d30:.4f})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             dip_60 = float(features.get(f"dip_from_60s_high_{side_key}") or 0.0)
             if self.policy.max_dip_60s is not None and dip_60 > self.policy.max_dip_60s + 1e-9:
-                structural_reject_reason = (
-                    structural_reject_reason or f"dip_from_60s_high_exceeds_max ({dip_60:.4f}>{self.policy.max_dip_60s})"
-                )
+                reason_i = f"dip_from_60s_high_exceeds_max ({dip_60:.4f}>{self.policy.max_dip_60s})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
             tracked_peak = peaks[0] if side_key == "yes" else peaks[1]
             peak_bid = max(tracked_peak, float(features.get(f"max_{side_key}_bid_window") or 0.0))
             if self.policy.max_prior_window_side_bid is not None and peak_bid >= self.policy.max_prior_window_side_bid:
-                structural_reject_reason = (
-                    structural_reject_reason or f"falling_knife_from_peak_bid ({peak_bid:.4f}>={self.policy.max_prior_window_side_bid})"
-                )
+                reason_i = f"falling_knife_from_peak_bid ({peak_bid:.4f}>={self.policy.max_prior_window_side_bid})"
+                side_reject_reasons[side_key] = reason_i
+                structural_reject_reason = structural_reject_reason or reason_i
                 continue
 
             if self.policy.max_entry_drag is not None:
                 if fr["immediate_liquidation_drag"] is None:
-                    structural_reject_reason = structural_reject_reason or "insufficient_bid_depth_for_immediate_exit"
+                    reason_i = "insufficient_bid_depth_for_immediate_exit"
+                    side_reject_reasons[side_key] = reason_i
+                    structural_reject_reason = structural_reject_reason or reason_i
                     continue
                 drag = Decimal(fr["immediate_liquidation_drag"])
                 if drag > self.policy.max_entry_drag:
-                    structural_reject_reason = (
-                        structural_reject_reason or f"entry_drag_exceeds_max ({drag:.4f}>{self.policy.max_entry_drag})"
-                    )
+                    reason_i = f"entry_drag_exceeds_max ({drag:.4f}>{self.policy.max_entry_drag})"
+                    side_reject_reasons[side_key] = reason_i
+                    structural_reject_reason = structural_reject_reason or reason_i
                     continue
 
             if ticker in self._last_exit_state and self.policy.allow_reentry:
                 _, last_side, last_ask = self._last_exit_state[ticker]
                 if side_key == last_side and last_ask is not None and fr["best_ask_dollars"] == last_ask:
                     reentry_reject_reason = "reentry_blocked_unchanged_signal"
+                    side_reject_reasons[side_key] = reentry_reject_reason
                     continue
 
             if self.policy.require_brti_fair_value:
@@ -1105,12 +1117,16 @@ class StrategyCoordinator:
                     "target_bid": "$1.00_settlement",
                     "entry_drag": fr["immediate_liquidation_drag"],
                 }
-                if best_estimate_meta is None or cand_meta["conservative_ev"] > best_estimate_meta["conservative_ev"]:
+                if (not has_clear_fv_favorite or side_key == candidate_sides[0]) and (
+                    best_estimate_meta is None or cand_meta["conservative_ev"] > best_estimate_meta["conservative_ev"]
+                ):
                     best_estimate_meta = cand_meta
                 if net_edge < self.policy.min_fair_value_edge:
-                    model_stage_reject_reason = (
+                    reason_i = (
                         f"insufficient_brti_fair_value_edge (p_lo={p_lo:.4f}-c={cost_per_c:.4f}={net_edge:.4f}<{self.policy.min_fair_value_edge})"
                     )
+                    side_reject_reasons[side_key] = reason_i
+                    model_stage_reject_reason = model_stage_reject_reason or reason_i
                     continue
                 if best_candidate is None or net_edge > best_candidate["expected_net_return"]:
                     best_candidate = {
@@ -1179,12 +1195,19 @@ class StrategyCoordinator:
                 }
 
         if best_candidate is None:
-            reject_reason = (
-                model_stage_reject_reason
-                or reentry_reject_reason
-                or structural_reject_reason
-                or "no_eligible_side"
-            )
+            if (
+                self.policy.require_brti_fair_value
+                and has_clear_fv_favorite
+                and candidate_sides[0] in side_reject_reasons
+            ):
+                reject_reason = side_reject_reasons[candidate_sides[0]]
+            else:
+                reject_reason = (
+                    model_stage_reject_reason
+                    or reentry_reject_reason
+                    or structural_reject_reason
+                    or "no_eligible_side"
+                )
             return self._record_decision(
                 {
                     "coordinator_version": COORDINATOR_VERSION,
@@ -1288,7 +1311,92 @@ class StrategyCoordinator:
             cash_bal = format(self.broker.cash_balance_usd, "f")
             res_cash = format(self.broker.reserved_cash_usd, "f")
             avail_cash = format(self.broker.available_cash_usd, "f")
-            open_eps = sum(1 for m in self.broker.episode_meta.values() if m["state"] == "open")
+            fwd_dt = parse_utc(self._cohort_forward_start_utc)
+            open_eps = 0
+            entry_attempts = 0
+            filled_entries = 0
+            unfilled_attempts = 0
+            pending_entries = 0
+            closed_eps_cnt = 0
+            for ep_id, m in self.broker.episode_meta.items():
+                if exp_id == EXP_BRTI_FAIR_VALUE_SETTLEMENT:
+                    if m.get("spec_hash") != c_hash:
+                        continue
+                    op_dt = parse_utc(str(m.get("opened_at_utc") or ""))
+                    if op_dt is None or fwd_dt is None or op_dt < fwd_dt:
+                        continue
+                led = self.broker.episodes.get(ep_id)
+                entry_attempts += 1
+                bought = (led.total_bought_qty > ZERO) if led is not None else False
+                has_open_qty = (led.open_quantity > ZERO) if led is not None else False
+                if m.get("state") == "open" and has_open_qty:
+                    open_eps += 1
+                if bought:
+                    filled_entries += 1
+                    if m.get("state") == "closed":
+                        closed_eps_cnt += 1
+                elif m.get("state") == "cancelled_unfilled":
+                    unfilled_attempts += 1
+                else:
+                    pending_entries += 1
+            dec_tkr = str(latest.get("ticker") or "") if isinstance(latest, dict) else ""
+            dec_tkr_state: dict[str, Any] | None = None
+            if dec_tkr:
+                t_open_pos = False
+                t_pending_entry = False
+                t_pending_exit = False
+                t_last_ep_state: str | None = None
+                t_last_ep_bought = False
+                t_last_ep_exit_reason: str | None = None
+                t_open_qty = ZERO
+                t_sold_qty = ZERO
+                t_pos_side: str | None = None
+                t_last_sell_state: str | None = None
+                t_last_sell_filled_qty = ZERO
+                for ord_i in self.broker.orders.values():
+                    if ord_i.ticker == dec_tkr:
+                        if ord_i.side_action == "sell":
+                            t_last_sell_state = str(ord_i.state)
+                            t_last_sell_filled_qty = ord_i.filled_qty
+                        if ord_i.is_active:
+                            if ord_i.side_action == "buy":
+                                t_pending_entry = True
+                            elif ord_i.side_action == "sell":
+                                t_pending_exit = True
+                for ep_id, m in self.broker.episode_meta.items():
+                    led = self.broker.episodes.get(ep_id)
+                    if led is None or getattr(led, "ticker", None) != dec_tkr:
+                        continue
+                    if exp_id == EXP_BRTI_FAIR_VALUE_SETTLEMENT:
+                        if m.get("spec_hash") != c_hash:
+                            continue
+                        op_dt = parse_utc(str(m.get("opened_at_utc") or ""))
+                        if op_dt is None or fwd_dt is None or op_dt < fwd_dt:
+                            continue
+                    st_name = str(m.get("state") or "")
+                    bought_q = led.total_bought_qty > ZERO
+                    if st_name == "open" and led.open_quantity > ZERO:
+                        t_open_pos = True
+                    t_last_ep_state = st_name
+                    t_last_ep_bought = bought_q
+                    t_last_ep_exit_reason = str(m.get("exit_reason")) if m.get("exit_reason") else None
+                    t_open_qty = led.open_quantity
+                    t_sold_qty = led.total_sold_qty
+                    t_pos_side = str(led.side) if getattr(led, "side", None) else t_pos_side
+                dec_tkr_state = {
+                    "ticker": dec_tkr,
+                    "has_open_position": t_open_pos,
+                    "has_pending_entry": t_pending_entry,
+                    "has_pending_exit": t_pending_exit,
+                    "last_episode_state": t_last_ep_state,
+                    "last_episode_filled": t_last_ep_bought,
+                    "last_episode_exit_reason": t_last_ep_exit_reason,
+                    "open_quantity": format(t_open_qty, "f"),
+                    "total_sold_quantity": format(t_sold_qty, "f"),
+                    "position_side": t_pos_side,
+                    "last_sell_order_state": t_last_sell_state,
+                    "last_sell_filled_quantity": format(t_last_sell_filled_qty, "f"),
+                }
             qual = self._compute_qualification_status_locked()
 
         return {
@@ -1328,6 +1436,12 @@ class StrategyCoordinator:
                 "reserved_cash_usd": res_cash,
                 "available_cash_usd": avail_cash,
                 "open_episodes_count": open_eps,
+                "entry_attempts_count": entry_attempts,
+                "filled_entries_count": filled_entries,
+                "unfilled_attempts_count": unfilled_attempts,
+                "pending_entries_count": pending_entries,
+                "closed_episodes_count": closed_eps_cnt,
+                "decision_ticker_state": dec_tkr_state,
             },
             "latest_decision": latest,
             "recent_decisions": self.store.get_recent_coordinator_decisions(limit=12),

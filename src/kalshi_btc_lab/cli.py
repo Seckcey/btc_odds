@@ -28,6 +28,14 @@ from .replay import run_recorded_l2_replay
 from .storage import OperationalStore, RawEventWriter
 from .walk_forward import run_walk_forward_study
 from .web import DynamicTrustedProxyMiddleware, create_app
+from .ws_replay import (
+    ReadOnlyReplayStore,
+    ReplayArchiveError,
+    atomic_write_replay_output,
+    run_ws_brti_replay_study,
+    validate_replay_env_and_params,
+    validate_ws_replay_output_path,
+)
 
 
 def _setup_logging(level: str) -> None:
@@ -268,6 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("generate-secret", help="Generate a 64-hex-char secret for DASHBOARD_SESSION_SECRET")
     sub.add_parser("run-replay", help="Run deterministic Phase B L2 replay on recorded settled markets")
     sub.add_parser("walk-forward-study", help="Run chronological 60/20/20 walk-forward & holdout L2 study")
+    wsr = sub.add_parser("ws-replay", help="Run receipt-ordered WebSocket L2 + 1s BRTI replay and single-variable study")
+    wsr.add_argument("--data-dir", default=None, help="Optional data directory override (defaults to DATA_DIR or ./var)")
+    wsr.add_argument("--since-utc", default=None, help="Optional ISO-8601 UTC lower bound on market close_time")
+    wsr.add_argument("--until-utc", default=None, help="Optional ISO-8601 UTC upper bound on market close_time")
+    wsr.add_argument("--latency-ms", type=int, default=250, help="Simulated execution latency in milliseconds")
+    wsr.add_argument("--depth-haircut", default="1.0", help="Fraction of displayed L2 depth available in (0, 1]")
+    wsr.add_argument("--eval-interval-ms", type=int, default=250, help="Minimum evaluation interval for L2 deltas in ms")
+    wsr.add_argument("--output", default=None, help="Optional file path to write JSON report")
 
     args = parser.parse_args(argv)
     if args.command == "hash-password":
@@ -285,6 +301,63 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "generate-secret":
         print(secrets.token_hex(32))
         return 0
+    if args.command == "ws-replay":
+        import os
+        from pathlib import Path
+        import sqlite3
+
+        try:
+            _, _, lat_ms, haircut_dec, eval_ms, bal_prec = validate_replay_env_and_params(
+                since_utc=args.since_utc,
+                until_utc=args.until_utc,
+                execution_latency_ms=args.latency_ms,
+                depth_haircut_fraction=args.depth_haircut,
+                eval_min_interval_ms=args.eval_interval_ms,
+                balance_precision=os.environ.get("BALANCE_PRECISION", "0.0001"),
+            )
+
+            data_root = Path(args.data_dir or os.environ.get("DATA_DIR", "var")).resolve()
+            db_path = data_root / "state" / "kalshi_lab.sqlite3"
+            raw_dir = data_root / "raw"
+            out_p: Path | None = None
+            if args.output:
+                out_p = validate_ws_replay_output_path(
+                    Path(args.output),
+                    data_root=data_root,
+                    db_path=db_path,
+                    raw_dir=raw_dir,
+                )
+
+            ro_store = ReadOnlyReplayStore(db_path)
+        except (FileNotFoundError, ValueError, sqlite3.Error) as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 2
+
+        try:
+            report = run_ws_brti_replay_study(
+                store=ro_store,
+                raw_dir=raw_dir,
+                since_utc=args.since_utc,
+                until_utc=args.until_utc,
+                execution_latency_ms=lat_ms,
+                depth_haircut_fraction=haircut_dec,
+                eval_min_interval_ms=eval_ms,
+                balance_precision=bal_prec,
+            )
+            rendered = json.dumps(report, indent=2)
+            if out_p is not None:
+                atomic_write_replay_output(out_p, rendered + "\n")
+            else:
+                print(rendered)
+            return 0
+        except ReplayArchiveError as exc:
+            print(json.dumps(exc.to_dict()), file=sys.stderr)
+            return 2
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 2
+        finally:
+            ro_store.close()
 
     config = LabConfig.from_env()
 

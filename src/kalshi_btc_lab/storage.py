@@ -317,6 +317,7 @@ class RawEventWriter:
         payload: dict[str, Any],
         ticker: str | None = None,
         received_at_utc: str | None = None,
+        monotonic_ns_override: int | None = None,
     ) -> str:
         """Append one JSONL record using cached file descriptors; return relative path."""
         ts = received_at_utc or utc_iso()
@@ -324,7 +325,7 @@ class RawEventWriter:
             "schema_version": 1,
             "session_id": self.session_id,
             "received_at_utc": ts,
-            "monotonic_ns": time.monotonic_ns(),
+            "monotonic_ns": int(monotonic_ns_override) if monotonic_ns_override is not None else time.monotonic_ns(),
             **payload,
         }
         line = json.dumps(envelope, separators=(",", ":"), allow_nan=False) + "\n"
@@ -338,17 +339,102 @@ class RawEventWriter:
         parsed_fallback: dict[str, Any] | None = None,
         ticker: str | None = None,
         received_at_utc: str | None = None,
+        batch_eval_boundary: bool | None = None,
+        adapter_proc_seq: int | None = None,
+        adapter_mono_ns: int | None = None,
+        eval_completed_mono_ns: int | None = None,
+        eval_gate_mono_ns: int | None = None,
+        eval_outcome: str | None = None,
+        eval_schema_version: int | None = None,
+        eval_fee_confirmed: bool | None = None,
+        eval_fee_multiplier: str | None = None,
+        ticker_active: bool | None = None,
+        sid_seq_rejected: bool | None = None,
+        batch_post_degraded: bool | None = None,
+        l2_clear_gen: int | None = None,
+        l2_batch_id: int | None = None,
+        brti_eval_decisions: dict[str, Any] | None = None,
+        monotonic_ns_override: int | None = None,
     ) -> str:
         """Append an already-validated raw WebSocket JSON frame without re-serializing nested payloads via json.dumps."""
         ts = received_at_utc or utc_iso()
+        eff_mono = int(monotonic_ns_override) if monotonic_ns_override is not None else time.monotonic_ns()
         clean_raw = raw_json_text.strip()
         if not clean_raw or "\n" in clean_raw or "\r" in clean_raw or clean_raw[0] != "{":
             obj = parsed_fallback if parsed_fallback is not None else json.loads(raw_json_text)
-            return self.append(stream=stream, payload={"ws_message": obj}, ticker=ticker, received_at_utc=ts)
+            payload: dict[str, Any] = {"ws_message": obj}
+            if batch_eval_boundary is not None:
+                payload["batch_eval_boundary"] = bool(batch_eval_boundary)
+            if adapter_proc_seq is not None:
+                payload["adapter_proc_seq"] = int(adapter_proc_seq)
+            if adapter_mono_ns is not None:
+                payload["adapter_mono_ns"] = int(adapter_mono_ns)
+            if eval_gate_mono_ns is not None:
+                payload["eval_gate_mono_ns"] = int(eval_gate_mono_ns)
+            if eval_completed_mono_ns is not None:
+                payload["eval_completed_mono_ns"] = int(eval_completed_mono_ns)
+            if eval_outcome is not None:
+                payload["eval_outcome"] = str(eval_outcome)
+            if eval_schema_version is not None:
+                payload["eval_schema_version"] = int(eval_schema_version)
+            if eval_fee_confirmed is not None:
+                payload["eval_fee_confirmed"] = bool(eval_fee_confirmed)
+            if eval_fee_multiplier is not None:
+                payload["eval_fee_multiplier"] = str(eval_fee_multiplier)
+            if ticker_active is not None:
+                payload["ticker_active"] = bool(ticker_active)
+            if sid_seq_rejected is not None:
+                payload["sid_seq_rejected"] = bool(sid_seq_rejected)
+            if batch_post_degraded is not None:
+                payload["batch_post_degraded"] = bool(batch_post_degraded)
+            if l2_clear_gen is not None:
+                payload["l2_clear_gen"] = int(l2_clear_gen)
+            if l2_batch_id is not None:
+                payload["l2_batch_id"] = int(l2_batch_id)
+            if brti_eval_decisions is not None:
+                payload["brti_eval_decisions"] = brti_eval_decisions
+            return self.append(
+                stream=stream,
+                payload=payload,
+                ticker=ticker,
+                received_at_utc=ts,
+                monotonic_ns_override=eff_mono,
+            )
+        extra_frags: list[str] = []
+        if batch_eval_boundary is not None:
+            extra_frags.append(f',"batch_eval_boundary":{"true" if batch_eval_boundary else "false"}')
+        if adapter_proc_seq is not None:
+            extra_frags.append(f',"adapter_proc_seq":{int(adapter_proc_seq)}')
+        if adapter_mono_ns is not None:
+            extra_frags.append(f',"adapter_mono_ns":{int(adapter_mono_ns)}')
+        if eval_gate_mono_ns is not None:
+            extra_frags.append(f',"eval_gate_mono_ns":{int(eval_gate_mono_ns)}')
+        if eval_completed_mono_ns is not None:
+            extra_frags.append(f',"eval_completed_mono_ns":{int(eval_completed_mono_ns)}')
+        if eval_outcome is not None:
+            extra_frags.append(f',"eval_outcome":{json.dumps(str(eval_outcome))}')
+        if eval_schema_version is not None:
+            extra_frags.append(f',"eval_schema_version":{int(eval_schema_version)}')
+        if eval_fee_confirmed is not None:
+            extra_frags.append(f',"eval_fee_confirmed":{"true" if eval_fee_confirmed else "false"}')
+        if eval_fee_multiplier is not None:
+            extra_frags.append(f',"eval_fee_multiplier":{json.dumps(str(eval_fee_multiplier))}')
+        if ticker_active is not None:
+            extra_frags.append(f',"ticker_active":{"true" if ticker_active else "false"}')
+        if sid_seq_rejected is not None:
+            extra_frags.append(f',"sid_seq_rejected":{"true" if sid_seq_rejected else "false"}')
+        if batch_post_degraded is not None:
+            extra_frags.append(f',"batch_post_degraded":{"true" if batch_post_degraded else "false"}')
+        if l2_clear_gen is not None:
+            extra_frags.append(f',"l2_clear_gen":{int(l2_clear_gen)}')
+        if l2_batch_id is not None:
+            extra_frags.append(f',"l2_batch_id":{int(l2_batch_id)}')
+        if brti_eval_decisions is not None:
+            extra_frags.append(f',"brti_eval_decisions":{json.dumps(brti_eval_decisions, separators=(",", ":"), allow_nan=False)}')
         line = (
             f'{{"schema_version":1,"session_id":{self._json_session_id},'
-            f'"received_at_utc":{json.dumps(ts)},"monotonic_ns":{time.monotonic_ns()},'
-            f'"ws_message":{clean_raw}}}\n'
+            f'"received_at_utc":{json.dumps(ts)},"monotonic_ns":{eff_mono}'
+            f'{"".join(extra_frags)},"ws_message":{clean_raw}}}\n'
         )
         return self._write_raw_line(stream=stream, ticker=ticker, ts=ts, line=line)
 
@@ -849,6 +935,7 @@ class OperationalStore:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_brti_obs_source_ts ON brti_observations(source_ts_ms DESC);
+                CREATE INDEX IF NOT EXISTS idx_brti_obs_received_at_id ON brti_observations(received_at_utc ASC, id ASC);
                 CREATE INDEX IF NOT EXISTS idx_paper_ep_exp_tkr ON paper_episodes(experiment_id, ticker);
                 """
             )
@@ -1462,6 +1549,8 @@ class OperationalStore:
         ticker: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
+        det_payload = dict(details) if isinstance(details, dict) else {}
+        det_payload.setdefault("_recorded_monotonic_ns", time.monotonic_ns())
         with self._lock:
             self._conn.execute(
                 """
@@ -1477,7 +1566,7 @@ class OperationalStore:
                     source,
                     ticker,
                     message,
-                    json.dumps(details or {}),
+                    json.dumps(det_payload),
                 ),
             )
             self._conn.commit()

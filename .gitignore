@@ -34,3 +34,6 @@ build/
 
 # Local raw source artwork staging (optimized web assets live in src/kalshi_btc_lab/static/)
 branding/
+
+# Local model audit reports (may reference internal host aliases)
+APEX_ODDS_REVIEW_*.md

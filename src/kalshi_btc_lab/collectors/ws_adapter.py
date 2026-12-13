@@ -14,6 +14,7 @@ import logging
 import math
 from pathlib import Path
 import time
+import time as _sys_time
 from typing import Any, Sequence
 from urllib.parse import urlsplit
 
@@ -95,14 +96,19 @@ def sign_ws_handshake(
     }
 
 
+MAX_PLAUSIBLE_BRTI_PRICE = 1_000_000_000.0
+
+
 def _valid_optional_pos_float_str(raw: Any) -> tuple[bool, str | None]:
     if raw is None or raw == "":
         return True, None
+    if isinstance(raw, bool):
+        return False, None
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False, None
-    if not math.isfinite(val) or val <= 0.0:
+    if not math.isfinite(val) or val <= 0.0 or val > MAX_PLAUSIBLE_BRTI_PRICE:
         return False, None
     return True, str(raw)
 
@@ -205,6 +211,33 @@ def parse_cfbenchmarks_value_message(
     }
 
 
+def validated_brti_observation(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate a stored tick against its original envelope before startup or replay."""
+    if row.get("index_id") != "BRTI" or row.get("channel") != "cfbenchmarks_value":
+        return None
+    raw = row.get("raw_json")
+    if not isinstance(raw, str):
+        return None
+    try:
+        envelope = json.loads(raw)
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("msg"), dict):
+            return None
+        parsed = parse_cfbenchmarks_value_message(
+            envelope, received_at_utc=str(row["received_at_utc"]), raw_json_text=raw
+        )
+        if not parsed["source_ts_valid"] or parsed["source_ts_ms"] != row["source_ts_ms"]:
+            return None
+        for field in ("value", "avg_60s_value"):
+            actual, stored = parsed.get(field), row.get(field)
+            if actual is None and stored is None:
+                continue
+            if float(actual) != float(stored):
+                return None
+        return parsed
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        return None
+
+
 class KalshiWebSocketAdapter:
     """Configurable read-only WebSocket streaming adapter for orderbook_delta, trade, and BRTI."""
 
@@ -253,25 +286,293 @@ class KalshiWebSocketAdapter:
         self._last_message_utc: str | None = None
         self._deferred_ws_trades: list[dict[str, Any]] | None = None
         self._deferred_eval_requests: dict[str, tuple[str, bool, bool]] | None = None
+        self._current_batch_eval_boundary: bool | None = None
+        self._adapter_proc_seq: int = 0
+        self._l2_clear_gen: int = 0
+        self._l2_batch_seq: int = 0
+        self._current_l2_batch_id: int | None = None
+        self._staged_raw_ws_writes: list[dict[str, Any]] | None = None
+        self._eval_ran_completed_ns: dict[str, int] = {}
+        self._eval_schedule_trace: dict[str, dict[str, Any]] = {}
         self._batch_latest_l2_exchange_ms: int | None = None
         self._batch_latest_l2_recv_utc: str | None = None
 
-    def _append_ws_raw(self, *, stream: str, raw_text: str, data: dict[str, Any], ticker: str | None, ts: str) -> None:
+    def _emit_raw_ws_record(
+        self,
+        *,
+        stream: str,
+        raw_text: str,
+        data: dict[str, Any],
+        ticker: str | None,
+        ts: str,
+        boundary: bool | None,
+        proc_seq: int | None,
+        ad_mono_ns: int | None,
+        eval_completed_mono_ns: int | None = None,
+        eval_gate_mono_ns: int | None = None,
+        eval_outcome: str | None = None,
+        eval_schema_version: int | None = None,
+        eval_fee_confirmed: bool | None = None,
+        eval_fee_multiplier: str | None = None,
+        ticker_active: bool | None = None,
+        sid_seq_rejected: bool | None = None,
+        batch_post_degraded: bool | None = None,
+        l2_clear_gen: int | None = None,
+        l2_batch_id: int | None = None,
+        brti_eval_decisions: dict[str, Any] | None = None,
+        writer_mono_ns: int | None = None,
+    ) -> None:
         if hasattr(self.raw_writer, "append_raw_ws_json"):
-            self.raw_writer.append_raw_ws_json(
-                stream=stream,
-                raw_json_text=raw_text,
-                parsed_fallback=data,
-                ticker=ticker,
-                received_at_utc=ts,
-            )
+            if (
+                boundary is not None
+                or proc_seq is not None
+                or eval_completed_mono_ns is not None
+                or eval_gate_mono_ns is not None
+                or eval_outcome is not None
+                or eval_schema_version is not None
+                or ticker_active is not None
+                or sid_seq_rejected is not None
+                or batch_post_degraded is not None
+                or l2_clear_gen is not None
+                or l2_batch_id is not None
+                or brti_eval_decisions is not None
+                or writer_mono_ns is not None
+            ):
+                self.raw_writer.append_raw_ws_json(
+                    stream=stream,
+                    raw_json_text=raw_text,
+                    parsed_fallback=data,
+                    ticker=ticker,
+                    received_at_utc=ts,
+                    batch_eval_boundary=boundary,
+                    adapter_proc_seq=proc_seq,
+                    adapter_mono_ns=ad_mono_ns,
+                    eval_completed_mono_ns=eval_completed_mono_ns,
+                    eval_gate_mono_ns=eval_gate_mono_ns,
+                    eval_outcome=eval_outcome,
+                    eval_schema_version=eval_schema_version,
+                    eval_fee_confirmed=eval_fee_confirmed,
+                    eval_fee_multiplier=eval_fee_multiplier,
+                    ticker_active=ticker_active,
+                    sid_seq_rejected=sid_seq_rejected,
+                    batch_post_degraded=batch_post_degraded,
+                    l2_clear_gen=l2_clear_gen,
+                    l2_batch_id=l2_batch_id,
+                    brti_eval_decisions=brti_eval_decisions,
+                    monotonic_ns_override=writer_mono_ns,
+                )
+            else:
+                self.raw_writer.append_raw_ws_json(
+                    stream=stream,
+                    raw_json_text=raw_text,
+                    parsed_fallback=data,
+                    ticker=ticker,
+                    received_at_utc=ts,
+                )
         else:
+            payload: dict[str, Any] = {"ws_message": data}
+            if boundary is not None:
+                payload["batch_eval_boundary"] = boundary
+            if proc_seq is not None:
+                payload["adapter_proc_seq"] = proc_seq
+            if ad_mono_ns is not None:
+                payload["adapter_mono_ns"] = ad_mono_ns
+            if eval_gate_mono_ns is not None:
+                payload["eval_gate_mono_ns"] = eval_gate_mono_ns
+            if eval_completed_mono_ns is not None:
+                payload["eval_completed_mono_ns"] = eval_completed_mono_ns
+            if eval_outcome is not None:
+                payload["eval_outcome"] = eval_outcome
+            if eval_schema_version is not None:
+                payload["eval_schema_version"] = eval_schema_version
+            if eval_fee_confirmed is not None:
+                payload["eval_fee_confirmed"] = eval_fee_confirmed
+            if eval_fee_multiplier is not None:
+                payload["eval_fee_multiplier"] = eval_fee_multiplier
+            if ticker_active is not None:
+                payload["ticker_active"] = ticker_active
+            if sid_seq_rejected is not None:
+                payload["sid_seq_rejected"] = sid_seq_rejected
+            if batch_post_degraded is not None:
+                payload["batch_post_degraded"] = batch_post_degraded
+            if l2_clear_gen is not None:
+                payload["l2_clear_gen"] = l2_clear_gen
+            if l2_batch_id is not None:
+                payload["l2_batch_id"] = l2_batch_id
+            if brti_eval_decisions is not None:
+                payload["brti_eval_decisions"] = brti_eval_decisions
             self.raw_writer.append(
                 stream=stream,
                 ticker=ticker,
-                payload={"ws_message": data},
+                payload=payload,
                 received_at_utc=ts,
             )
+
+    def _flush_staged_raw_ws_writes(self, *, batch_interrupted: bool = False) -> None:
+        staged = self._staged_raw_ws_writes
+        if not staged:
+            return
+        items = list(staged)
+        staged.clear()
+        has_coord = self.coordinator is not None
+        # A rejected trailing receipt never replaced the last scheduled decision.
+        brti_boundary = next((it for it in reversed(items) if it.get("brti_accepted")), None)
+        interrupted_last = {}
+        if batch_interrupted and has_coord:
+            interrupted_last = {it["ticker"]: it for it in items if it["stream"] == "orderbook_ws"}
+        for item in items:
+            stream = item["stream"]
+            tkr = item["ticker"]
+            boundary = False if (batch_interrupted and stream == "orderbook_ws") else item["boundary"]
+            eval_done_ns: int | None = None
+            eval_gate_ns: int | None = None
+            eval_outcome: str | None = None
+            eval_schema_ver: int | None = 2 if (has_coord and stream in ("orderbook_ws", "brti_ws")) else None
+            eval_fee_conf: bool | None = None
+            eval_fee_mult: str | None = None
+            tkr_active: bool | None = item.get("ticker_active")
+            sid_rej: bool | None = True if item.get("sid_seq_rejected") else None
+            post_deg: bool | None = None
+            clear_gen: int | None = item.get("l2_clear_gen")
+            batch_id: int | None = item.get("l2_batch_id")
+            brti_decs: dict[str, Any] | None = None
+            if stream == "orderbook_ws" and has_coord and item.get("degraded_after_local_apply") is False:
+                post_deg = False
+            if stream == "orderbook_ws" and interrupted_last.get(tkr) is item:
+                eval_outcome = "batch_interrupted"
+            elif stream == "orderbook_ws" and boundary is True and tkr:
+                tr = self._eval_schedule_trace.get(tkr)
+                eval_done_ns = self._eval_ran_completed_ns.get(tkr)
+                bk_cur = self.books.get(tkr)
+                deg_after_local = item.get("degraded_after_local_apply", item["degraded_at_stage"])
+                if not sid_rej and not deg_after_local and bk_cur is not None and bk_cur.degraded_gap_detected:
+                    post_deg = True
+                if tr is not None:
+                    eval_gate_ns = tr.get("gate_ns")
+                    eval_outcome = tr.get("outcome")
+                    eval_fee_conf = tr.get("fee_confirmed")
+                    eval_fee_mult = tr.get("fee_multiplier")
+                elif has_coord:
+                    if sid_rej:
+                        eval_outcome = "sid_seq_rejected"
+                    elif post_deg:
+                        eval_outcome = "degraded_post_batch_skip"
+                    elif tkr_active is False:
+                        eval_outcome = "inactive_ticker"
+                    else:
+                        eval_outcome = "not_scheduled"
+            elif stream == "brti_ws":
+                boundary = not batch_interrupted and item is brti_boundary
+                if has_coord:
+                    brti_decs = {tk: dict(tv) for tk, tv in self._eval_schedule_trace.items()} if boundary else {}
+                    eval_done_ns = max((tv["completed_ns"] for tv in brti_decs.values() if "completed_ns" in tv), default=None)
+            self._emit_raw_ws_record(
+                stream=stream,
+                raw_text=item["raw_text"],
+                data=item["data"],
+                ticker=tkr,
+                ts=item["ts"],
+                boundary=boundary,
+                proc_seq=item["proc_seq"],
+                ad_mono_ns=item["ad_mono_ns"],
+                eval_completed_mono_ns=eval_done_ns,
+                eval_gate_mono_ns=eval_gate_ns,
+                eval_outcome=eval_outcome,
+                eval_schema_version=eval_schema_ver,
+                eval_fee_confirmed=eval_fee_conf,
+                eval_fee_multiplier=eval_fee_mult,
+                ticker_active=tkr_active,
+                sid_seq_rejected=sid_rej,
+                batch_post_degraded=post_deg,
+                l2_clear_gen=clear_gen,
+                l2_batch_id=batch_id,
+                brti_eval_decisions=brti_decs,
+                writer_mono_ns=item["writer_mono_ns"],
+            )
+
+    def _append_ws_raw(
+        self,
+        *,
+        stream: str,
+        raw_text: str,
+        data: dict[str, Any],
+        ticker: str | None,
+        ts: str,
+        ticker_active: bool | None = None,
+        sid_seq_rejected: bool | None = None,
+    ) -> dict[str, Any] | None:
+        boundary: bool | None = None
+        proc_seq: int | None = None
+        ad_mono_ns: int | None = None
+        clear_gen: int | None = None
+        batch_id: int | None = None
+        if stream in ("orderbook_ws", "brti_ws", "ws_subscription"):
+            self._adapter_proc_seq += 1
+            proc_seq = self._adapter_proc_seq
+            ad_mono_ns = int(round(time.monotonic() * 1_000_000_000))
+        if stream in ("orderbook_ws", "brti_ws"):
+            clear_gen = self._l2_clear_gen
+        if stream == "orderbook_ws":
+            boundary = True if self._deferred_eval_requests is None else bool(self._current_batch_eval_boundary)
+            if self._current_l2_batch_id is not None:
+                batch_id = self._current_l2_batch_id
+            else:
+                self._l2_batch_seq += 1
+                batch_id = self._l2_batch_seq
+        if self._staged_raw_ws_writes is not None:
+            bk_stage = self.books.get(ticker) if ticker else None
+            mono_ns_fn = getattr(time, "monotonic_ns", None)
+            staged_entry: dict[str, Any] = {
+                "stream": stream,
+                "raw_text": raw_text,
+                "data": data,
+                "ticker": ticker,
+                "ts": ts,
+                "boundary": boundary,
+                "proc_seq": proc_seq,
+                "ad_mono_ns": ad_mono_ns,
+                "writer_mono_ns": mono_ns_fn() if callable(mono_ns_fn) else _sys_time.monotonic_ns(),
+                "degraded_at_stage": bool(bk_stage.degraded_gap_detected) if bk_stage is not None else False,
+                "ticker_active": ticker_active,
+                "sid_seq_rejected": sid_seq_rejected,
+                "l2_clear_gen": clear_gen,
+                "l2_batch_id": batch_id,
+            }
+            self._staged_raw_ws_writes.append(staged_entry)
+            return staged_entry
+        self._emit_raw_ws_record(
+            stream=stream,
+            raw_text=raw_text,
+            data=data,
+            ticker=ticker,
+            ts=ts,
+            boundary=boundary,
+            proc_seq=proc_seq,
+            ad_mono_ns=ad_mono_ns,
+            ticker_active=ticker_active,
+            sid_seq_rejected=sid_seq_rejected,
+            l2_clear_gen=clear_gen,
+            l2_batch_id=batch_id,
+        )
+        return None
+
+    def _record_l2_books_cleared(self, *, reason: str, ts: str | None = None) -> None:
+        had_books = bool(self.books)
+        prev_sid = self.orderbook_sid
+        self.books.clear()
+        if not had_books:
+            return
+        self._l2_clear_gen += 1
+        eff_ts = ts or utc_iso()
+        ctrl_obj: dict[str, Any] = {
+            "type": "_adapter_l2_books_cleared",
+            "reason": reason,
+            "l2_clear_gen": self._l2_clear_gen,
+        }
+        if prev_sid is not None:
+            ctrl_obj["sid"] = int(prev_sid)
+        ctrl_text = json.dumps(ctrl_obj, separators=(",", ":"))
+        self._append_ws_raw(stream="ws_subscription", raw_text=ctrl_text, data=ctrl_obj, ticker=None, ts=eff_ts)
 
     def _flush_deferred_ws_trades(self) -> None:
         if self._deferred_ws_trades:
@@ -280,30 +581,12 @@ class KalshiWebSocketAdapter:
             self.store.insert_public_trades(pending, source_mode="ws_trade")
 
     def _hydrate_brti_ring(self) -> None:
-        """Hydrate only cryptographically/structurally verified BRTI rows whose raw_json matches stored source_ts_ms."""
+        """Hydrate only observations consistent with the recorded BRTI envelope."""
         if not hasattr(self.store, "get_recent_brti_observations"):
             return
         for row in self.store.get_recent_brti_observations(limit=2400):
-            try:
-                if row.get("index_id") != "BRTI" or row.get("channel") != "cfbenchmarks_value":
-                    continue
-                raw_j = row.get("raw_json")
-                if not isinstance(raw_j, str) or len(raw_j) <= 10:
-                    continue
-                env = json.loads(raw_j)
-                if not isinstance(env, dict):
-                    continue
-                parsed = parse_cfbenchmarks_value_message(
-                    env,
-                    received_at_utc=str(row["received_at_utc"]),
-                    raw_json_text=raw_j,
-                )
-                if not parsed["source_ts_valid"] or parsed["source_ts_ms"] is None:
-                    continue
-                if int(parsed["source_ts_ms"]) != int(row["source_ts_ms"]):
-                    continue
-                if abs(float(parsed["value"]) - float(row["value"])) > 1e-6:
-                    continue
+            parsed = validated_brti_observation(row)
+            if parsed is not None:
                 self.brti_ring.append(
                     source_ts_ms=parsed["source_ts_ms"],
                     received_at_utc=str(row["received_at_utc"]),
@@ -313,8 +596,6 @@ class KalshiWebSocketAdapter:
                     final_15m_avg_value=parsed.get("final_15m_avg_value"),
                     final_15m_window_size=parsed.get("final_15m_window_size"),
                 )
-            except Exception:
-                continue
 
     def _record_throttled_health_event(
         self,
@@ -505,12 +786,15 @@ class KalshiWebSocketAdapter:
     ) -> None:
         if self.coordinator is None or self.get_active_market_meta is None:
             return
+        gate_ns: int | None = None
         try:
             mkt = self.get_active_market_meta()
             if not isinstance(mkt, dict) or mkt.get("ticker") != ticker:
+                self._eval_schedule_trace[ticker] = {"gate_ns": None, "outcome": "inactive_market"}
                 return
             book = self.books.get(ticker)
             if book is None or not book.is_usable or book.crossed_book:
+                self._eval_schedule_trace[ticker] = {"gate_ns": None, "outcome": "degraded_or_unusable_skip"}
                 return
             yb0 = book.best_bid_level("yes") if hasattr(book, "best_bid_level") else (book.bids_descending("yes") or [None])[0]
             nb0 = book.best_bid_level("no") if hasattr(book, "best_bid_level") else (book.bids_descending("no") or [None])[0]
@@ -521,21 +805,20 @@ class KalshiWebSocketAdapter:
                 nb0[1] if nb0 else None,
             )
             now_m = time.monotonic()
+            gate_ns = int(round(now_m * 1_000_000_000))
             within_coalesce_window = (now_m - self._last_eval_mono.get(ticker, 0.0)) < self.LIVE_EVAL_MIN_INTERVAL_SECONDS
             if not force and within_coalesce_window:
-                # Cheap O(1) due-order execution check without running full 28ms SQLite feature scoring on 1ms bursts
-                if self.coordinator.broker.has_active_orders and is_book_event:
-                    fill_events = self.coordinator.process_book_arrival_only(book.immutable_copy(), decision_utc)
-                    if not fill_events:
-                        return
-                else:
-                    return
+                self._eval_schedule_trace[ticker] = {"gate_ns": gate_ns, "outcome": "coalesced_skip"}
+                return
             elif not force and top_sig == self._last_top_quote.get(ticker) and not self.coordinator.broker.has_active_orders:
+                self._eval_schedule_trace[ticker] = {"gate_ns": gate_ns, "outcome": "unchanged_top_quote_skip"}
                 return
 
             self._flush_deferred_ws_trades()
             self._last_top_quote[ticker] = top_sig
             self._last_eval_mono[ticker] = now_m
+            fee_conf_now = bool(self.coordinator.broker.fee_terms_confirmed)
+            fee_mult_now = str(self.coordinator.broker.fee_multiplier)
             self.coordinator.evaluate_live_tick(
                 market_meta=mkt,
                 book=book.immutable_copy(),
@@ -544,8 +827,19 @@ class KalshiWebSocketAdapter:
                 brti_ring=self.brti_ring,
                 is_book_event=is_book_event,
             )
-            self._last_eval_mono[ticker] = time.monotonic()
+            done_m = time.monotonic()
+            done_ns = int(round(done_m * 1_000_000_000))
+            self._last_eval_mono[ticker] = done_m
+            self._eval_ran_completed_ns[ticker] = done_ns
+            self._eval_schedule_trace[ticker] = {
+                "gate_ns": gate_ns,
+                "completed_ns": done_ns,
+                "outcome": "evaluated",
+                "fee_confirmed": fee_conf_now,
+                "fee_multiplier": fee_mult_now,
+            }
         except Exception as exc:
+            self._eval_schedule_trace[ticker] = {"gate_ns": gate_ns, "outcome": "eval_exception"}
             logger.exception("Isolated coordinator evaluation exception inside WS adapter: %s", exc)
             self._record_throttled_health_event(
                 key="ws_coordinator_eval_error",
@@ -554,6 +848,13 @@ class KalshiWebSocketAdapter:
                 ticker=ticker,
                 message=f"Coordinator evaluation exception isolated from WebSocket stream: {type(exc).__name__}: {exc}",
             )
+        finally:
+            # BRTI carries per-ticker clocks, including early returns and exceptions.
+            trace = self._eval_schedule_trace.get(ticker)
+            if not is_book_event and trace is not None and "completed_ns" not in trace:
+                done = int(round(time.monotonic() * 1_000_000_000))
+                trace["gate_ns"] = gate_ns if gate_ns is not None else done
+                trace["completed_ns"] = done
 
     def _schedule_or_evaluate_live(
         self,
@@ -563,17 +864,14 @@ class KalshiWebSocketAdapter:
         force: bool = False,
         is_book_event: bool = True,
     ) -> None:
+        # Already-resting paper orders see every valid book, independent of
+        # whether scoring is deferred, coalesced, unavailable or fails.
+        if is_book_event and self.coordinator is not None and self.coordinator.broker.has_active_orders:
+            bk = self.books.get(ticker)
+            if bk is not None and bk.is_usable and not bk.crossed_book:
+                if self.coordinator.process_book_arrival_only(bk.immutable_copy(), decision_utc):
+                    force = True
         if self._deferred_eval_requests is not None:
-            if (
-                is_book_event
-                and self.coordinator is not None
-                and self.coordinator.broker.has_active_orders
-            ):
-                bk = self.books.get(ticker)
-                if bk is not None and bk.is_usable and not bk.crossed_book:
-                    fill_events = self.coordinator.process_book_arrival_only(bk.immutable_copy(), decision_utc)
-                    if fill_events:
-                        force = True
             prev = self._deferred_eval_requests.get(ticker)
             self._deferred_eval_requests[ticker] = (
                 decision_utc,
@@ -591,6 +889,33 @@ class KalshiWebSocketAdapter:
         conn_tag: str = "default",
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
         """Process one incoming WS JSON message; return optional recovery command(s) to send."""
+        owns_stage = self._staged_raw_ws_writes is None
+        single_interrupted = False
+        if owns_stage:
+            self._staged_raw_ws_writes = []
+            self._eval_ran_completed_ns = {}
+            self._eval_schedule_trace = {}
+        try:
+            return self._handle_ws_message_inner(raw_text, received_at_utc=received_at_utc, conn_tag=conn_tag)
+        except BaseException:
+            single_interrupted = True
+            raise
+        finally:
+            if owns_stage:
+                try:
+                    self._flush_staged_raw_ws_writes(batch_interrupted=single_interrupted)
+                finally:
+                    self._staged_raw_ws_writes = None
+                    self._eval_ran_completed_ns = {}
+                    self._eval_schedule_trace = {}
+
+    def _handle_ws_message_inner(
+        self,
+        raw_text: str,
+        *,
+        received_at_utc: str | None = None,
+        conn_tag: str = "default",
+    ) -> dict[str, Any] | list[dict[str, Any]] | None:
         ts = received_at_utc or utc_iso()
         data = json.loads(raw_text)
         msg_type = data.get("type")
@@ -605,6 +930,8 @@ class KalshiWebSocketAdapter:
                 self._last_seq_by_sid.pop((conn_tag, int(sid_val)), None)
             if channel == "orderbook_delta":
                 self.orderbook_sid = sid_val
+                if sid_val is not None and conn_tag != "brti":
+                    self._append_ws_raw(stream="ws_subscription", raw_text=raw_text, data=data, ticker=None, ts=ts)
             elif channel == "trade":
                 self.trade_sid = sid_val
             elif channel == "cfbenchmarks_value":
@@ -653,7 +980,7 @@ class KalshiWebSocketAdapter:
                     sid_seq_ok = True
                 else:
                     sid_seq_ok = False
-            elif seq_int == prev_seq:
+            elif seq_int == prev_seq and msg_type != "orderbook_delta":
                 sid_seq_ok = True
             elif seq_int == prev_seq + 1:
                 self._last_seq_by_sid[sid_key] = seq_int
@@ -668,12 +995,23 @@ class KalshiWebSocketAdapter:
                 (self.orderbook_sid is not None and sid_int == int(self.orderbook_sid))
                 or (msg_type in ("orderbook_snapshot", "orderbook_delta"))
             )
+            if msg_type not in ("orderbook_snapshot", "orderbook_delta", "trade", "cfbenchmarks_value") and conn_tag != "brti":
+                self._append_ws_raw(stream="ws_subscription", raw_text=raw_text, data=data, ticker=None, ts=ts)
             if sid_seq_ok is False and is_ob_sid:
                 msg_obj = data.get("msg") or {}
                 t_cand = str(msg_obj.get("market_ticker") or "")
                 if msg_type != "orderbook_snapshot":
                     if t_cand.startswith(ALLOWED_SERIES + "-"):
-                        self._append_ws_raw(stream="orderbook_ws", raw_text=raw_text, data=data, ticker=t_cand, ts=ts)
+                        is_act_rej = not (bool(self.active_tickers) and t_cand not in self.active_tickers)
+                        self._append_ws_raw(
+                            stream="orderbook_ws",
+                            raw_text=raw_text,
+                            data=data,
+                            ticker=t_cand,
+                            ts=ts,
+                            ticker_active=is_act_rej,
+                            sid_seq_rejected=True,
+                        )
                     if self.active_tickers:
                         affected = [t for t in sorted(self.active_tickers) if t in self.books]
                     else:
@@ -695,10 +1033,20 @@ class KalshiWebSocketAdapter:
                         raw_sid=raw_sid,
                     )
                     if t_cand.startswith(ALLOWED_SERIES + "-"):
-                        self._append_ws_raw(stream="orderbook_ws", raw_text=raw_text, data=data, ticker=t_cand, ts=ts)
-                        if not self.active_tickers or t_cand in self.active_tickers:
+                        is_act_snap = not bool(self.active_tickers) or (t_cand in self.active_tickers)
+                        staged_gap_snap = self._append_ws_raw(
+                            stream="orderbook_ws",
+                            raw_text=raw_text,
+                            data=data,
+                            ticker=t_cand,
+                            ts=ts,
+                            ticker_active=is_act_snap,
+                        )
+                        if is_act_snap:
                             bk_snap = self.books.setdefault(t_cand, OrderBookState(ticker=t_cand))
                             bk_snap.apply_ws_snapshot(msg_obj, seq=seq_int, received_at_utc=ts, envelope=data)
+                            if staged_gap_snap is not None:
+                                staged_gap_snap["degraded_after_local_apply"] = bool(bk_snap.degraded_gap_detected)
                             self._schedule_or_evaluate_live(t_cand, ts, force=True, is_book_event=True)
                     return rec_cmds
 
@@ -708,12 +1056,22 @@ class KalshiWebSocketAdapter:
             if not ticker.startswith(ALLOWED_SERIES + "-"):
                 return None
             seq = int(data["seq"])
-            self._append_ws_raw(stream="orderbook_ws", raw_text=raw_text, data=data, ticker=ticker, ts=ts)
-            if self.active_tickers and ticker not in self.active_tickers:
+            is_act = not (bool(self.active_tickers) and ticker not in self.active_tickers)
+            staged_ob = self._append_ws_raw(
+                stream="orderbook_ws",
+                raw_text=raw_text,
+                data=data,
+                ticker=ticker,
+                ts=ts,
+                ticker_active=is_act,
+            )
+            if not is_act:
                 return None
             book = self.books.setdefault(ticker, OrderBookState(ticker=ticker))
             if msg_type == "orderbook_snapshot":
                 book.apply_ws_snapshot(msg, seq=seq, received_at_utc=ts, envelope=data)
+                if staged_ob is not None:
+                    staged_ob["degraded_after_local_apply"] = bool(book.degraded_gap_detected)
                 if book.exchange_ts_ms is not None:
                     self._batch_latest_l2_exchange_ms = book.exchange_ts_ms
                     self._batch_latest_l2_recv_utc = ts
@@ -727,6 +1085,8 @@ class KalshiWebSocketAdapter:
                 enforce_book_seq=(sid_seq_ok is None),
                 envelope=data,
             )
+            if staged_ob is not None:
+                staged_ob["degraded_after_local_apply"] = bool(book.degraded_gap_detected)
             if not applied:
                 return self._build_debounced_resubscribe_commands(
                     [ticker],
@@ -772,7 +1132,7 @@ class KalshiWebSocketAdapter:
             msg = data.get("msg") or {}
             if msg.get("index_id") == "BRTI":
                 parsed = parse_cfbenchmarks_value_message(data, received_at_utc=ts, raw_json_text=raw_text)
-                self._append_ws_raw(stream="brti_ws", raw_text=raw_text, data=data, ticker=None, ts=ts)
+                staged_brti = self._append_ws_raw(stream="brti_ws", raw_text=raw_text, data=data, ticker=None, ts=ts)
                 if not parsed.get("source_ts_valid"):
                     self._record_throttled_health_event(
                         key="brti_invalid_frame",
@@ -800,6 +1160,8 @@ class KalshiWebSocketAdapter:
                     return None
                 self.store.insert_brti_observation(parsed)
                 self.latest_brti = {k: v for k, v in parsed.items() if k not in ("raw", "raw_json")}
+                if staged_brti is not None:
+                    staged_brti["brti_accepted"] = True
                 for act_tkr in tuple(self.active_tickers):
                     self._schedule_or_evaluate_live(act_tkr, ts, force=True, is_book_event=False)
             return None
@@ -828,25 +1190,68 @@ class KalshiWebSocketAdapter:
         self._batch_latest_l2_recv_utc = None
         guard = self.raw_writer.batch_guard() if hasattr(self.raw_writer, "batch_guard") else contextlib.nullcontext()
         eval_requests: dict[str, tuple[str, bool, bool]] = {}
+        last_l2_idx_by_ticker: dict[str, int] = {}
+        for idx_b, (rt_b, _) in enumerate(batch):
+            try:
+                d_b = json.loads(rt_b)
+            except Exception:
+                continue
+            if isinstance(d_b, dict) and d_b.get("type") in ("orderbook_snapshot", "orderbook_delta"):
+                m_b = d_b.get("msg")
+                if isinstance(m_b, dict):
+                    tk_b = str(m_b.get("market_ticker") or "")
+                    if tk_b.startswith(ALLOWED_SERIES + "-"):
+                        last_l2_idx_by_ticker[tk_b] = idx_b
         with guard:
+            batch_interrupted = False
+            self._l2_batch_seq += 1
+            self._current_l2_batch_id = self._l2_batch_seq
             self._deferred_ws_trades = []
             self._deferred_eval_requests = eval_requests
+            self._staged_raw_ws_writes = []
+            self._eval_ran_completed_ns = {}
+            self._eval_schedule_trace = {}
             try:
-                for raw_text, recv_utc in batch:
-                    cmd = self.handle_ws_message(raw_text, received_at_utc=recv_utc, conn_tag=conn_tag)
-                    if cmd is not None:
-                        if isinstance(cmd, list):
-                            out_cmds.extend(cmd)
-                        else:
-                            out_cmds.append(cmd)
-            finally:
-                self._deferred_eval_requests = None
                 try:
-                    self._flush_deferred_ws_trades()
+                    for idx_b, (raw_text, recv_utc) in enumerate(batch):
+                        is_boundary = True
+                        if last_l2_idx_by_ticker:
+                            try:
+                                d_cur = json.loads(raw_text)
+                            except Exception:
+                                d_cur = None
+                            if isinstance(d_cur, dict) and d_cur.get("type") in ("orderbook_snapshot", "orderbook_delta"):
+                                m_cur = d_cur.get("msg")
+                                tk_cur = str(m_cur.get("market_ticker") or "") if isinstance(m_cur, dict) else ""
+                                if tk_cur in last_l2_idx_by_ticker:
+                                    is_boundary = last_l2_idx_by_ticker[tk_cur] == idx_b
+                        self._current_batch_eval_boundary = is_boundary
+                        cmd = self.handle_ws_message(raw_text, received_at_utc=recv_utc, conn_tag=conn_tag)
+                        if cmd is not None:
+                            if isinstance(cmd, list):
+                                out_cmds.extend(cmd)
+                            else:
+                                out_cmds.append(cmd)
                 finally:
-                    self._deferred_ws_trades = None
-        for tkr, (req_ts, req_force, req_is_book) in eval_requests.items():
-            self._maybe_evaluate_live(tkr, req_ts, force=req_force, is_book_event=req_is_book)
+                    self._current_batch_eval_boundary = None
+                    self._deferred_eval_requests = None
+                    try:
+                        self._flush_deferred_ws_trades()
+                    finally:
+                        self._deferred_ws_trades = None
+                for tkr, (req_ts, req_force, req_is_book) in eval_requests.items():
+                    self._maybe_evaluate_live(tkr, req_ts, force=req_force, is_book_event=req_is_book)
+            except BaseException:
+                batch_interrupted = True
+                raise
+            finally:
+                self._current_l2_batch_id = None
+                try:
+                    self._flush_staged_raw_ws_writes(batch_interrupted=batch_interrupted)
+                finally:
+                    self._staged_raw_ws_writes = None
+                    self._eval_ran_completed_ns = {}
+                    self._eval_schedule_trace = {}
         return out_cmds
 
     def _clear_conn_seq_state(self, conn_tag: str) -> None:
@@ -960,7 +1365,7 @@ class KalshiWebSocketAdapter:
                     self.orderbook_sid = None
                     self.trade_sid = None
                     self._clear_conn_seq_state("l2")
-                    self.books.clear()
+                    self._record_l2_books_cleared(reason="ws_l2_connect_init")
                     self.active_tickers = {ticker}
                     self._pending_initial_tickers = {ticker}
                     self._sid_tickers = {"orderbook_delta": {ticker}, "trade": {ticker}}
@@ -1044,7 +1449,7 @@ class KalshiWebSocketAdapter:
                                         stale_l2_batch_streak += 1
                                         if stale_l2_batch_streak >= 2:
                                             fast_forwarded = True
-                                            self.books.clear()
+                                            self._record_l2_books_cleared(reason="ws_l2_stale_fast_forward")
                                             self._record_throttled_health_event(
                                                 key="ws_l2_stale_fast_forward",
                                                 severity="info",
@@ -1069,7 +1474,7 @@ class KalshiWebSocketAdapter:
                 self._l2_connected = False
                 if not self._brti_connected:
                     self._state = "reconnecting"
-                self.books.clear()
+                self._record_l2_books_cleared(reason="ws_l2_disconnect")
                 self._last_error = f"{type(exc).__name__}: {exc}"
                 self.store.record_health_event(
                     session_id=self.session_id,

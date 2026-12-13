@@ -32,7 +32,7 @@ function setPill(id, text, tone) {
   el.className = `pill-state ${tone}`;
 }
 
-function explainBotState(ld, pol, qg, secToClose) {
+function explainBotState(ld, pol, qg, secToClose, acct) {
   if (pol && pol.safety_gate_blocked) {
     return {
       pill: ["Safety Paused", "bad"],
@@ -54,45 +54,180 @@ function explainBotState(ld, pol, qg, secToClose) {
   const act = String(ld.action || "WAIT").toUpperCase();
   const side = ld.side ? String(ld.side).toUpperCase() : "";
   const reason = String(ld.skip_reason || "");
+  const tState = acct && acct.decision_ticker_state && (!ld.ticker || acct.decision_ticker_state.ticker === ld.ticker)
+    ? acct.decision_ticker_state
+    : null;
+  const effSide = side || (tState && tState.position_side ? String(tState.position_side).toUpperCase() : "");
+  const hasOpenPos = tState
+    ? Boolean(tState.has_open_position)
+    : (acct && acct.open_episodes_count !== undefined ? Number(acct.open_episodes_count) > 0 : true);
+  const hasPendingEntry = tState
+    ? Boolean(tState.has_pending_entry)
+    : (acct && acct.pending_entries_count !== undefined ? Number(acct.pending_entries_count) > 0 : false);
+  const hasPendingExit = tState ? Boolean(tState.has_pending_exit) : (act === "EXIT");
+
+  if ((act === "ENTER" || act === "EXIT" || act === "HOLD") && tState) {
+    if (hasOpenPos) {
+      if (hasPendingExit) {
+        return {
+          pill: [`Exiting ${effSide}`, "info"],
+          headline: `Submitted early ${effSide} cash-out order — waiting for fill confirmation against overpriced buyer bid.`,
+        };
+      }
+      const soldQty = Number(tState.total_sold_quantity || 0);
+      const remQty = Number(tState.open_quantity || 0);
+      if (soldQty > 0) {
+        return {
+          pill: [`Partial Exit ${effSide}`, "good"],
+          headline: `Partially cashed out ${soldQty} ${effSide} contracts early — still holding ${remQty} contracts toward $0-fee settlement.`,
+        };
+      }
+      if (act === "EXIT" || tState.last_sell_order_state === "expired_unfilled" || tState.last_sell_order_state === "cancelled_at_close") {
+        return {
+          pill: [`Holding ${effSide}`, "good"],
+          headline: `Early ${effSide} cash-out IOC order expired unfilled — still holding open position toward $0-fee settlement.`,
+        };
+      }
+      if (act === "ENTER") {
+        return {
+          pill: [`Entered ${effSide}`, "good"],
+          headline: `Filled practice ${effSide} trade — holding toward $0-fee settlement at the bell.`,
+        };
+      }
+      return {
+        pill: [`Holding ${effSide}`, "good"],
+        headline: `Holding open ${effSide} practice position — waiting for $0-fee settlement (or an overpriced early buyer).`,
+      };
+    }
+    if (hasPendingEntry) {
+      if (act === "ENTER") {
+        return {
+          pill: [`Submitting ${effSide}`, "info"],
+          headline: `Submitted practice ${effSide} order — waiting for WebSocket book arrival to confirm execution.`,
+        };
+      }
+      return {
+        pill: ["Order Pending", "info"],
+        headline: `Practice ${effSide} order is in flight — waiting for execution confirmation before opening a position.`,
+      };
+    }
+    if (tState.last_episode_state === "cancelled_unfilled") {
+      return {
+        pill: ["Entry Unfilled", "info"],
+        headline: `Practice ${effSide} IOC order expired unfilled before the quote could be matched — keeping practice cash safe.`,
+      };
+    }
+    if (tState.last_episode_state === "closed" && tState.last_episode_filled) {
+      if (tState.last_episode_exit_reason && tState.last_episode_exit_reason !== "market_settlement") {
+        return {
+          pill: [`Cashed Out ${effSide}`, "good"],
+          headline: `Cashed out ${effSide} early — a buyer bid above fair value even after the exit fee.`,
+        };
+      }
+      return {
+        pill: [`Settled ${effSide}`, "good"],
+        headline: `Settled ${effSide} practice position at expiration — waiting for the next 15-minute round.`,
+      };
+    }
+  }
 
   if (act === "ENTER") {
+    if (!hasOpenPos) {
+      return {
+        pill: [`Submitting ${effSide}`, "info"],
+        headline: `Submitted practice ${effSide} order — waiting for WebSocket book arrival to confirm execution.`,
+      };
+    }
     return {
-      pill: [`Entered ${side}`, "good"],
-      headline: `Placed a practice ${side} trade — holding toward $0-fee settlement at the bell.`,
+      pill: [`Entered ${effSide}`, "good"],
+      headline: `Filled practice ${effSide} trade — holding toward $0-fee settlement at the bell.`,
     };
   }
   if (act === "EXIT") {
+    if (hasOpenPos) {
+      if (hasPendingExit) {
+        return {
+          pill: [`Exiting ${effSide}`, "info"],
+          headline: `Submitted early ${effSide} cash-out order — waiting for fill confirmation against overpriced buyer bid.`,
+        };
+      }
+      return {
+        pill: [`Holding ${effSide}`, "good"],
+        headline: `Early ${effSide} cash-out IOC order expired unfilled — still holding open position toward $0-fee settlement.`,
+      };
+    }
     return {
-      pill: [`Cashed Out ${side}`, "good"],
-      headline: `Cashing out ${side} early — a buyer bid above fair value even after the exit fee.`,
+      pill: [`Cashed Out ${effSide}`, "good"],
+      headline: `Cashed out ${effSide} early — a buyer bid above fair value even after the exit fee.`,
     };
   }
   if (act === "HOLD") {
+    if (!hasOpenPos && (hasPendingEntry || reason.includes("pending_order_reconciliation"))) {
+      return {
+        pill: ["Order Pending", "info"],
+        headline: `Practice ${effSide} order is in flight — waiting for execution confirmation before opening a position.`,
+      };
+    }
+    if (!hasOpenPos && acct && Number(acct.open_episodes_count || 0) === 0 && Number(acct.closed_episodes_count || 0) > 0) {
+      return {
+        pill: [`Settled ${effSide}`, "good"],
+        headline: `Settled ${effSide} practice position at expiration — waiting for the next 15-minute round.`,
+      };
+    }
     return {
-      pill: [`Holding ${side}`, "good"],
-      headline: `Holding open ${side} practice position — waiting for $0-fee settlement (or an overpriced early buyer).`,
+      pill: [`Holding ${effSide}`, "good"],
+      headline: `Holding open ${effSide} practice position — waiting for $0-fee settlement (or an overpriced early buyer).`,
     };
   }
 
+  const minAsk = pol && pol.min_entry_ask ? `$${pol.min_entry_ask}` : "$0.5500";
+  const maxAsk = pol && pol.max_entry_ask ? `$${pol.max_entry_ask}` : "$0.9850";
   const map = {
+    holding_cash_safety_gate: "Safety gate is active — keeping practice cash on the sidelines.",
     fee_multiplier_not_loaded: "Confirming Kalshi's official fee rate before considering any trade.",
+    scheduled_macro_release_blackout: "Standing aside during a scheduled major US economic news window (CPI, Fed, or Jobs report).",
     macro_blackout_window: "Standing aside during a scheduled major US economic news window (CPI, Fed, or Jobs report).",
-    max_entries_per_window_reached: "Already finished our 1 allowed practice trade for this 15-minute round — waiting for the next round.",
+    single_entry_per_window_baseline_limit: "Already used our 1 allowed entry attempt for this 15-minute round — waiting for the next round.",
+    max_entries_per_window_reached: "Already used our 1 allowed entry attempt for this 15-minute round — waiting for the next round.",
     active_order_already_pending: "An order is already in flight for this 15-minute round.",
+    reentry_cooldown_active: "Cooldown active after an earlier exit in this 15-minute round.",
+    reentry_blocked_unchanged_signal: "Skipping unchanged quote after an earlier exit in this round.",
+    rest_fallback_book_ineligible_for_ws_only_policy: "Waiting for a live real-time WebSocket order-book quote (REST fallback cannot trigger trades).",
+    stale_orderbook_age: "Waiting for a fresh real-time WebSocket order-book quote (<= 1.5s old).",
     stale_or_non_ws_orderbook: "Waiting for a fresh real-time WebSocket order-book quote.",
+    slow_poll_stale_risk: "Skipping a delayed quote snapshot until feed latency recovers.",
+    unusable_or_crossed_book: "Skipping a gapped or crossed quote until the order book stabilizes.",
     unusable_or_gapped_orderbook: "Skipping a gapped or crossed quote until the order book stabilizes.",
+    brti_fair_value_unavailable: reason.includes("strike")
+      ? "Skipping round — market strike metadata is missing or unsupported."
+      : "Waiting for fresh, complete 1-second Bitcoin settlement price ticks (BRTI <= 1.5s old).",
     missing_or_stale_brti: "Waiting for fresh 1-second Bitcoin settlement price ticks (BRTI).",
+    missing_5s_brti_jump_shock_reference: "Collecting a continuous 5-second Bitcoin tick reference before trading.",
+    unverified_brti_trailing_avg60: "Verifying complete 60-second window of 1-second Bitcoin ticks before trading.",
+    missing_locked_brti_slots: "Skipping round because one or more final-minute 1-second Bitcoin ticks were missed.",
     insufficient_brti_window: "Collecting a full 60-second window of 1-second Bitcoin ticks before trading.",
+    brti_jump_shock_circuit_breaker: "Standing aside — Bitcoin jumped sharply in the last 5 seconds.",
     recent_5s_brti_jump_shock: "Standing aside — Bitcoin jumped sharply in the last 5 seconds.",
-    waiting_for_late_window: "Watching quietly — waiting for the final 60-second settlement window when ticks begin locking in.",
-    waiting_for_theta_zone: "Watching quietly — waiting for the final 60-second settlement window when ticks begin locking in.",
-    outside_entry_time_window: "Watching quietly — waiting for the final 60-second settlement window when ticks begin locking in.",
+    waiting_for_late_window: "Watching quietly — waiting for the final-minute settlement window when ticks begin locking in.",
+    waiting_for_theta_zone: "Watching quietly — waiting for our entry window (46s down to 2.5s before expiration, once 15 ticks lock in).",
+    outside_entry_time_window: "Watching quietly — waiting for our entry window (46s down to 2.5s before expiration).",
+    locked_ticks_outside_band: "Final minute active — waiting for locked 1-second settlement ticks to be inside our 15–57 tick window.",
     insufficient_locked_settlement_ticks: "Final minute has started — waiting for enough 1-second Bitcoin ticks to lock into the settlement average.",
+    insufficient_time_remaining_before_close_cutoff: "Final few seconds before expiration — too close to the bell for new entries.",
     too_close_to_settlement_close: "Final few seconds before expiration — too close to the bell for new entries.",
-    ask_outside_fair_value_band: "Contract price is outside our $0.85–$0.98 target range — keeping practice cash on the sidelines.",
-    outside_selective_price_band: "Contract price is outside our target price zone — keeping practice cash on the sidelines.",
+    projected_gap_below_min: "Bitcoin's projected settlement average is within $5 of the strike line — too close to call.",
+    required_flip_move_below_min: "Bitcoin is close enough to the strike that less than a $50 move could still flip the winner — passing.",
+    no_ask_liquidity: "No seller is offering contracts on the projected winner right now — keeping practice cash safe.",
+    no_bid_liquidity: "No buyer bids are posted on the order book right now — standing aside.",
+    entry_worst_fill_above_cap: `Projected winner's 100-contract worst fill price exceeds our ${maxAsk} pre-fee price cap — passing.`,
+    entry_ask_outside_selective_band: `Contract ask is below our ${minAsk}–${maxAsk} target price zone — keeping practice cash on the sidelines.`,
+    ask_outside_fair_value_band: `Contract price is outside our ${minAsk}–${maxAsk} target range — keeping practice cash on the sidelines.`,
+    outside_selective_price_band: `Contract price is outside our ${minAsk}–${maxAsk} target price zone — keeping practice cash on the sidelines.`,
+    spread_exceeds_max: "Bid-ask spread is wider than our maximum allowed spread — skipping wide quote.",
+    insufficient_brti_fair_value_edge: "Final-minute odds are too expensive right now — no >= 0.4c discount per contract after fees, so we pass.",
     insufficient_fair_value_edge: "Final-minute odds are too expensive right now — no clear discount after fees, so we pass.",
-    insufficient_ask_depth: "Not enough contracts offered at the best price — skipping thin order book.",
+    insufficient_ask_depth: "Fewer than 100 contracts offered at an eligible price — skipping thin order book.",
+    insufficient_available_paper_cash: "Waiting for practice cash to free up before opening a new position.",
     insufficient_available_cash: "Waiting for practice cash to free up before opening a new position.",
   };
   for (const [key, plain] of Object.entries(map)) {
@@ -359,7 +494,7 @@ async function refresh() {
       ]);
     }
 
-    const botExp = explainBotState(ld, pol, qg, secLeft);
+    const botExp = explainBotState(ld, pol, qg, secLeft, acct);
     setPill("glance-bot-pill", botExp.pill[0], botExp.pill[1]);
     const botHeadlineEl = document.getElementById("glance-bot-headline");
     if (botHeadlineEl) {
@@ -387,7 +522,7 @@ async function refresh() {
       const maxK = pol && pol.max_locked_settlement_ticks !== undefined ? fmt(pol.max_locked_settlement_ticks, 57) : 57;
       botKvEl.innerHTML = kvHtml([
         ["Entry Window", `Final 60s only (${minK} to ${maxK} ticks locked)`],
-        ["Target Price Zone", pol && pol.min_entry_ask ? `$${pol.min_entry_ask} to $${pol.max_entry_ask}` : "$0.85 to $0.98"],
+        ["Target Price Zone", pol && pol.min_entry_ask ? `$${pol.min_entry_ask} to $${pol.max_entry_ask}` : "$0.5500 to $0.9850"],
         ["Cash-Out Rule", "Hold for $0 settlement fee, or sell early if overpaid"],
         ["Latest Estimated Edge", edgePct],
       ]);
@@ -409,14 +544,32 @@ async function refresh() {
     }
     const totalEps = isFairVal && qg ? Number(qg.episodes || 0) : Number(cnt.completed_position_episodes || 0);
     const lossEps = isFairVal && qg ? Number(qg.losses || 0) : 0;
-    const winEps = Math.max(0, totalEps - lossEps);
+    const winEps = isFairVal && qg && qg.wins !== undefined ? Number(qg.wins) : Math.max(0, totalEps - lossEps);
+    const flatEps = isFairVal && qg && qg.flat !== undefined ? Number(qg.flat) : Math.max(0, totalEps - winEps - lossEps);
+    const attemptsCnt = acct && acct.entry_attempts_count !== undefined ? Number(acct.entry_attempts_count) : totalEps;
+    const fillsCnt = acct && acct.filled_entries_count !== undefined ? Number(acct.filled_entries_count) : totalEps;
+    const unfilledCnt = acct && acct.unfilled_attempts_count !== undefined ? Number(acct.unfilled_attempts_count) : 0;
+    const pendingCnt = acct && acct.pending_entries_count !== undefined ? Number(acct.pending_entries_count) : 0;
+    const attemptsText = pendingCnt > 0
+      ? `${attemptsCnt} (${fillsCnt} filled / ${unfilledCnt} unfilled / ${pendingCnt} pending)`
+      : `${attemptsCnt} (${fillsCnt} filled / ${unfilledCnt} unfilled)`;
+    const hasObsWin = qg && qg.avg_win_usd !== null && qg.avg_win_usd !== undefined;
+    const hasObsLoss = qg && qg.avg_loss_usd !== null && qg.avg_loss_usd !== undefined;
+    const avgWStr = hasObsWin ? `+$${Number(qg.avg_win_usd).toFixed(2)}` : "--";
+    const avgLStr = hasObsLoss ? `-$${Number(qg.avg_loss_usd).toFixed(2)}` : "--";
+    const beWinStr = hasObsWin && hasObsLoss && (Number(qg.avg_win_usd) + Number(qg.avg_loss_usd)) > 0
+      ? ` (BE ${(100 * (Number(qg.avg_loss_usd) / (Number(qg.avg_win_usd) + Number(qg.avg_loss_usd)))).toFixed(1)}%)`
+      : "";
+    const maxDdStr = qg && qg.max_drawdown_usd !== undefined ? `$${Number(qg.max_drawdown_usd).toFixed(2)}` : "$0.00";
     const scoreKvEl = document.getElementById("glance-scorecard-kv");
     if (scoreKvEl) {
       scoreKvEl.innerHTML = kvHtml([
         ["Starting Practice Cash", `$${startCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
         ["Current Practice Cash", `$${curCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
         ["Available to Trade", `$${availCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
-        ["Finished Practice Trades", isFairVal && qg ? `${totalEps} (${winEps} wins / ${lossEps} losses)` : `${totalEps} completed`],
+        ["Entry Attempts / Fills", attemptsText],
+        ["Finished Practice Trades", isFairVal && qg ? `${totalEps} (${winEps}W / ${lossEps}L / ${flatEps} break-even)` : `${totalEps} completed`],
+        ["Avg Win / Loss & Max DD", totalEps > 0 ? `${avgWStr} / ${avgLStr}${beWinStr} · DD ${maxDdStr}` : `-- · DD ${maxDdStr}`],
         ["Open Practice Positions", acct ? String(acct.open_episodes_count || 0) : "0"],
       ]);
     }
@@ -454,10 +607,11 @@ async function refresh() {
 
     const proofKvEl = document.getElementById("glance-proof-kv");
     if (proofKvEl) {
+      const dayShare = qg && qg.max_single_day_share !== undefined ? qg.max_single_day_share : undefined;
       proofKvEl.innerHTML = kvHtml([
         ["Early Safety Brake", brakeTripped ? "TRIPPED (Paused)" : "Armed & Safe", brakeTripped ? "bad-text" : "ok"],
         ["Auto-Switch to Real Money", "Permanently Off (Human Only)", "ok"],
-        ["Single-Day Profit Cap", qg && qg.max_day_pnl_share !== undefined ? `${(Number(qg.max_day_pnl_share) * 100).toFixed(1)}% (needs <= 20%)` : "Needs <= 20% from 1 day"],
+        ["Single-Day Trade Share", qg && totalEps > 0 && dayShare !== undefined ? `${(Number(dayShare) * 100).toFixed(1)}% (needs <= 20%)` : "Needs <= 20% of trades from 1 day"],
       ]);
     }
 
