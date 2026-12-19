@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -205,6 +205,7 @@ class RawEventWriter:
         self._open_handles: dict[Path, Any] = {}
         self._handle_epochs: dict[Path, int] = {}
         self._batch_depth: int = 0
+        self._batch_owner: int | None = None
         self._batch_verified_targets: set[Path] = set()
         self._batch_dirty_targets: set[Path] = set()
         self._orphan_recovery_done: bool = False
@@ -240,11 +241,13 @@ class RawEventWriter:
         """Coalesce .raw_seal.lock acquisition, inode stat checks, and flushes across a micro-batch of appends."""
         with _shared_raw_seal_guard(self.raw_dir):
             self._batch_depth += 1
+            self._batch_owner = threading.get_ident()
             try:
                 yield
             finally:
                 self._batch_depth -= 1
                 if self._batch_depth == 0:
+                    self._batch_owner = None
                     dirty = list(self._batch_dirty_targets)
                     self._batch_dirty_targets.clear()
                     self._batch_verified_targets.clear()
@@ -282,7 +285,11 @@ class RawEventWriter:
         stream_part = _safe_segment(stream, "events")
         rel_path = Path(f"date={date_part}") / f"market={market_part}" / f"{stream_part}.jsonl"
         target = self.raw_dir / rel_path
-        with _shared_raw_seal_guard(self.raw_dir):
+        # batch_guard already holds both the process and filesystem locks.
+        # Re-resolving the directory per frame yields the interpreter repeatedly
+        # to CPU-heavy replay work. Only the thread holding this batch can reuse it.
+        guard = nullcontext() if self._batch_owner == threading.get_ident() else _shared_raw_seal_guard(self.raw_dir)
+        with guard:
             handle = self._open_handles.get(target)
             if self._batch_depth > 0 and target in self._batch_verified_targets and handle is not None and not handle.closed:
                 pass

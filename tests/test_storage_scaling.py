@@ -5,6 +5,7 @@ from datetime import timedelta
 import gzip
 import json
 from pathlib import Path
+import threading
 
 import httpx
 
@@ -15,6 +16,54 @@ from kalshi_btc_lab.config import LabConfig
 from kalshi_btc_lab.replay import _load_market_trades_for_replay
 from kalshi_btc_lab.storage import OperationalStore, RawEventWriter
 from kalshi_btc_lab.time_utils import utc_iso, utc_now
+
+
+def test_batch_reuses_guard_only_on_owning_thread(tmp_path, monkeypatch):
+    from kalshi_btc_lab import storage
+
+    raw = RawEventWriter(tmp_path / "raw", "batch")
+    original = storage._shared_raw_seal_guard
+    calls = []
+    other_entered = threading.Event()
+    completed = threading.Event()
+    owner = threading.get_ident()
+
+    def guard(path):
+        calls.append(threading.get_ident())
+        if calls[-1] != owner:
+            other_entered.set()
+        return original(path)
+
+    def write(n):
+        return raw.append(stream="test", ticker="test", payload={"n": n}, received_at_utc="2026-12-19T05:00:00Z")
+
+    def outside():
+        write(64)
+        completed.set()
+
+    monkeypatch.setattr(storage, "_shared_raw_seal_guard", guard)
+    with raw.batch_guard():
+        with raw.batch_guard():
+            rel = write(0)
+        other = threading.Thread(target=outside)
+        other.start()
+        assert other_entered.wait(3)
+        for n in range(1, 64):
+            write(n)
+        assert not completed.is_set()
+        assert calls.count(owner) == 2
+    other.join(timeout=3)
+    assert completed.is_set()
+    try:
+        with raw.batch_guard():
+            write(65)
+            raise RuntimeError("interrupted")
+    except RuntimeError:
+        pass
+    write(66)
+    assert calls.count(owner) == 4
+    raw.close()
+    assert [json.loads(line)["n"] for line in (raw.raw_dir / rel).read_text().splitlines()] == list(range(67))
 
 
 def test_raw_event_writer_compress_market_raw_files_is_lossless_and_idempotent(tmp_path: Path) -> None:

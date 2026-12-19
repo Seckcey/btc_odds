@@ -240,11 +240,17 @@ def cmd_serve(config: LabConfig) -> int:
         # with lazy DNS resolution so `caddy` starting AFTER `collector` passes /healthz is still trusted cleanly.
         waitress_kwargs["clear_untrusted_proxy_headers"] = False
 
+    # CPU-heavy replay and calibration share this interpreter with the price
+    # socket. Shorter slices limit the delay when the socket wakes after I/O.
+    previous_interval = sys.getswitchinterval()
     try:
+        if config.credentials_configured:
+            sys.setswitchinterval(min(previous_interval, 0.0005))
         waitress_serve(app, **waitress_kwargs)
     except (KeyboardInterrupt, SystemExit):
         pass
     finally:
+        sys.setswitchinterval(previous_interval)
         loop = loop_holder.get("loop")
         if loop and loop.is_running():
             loop.call_soon_threadsafe(stop_event.set)
