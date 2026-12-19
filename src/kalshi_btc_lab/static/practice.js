@@ -28,6 +28,7 @@ const recipeNames = {
   };
   const exits = {market_settlement: "Round ended", loss_stop: "Tried to limit loss", time_deadline: "Time ran out"};
   const guides = {
+    combined: "The first five accounts, 25 recipe tests and seven order timing tests started at different times. Compare starting cash and days traded alongside profit.",
     execution: "Version 2 starts seven accounts together. The original allows up to 4½ seconds to fill an order. The others try once against the last known prices at arrival and cancel the rest. A break in the feed can leave the price unknown. These are simulations. They never send orders to Kalshi.",
     first: "The first five accounts keep their original start dates and balances. Choose a new test above to compare different ways to sell.",
     goals: "How much should we aim to earn after fees? Each test skips prices where its goal is out of reach. A higher goal can mean fewer trades.",
@@ -147,19 +148,45 @@ const recipeNames = {
     labelRows(el("quiet-detail"));
   }
 
+  async function readReport(path) {
+    try {
+      const res = await fetch(path, {cache:"no-store", credentials:"same-origin", signal:AbortSignal.timeout?.(8000)});
+      if (res.status === 401) return {signedOut:true};
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Array.isArray(data.accounts) ? data : null;
+    } catch {
+      // The other report can still be shown while this one is unavailable.
+      return null;
+    }
+  }
+
+  function reportHealth(h) {
+    if (!h?.since) return h?.unavailable ? "Price history is temporarily unavailable. Practice continues." : "";
+    return `This round had ${Number(h.samples)} usable prices, ${Number(h.delayed)} late or mistimed updates, ${Number(h.gaps)} data gaps and ${Number(h.reconnects)} reconnects. ` +
+      `Longest wait for a usable price was ${Number(h.longest_pause)} seconds. ` +
+      `${Number(h.affected)} of the last ${Number(h.recent_rounds)} observed rounds had an interruption, a wait over 1½ seconds or incomplete data. ` +
+      (h.partial ? "Only part of this round was recorded. " : "") + "Tracking since " + local(h.since) + ".";
+  }
+
   async function refreshPractice() {
     if (el("recipes").hidden || pending) return;
     pending = true;
     const selected = group.value;
     const first = selected === "first";
+    const combined = selected === "combined";
     el("quiet-guide").textContent = guides[selected];
     try {
-      const res = await fetch(first ? "/api/practice" : "/api/practice/comparisons", {cache:"no-store", credentials:"same-origin"});
-      if (res.status === 401) return location.assign("/login");
-      if (!res.ok) throw new Error();
-      const data = await res.json();
+      const [original, tests] = await Promise.all([
+        first || combined ? readReport("/api/practice") : null,
+        first ? null : readReport("/api/practice/comparisons"),
+      ]);
+      if (original?.signedOut || tests?.signedOut) return location.assign("/login");
       if (group.value !== selected) return;
-      if (selected === "execution" && data.execution_version !== 2) {
+      if (!original && !tests) throw new Error("Practice reports unavailable");
+      const data = first ? original : tests;
+      const execution = tests?.execution_version === 2 && Array.isArray(tests.execution) ? tests.execution : [];
+      if (selected === "execution" && tests.execution_version !== 2) {
         accounts = [];
         choice.replaceChildren();
         el("quiet-results").textContent = "Waiting for the version 2 practice accounts.";
@@ -168,18 +195,28 @@ const recipeNames = {
         setPill("quiet-status", "Waiting for updated results", "warn");
         return;
       }
-      accounts = selected === "execution" ? (data.execution || []) : data.accounts.filter(a => first || selected === "all" || a.group === selected ||
-        (["time", "loss", "fills"].includes(selected) && a.key === "goal_3"));
-      const healthy = data.as_of && Date.now() - Date.parse(data.as_of) < 30000;
-      const fresh = healthy && data.last_quote && Date.now() - Date.parse(data.last_quote) < 4000;
-      const h = data.quality;
-      el("quiet-health").textContent = h?.since ?
-        `This round had ${Number(h.samples)} usable prices, ${Number(h.delayed)} late or mistimed updates, ${Number(h.gaps)} data gaps and ${Number(h.reconnects)} reconnects. ` +
-        `Longest wait for a usable price was ${Number(h.longest_pause)} seconds. ` +
-        `${Number(h.affected)} of the last ${Number(h.recent_rounds)} observed rounds had an interruption, a wait over 1½ seconds or incomplete data. ` +
-        (h.partial ? "Only part of this round was recorded. " : "") + "Tracking since " + local(h.since) + "." :
-        h?.unavailable ? "Price history is temporarily unavailable. Practice continues." : "";
-      setPill("quiet-status", fresh ? "Prices are live" : healthy ? "Waiting for fresh prices" : "Results are offline", fresh ? "good" : "warn");
+      const now = Date.now();
+      const recent = report => now - Date.parse(report?.as_of) < 30000;
+      const fresh = report => recent(report) && now - Date.parse(report.last_quote) < 4000;
+      if (combined) {
+        // Use the full lists once. Individual filters can include the same reference recipe.
+        const originals = original?.accounts || [];
+        const comparisons = tests?.accounts || [];
+        accounts = [...originals, ...comparisons, ...execution];
+        const complete = originals.length === 5 && comparisons.length === 25 && execution.length === 7;
+        const live = complete && fresh(original) && fresh(tests) && original.ticker === tests.ticker;
+        const updated = report => report?.as_of ? "updated " + local(report.as_of) : "awaiting results";
+        const times = updated(original) === updated(tests) ? "Both reports " + updated(original) :
+          `First five ${updated(original)}. Comparisons and order timing ${updated(tests)}`;
+        el("quiet-health").textContent = `Showing ${accounts.length} of 37 accounts. ${times}.`;
+        setPill("quiet-status", !complete ? "Waiting for more accounts" : live ? "Prices are live" :
+          recent(original) && recent(tests) ? "Waiting for fresh prices" : "Some results are offline", live ? "good" : "warn");
+      } else {
+        accounts = selected === "execution" ? execution : data.accounts.filter(a => first || selected === "all" || a.group === selected ||
+          (["time", "loss", "fills"].includes(selected) && a.key === "goal_3"));
+        el("quiet-health").textContent = reportHealth(data.quality);
+        setPill("quiet-status", fresh(data) ? "Prices are live" : recent(data) ? "Waiting for fresh prices" : "Results are offline", fresh(data) ? "good" : "warn");
+      }
       if (!accounts.length) {
         el("quiet-results").textContent = "No practice results are available yet.";
         el("quiet-detail").replaceChildren();
@@ -191,21 +228,25 @@ const recipeNames = {
         choice.replaceChildren(...accounts.map(a => new Option(a.name, a.key)));
         if (accounts.some(a => a.key === before)) choice.value = before;
       }
+      const columns = combined ? "<th>Started with</th><th>Days traded</th>" :
+        first ? "<th>Buy during</th><th>When to sell</th>" : "<th>Profit goal</th><th>Try to sell if down</th>";
       el("quiet-results").innerHTML = `<table class="practice-table">
-        <thead><tr><th>Recipe</th>${first ? "<th>Buy during</th><th>When to sell</th>" : "<th>Profit goal</th><th>Try to sell if down</th>"}<th>Cash</th><th>At risk</th><th>Missed buys</th><th>Finished</th>
+        <thead><tr><th>Recipe</th>${columns}<th>Cash</th><th>At risk</th><th>Missed buys</th><th>Finished</th>
         <th>Wins / losses</th><th>Profit after fees</th><th>${first ? "Days traded" : "Biggest drop"}</th><th>Now</th></tr></thead>
         <tbody>${accounts.map(a=>`<tr><td>${escapeHtml(a.name)}</td>
-          ${first ? `<td>Minutes ${Number(a.start_minute)}–14</td><td>${a.hold ? "Wait for the result" : "Aim for 3%"}</td>` :
+          ${combined ? `<td>${cash(a.start)}</td><td>${Number(a.days)}</td>` :
+            first ? `<td>Minutes ${Number(a.start_minute)}–14</td><td>${a.hold ? "Wait for the result" : "Aim for 3%"}</td>` :
             `<td>${a.target == null ? "None" : Number(a.target) + "%"}</td><td>${a.stop == null ? "No limit" : Number(a.stop) + "%"}</td>`}
           <td>${cash(a.cash)}</td><td>${cash(a.at_risk ?? 0)}</td><td>${Number(a.unfilled)}</td><td>${Number(a.trades)}</td>
           <td>${Number(a.wins)} / ${Number(a.losses)}</td><td class="${pnlClass(a.net)}">${cash(a.net)}</td>
-          <td>${first ? Number(a.days) : cash(a.drawdown)}</td><td>${fresh ? escapeHtml(states[a.state] || "Waiting") : "Waiting for prices"}</td></tr>`).join("")}</tbody>
-      </table><p class="muted">${selected === "execution" ? "Four accounts start with $100 each. The other three start with $2,000 each." :
+          <td>${first ? Number(a.days) : cash(a.drawdown)}</td><td>${fresh(a.group ? tests : original) ? escapeHtml(states[a.state] || "Waiting") : "Waiting for prices"}</td></tr>`).join("")}</tbody>
+      </table><p class="muted">${combined ? "Days traded counts UTC dates when a finished trade began. Biggest drop measures the decline from the best result after fees." :
+        selected === "execution" ? "Four accounts start with $100 each. The other three start with $2,000 each." :
         first ? "Four recipes start with $2,000 each. The $100 account tries the original recipe with less money." :
         "The four size tests start with $100 each. Other new tests start with $2,000. The biggest drop measures how far finished trades fell from their best total."}
       At risk is what you could still lose on open trades after any sales. Missed buys count confirmed misses only.
       Profit only counts finished trades. Compare after 30 days of trading.
-      Last update ${escapeHtml(local(data.as_of))}.</p>`;
+      ${combined ? "" : "Last update " + escapeHtml(local(data.as_of)) + "."}</p>`;
       labelRows(el("quiet-results"));
       detail();
     } catch {

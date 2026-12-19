@@ -6,6 +6,8 @@ The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules wit
 
 ## Quiet market practice recipes
 
+**Practice recipes** opens on **Show all 37 accounts**. The table lists the first five accounts, 25 recipe comparisons and seven current order timing tests. Each account appears once, even when it serves as the reference for several filters. Check starting cash and days traded before comparing profit. The groups began at different times. Use **What do you want to compare?** to focus on any group.
+
 “Quiet market · Original” is the previous “Sub-Penny Quiet Theta (3m–14m Window)”. Each test tries to buy 100 contracts once in a round. It looks for a calm market with a best asking price of 90.5–95.8¢ and enough buyers and sellers. All five use the original price, depth and fee checks.
 
 | Recipe | Starting cash | Minutes to buy | When to sell |
@@ -24,7 +26,7 @@ The networkless `quiet` service reads the collector's recorded WebSocket snapsho
 
 ## Compare 25 new Quiet Theta recipes
 
-Open **Practice recipes** and choose **What do you want to compare?** The original five accounts keep their history. All 25 new accounts start together. The four size tests get $100 in pretend money each. The other 21 get $2,000 each. A new copy of the original 3% recipe appears in several views for comparison and counts only once. Nothing in this group can start real trading.
+Choose **All 25 new tests** to see just these comparisons. The original five accounts keep their history. All 25 new accounts start together. The four size tests get $100 in pretend money each. The other 21 get $2,000 each. A new copy of the original 3% recipe appears in several views for comparison and counts only once. Nothing in this group can start real trading.
 
 | Question | What changes | New accounts |
 | --- | --- | ---: |

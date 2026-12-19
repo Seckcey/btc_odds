@@ -57,6 +57,8 @@ def batch(tmp_path):
 
 
 def test_preserve_thirty_accounts_and_isolate_new_execution_policy():
+    # The combined dashboard uses these keys for the 37 recipe detail options.
+    assert len({r.key for r in RECIPES + TRIALS + EXECUTION_TRIALS}) == 37
     current = [r.experiment_id for r in RECIPES + TRIALS + EXECUTION_TRIALS]
     assert current == [
         "quiet_original_777da86164bdaea6",
@@ -730,7 +732,12 @@ def test_comparison_is_read_only_and_separate_from_original(tmp_path):
         assert client.get(route).json["accounts"] == [{"key": "timer_5"}]
         assert client.get("/api/practice").json["accounts"] == []
         assert client.post(route).status_code == 405
-        assert b"All 25 new tests" in client.get("/").data
+        page = client.get("/").get_data(as_text=True)
+        menu = page.split('<select id="quiet-group"', 1)[1].split("</select>", 1)[0]
+        assert '<option value="combined" selected>Show all 37 accounts</option>' in menu
+        assert menu.count(" selected") == 1
+        assert 'value="first"' in menu and 'value="execution"' in menu
+        assert '<option value="all">All 25 new tests</option>' in menu
     finally:
         store.close()
 

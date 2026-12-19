@@ -158,7 +158,8 @@ DASHBOARD_HTML = (
   <p>Each recipe follows the same Bitcoin rounds with its own pretend money. Nothing here can place a real order.</p>
   <div class="recipe-panel">
     <label for="quiet-group">What do you want to compare?</label>
-    <select id="quiet-group">
+    <select id="quiet-group" autocomplete="off">
+      <option value="combined" selected>Show all 37 accounts</option>
       <option value="first">First five accounts, including $100</option>
       <option value="execution">Would these orders fill in time?</option>
       <optgroup label="New tests">
