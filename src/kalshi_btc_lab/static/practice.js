@@ -27,6 +27,7 @@ const recipeNames = {
   };
   const exits = {market_settlement: "Round ended", loss_stop: "Tried to limit loss", time_deadline: "Time ran out"};
   const guides = {
+    execution: "Seven accounts started together. The original allows up to 4½ seconds to fill an order. The others try once at the chosen price or better and cancel any remainder. These use simulated delays. They never send orders to Kalshi.",
     first: "The first five accounts keep their original start dates and balances. Choose a new test above to compare different ways to sell.",
     goals: "How much should we aim to earn after fees? Each test skips prices where its goal is out of reach. A higher goal can mean fewer trades.",
     time: "Would it pay to wait? These five tests have no profit goal. The original 3% recipe is shown for comparison.",
@@ -53,15 +54,29 @@ const recipeNames = {
 
   function comparisonNote(a) {
     if (!a.group) return "";
-    const benchmark = a.group === "lower" ? "the lower-price 3% recipe" : "the original 3% recipe";
+    const benchmark = a.group === "lower" ? "the lower-price 3% recipe" :
+      a.group === "size" ? "the 100-contract test" : "the original 3% recipe";
     const stats = a.trades ? "Worst trade " + cash(a.worst) + ". " +
       (a.hits == null ? "" : Number(a.hits) + " of " + Number(a.trades) + " finished trades earned at least " + Number(a.target) + "%. ") : "";
-    if (a.group === "size") return "<p>" + stats + "Compare the cash left and how many trades each $100 account can afford.</p>";
+    const sameTime = a.group === "execution" ? " Prices, order times and amounts can differ." : " Both orders were placed at the same time.";
+    const paired = a.paired && a.key !== a.reference ?
+      `<p>Both tried to buy on the same side in ${Number(a.paired)} finished rounds.${sameTime}
+      This recipe made ${cash(a.paired_net)} and missed ${Number(a.paired_misses)} orders.
+      For ${benchmark}, the total was ${cash(a.control_net)} with ${Number(a.control_misses)} missed.
+      Missed orders count as $0. Different sizes put different amounts at risk.</p>` : "";
+    if (a.group === "size") return "<p>" + stats + "Compare the cash left and how many trades each $100 account can afford.</p>" + paired;
+    if (a.group === "execution") {
+      const timing = a.immediate ? (a.check_ms ?
+        "Wait 1¼ seconds for account checks, then check the price again. Allow ¼ second for the order." :
+        "Allow ¼ second for the order with no extra account checks.") :
+        "Same starting time as these tests, using the original practice order rules.";
+      return "<p>" + stats + timing + " Actual delays and prices can differ.</p>" + paired;
+    }
     const match = a.key === a.reference ? "This is the 3% comparison for this price range." :
       a.matched ? "Across " + Number(a.matched) + " matching purchases, this recipe earned " +
         (Number(a.difference) === 0 ? "the same as " : cash(Math.abs(Number(a.difference))) + (Number(a.difference) > 0 ? " more than " : " less than ")) + benchmark + "." :
         "No matching purchases have finished in both this recipe and " + benchmark + " yet.";
-    return "<p>" + stats + match + " Matches use the same round, side, order time, quantity and cost.</p>";
+    return "<p>" + stats + match + " Matches use the same round, side, order time, quantity and cost.</p>" + paired;
   }
 
   function labelRows(container) {
@@ -101,6 +116,9 @@ const recipeNames = {
       Try to buy ${Number(a.quantity ?? 100)} contracts once per round. ${rules(a)}${extra}</p>
       ${comparisonNote(a)}
       <p class="muted">Started ${escapeHtml(local(a.since))} with ${cash(a.start)}. ${cash(a.available)} available now.
+      ${cash(a.at_risk ?? 0)} still at risk in open trades. ${cash(a.reserved ?? 0)} set aside for pending purchases.
+      ${a.cash_skips == null ? "" : "Since tracking began, " + Number(a.cash_skips) + " rounds were skipped for lack of cash."}
+      ${a.recheck_skips == null || !a.check_ms ? "" : "In " + Number(a.recheck_skips) + " rounds a price check failed and no purchase was attempted."}
       ${Number(a.attempts)} orders to buy · ${Number(a.unfilled)} missed · ${Number(a.open)} still open.
       Biggest drop from a previous high was ${cash(a.drawdown)}. Fees on finished trades totaled ${cash(a.fees)}.
       ${Number(a.days)} days with finished trades.</p>
@@ -122,10 +140,17 @@ const recipeNames = {
       if (!res.ok) throw new Error();
       const data = await res.json();
       if (group.value !== selected) return;
-      accounts = data.accounts.filter(a => first || selected === "all" || a.group === selected ||
+      accounts = selected === "execution" ? (data.execution || []) : data.accounts.filter(a => first || selected === "all" || a.group === selected ||
         (["time", "loss", "fills"].includes(selected) && a.key === "goal_3"));
       const healthy = data.as_of && Date.now() - Date.parse(data.as_of) < 30000;
-      const fresh = healthy && data.last_quote && Date.now() - Date.parse(data.last_quote) < 10000;
+      const fresh = healthy && data.last_quote && Date.now() - Date.parse(data.last_quote) < 4000;
+      const h = data.quality;
+      el("quiet-health").textContent = h?.since ?
+        `This round had ${Number(h.samples)} usable prices, ${Number(h.delayed)} late or mistimed updates, ${Number(h.gaps)} data gaps and ${Number(h.reconnects)} reconnects. ` +
+        `Longest wait for a usable price was ${Number(h.longest_pause)} seconds. ` +
+        `${Number(h.affected)} of the last ${Number(h.recent_rounds)} observed rounds had an interruption, a wait over 1½ seconds or incomplete data. ` +
+        (h.partial ? "Only part of this round was recorded. " : "") + "Tracking since " + local(h.since) + "." :
+        h?.unavailable ? "Price history is temporarily unavailable. Practice continues." : "";
       setPill("quiet-status", fresh ? "Prices are live" : healthy ? "Waiting for fresh prices" : "Results are offline", fresh ? "good" : "warn");
       if (!accounts.length) {
         el("quiet-results").textContent = "No practice results are available yet.";
@@ -139,23 +164,26 @@ const recipeNames = {
         if (accounts.some(a => a.key === before)) choice.value = before;
       }
       el("quiet-results").innerHTML = `<table class="practice-table">
-        <thead><tr><th>Recipe</th>${first ? "<th>Buy during</th><th>When to sell</th>" : "<th>Profit goal</th><th>Try to sell if down</th>"}<th>Cash</th><th>Finished</th>
+        <thead><tr><th>Recipe</th>${first ? "<th>Buy during</th><th>When to sell</th>" : "<th>Profit goal</th><th>Try to sell if down</th>"}<th>Cash</th><th>At risk</th><th>Missed buys</th><th>Finished</th>
         <th>Wins / losses</th><th>Profit after fees</th><th>${first ? "Days traded" : "Biggest drop"}</th><th>Now</th></tr></thead>
         <tbody>${accounts.map(a=>`<tr><td>${escapeHtml(a.name)}</td>
           ${first ? `<td>Minutes ${Number(a.start_minute)}–14</td><td>${a.hold ? "Wait for the result" : "Aim for 3%"}</td>` :
             `<td>${a.target == null ? "None" : Number(a.target) + "%"}</td><td>${a.stop == null ? "No limit" : Number(a.stop) + "%"}</td>`}
-          <td>${cash(a.cash)}</td><td>${Number(a.trades)}</td>
+          <td>${cash(a.cash)}</td><td>${cash(a.at_risk ?? 0)}</td><td>${Number(a.unfilled)}</td><td>${Number(a.trades)}</td>
           <td>${Number(a.wins)} / ${Number(a.losses)}</td><td class="${pnlClass(a.net)}">${cash(a.net)}</td>
           <td>${first ? Number(a.days) : cash(a.drawdown)}</td><td>${fresh ? escapeHtml(states[a.state] || "Waiting") : "Waiting for prices"}</td></tr>`).join("")}</tbody>
-      </table><p class="muted">${first ? "Four recipes start with $2,000 each. The $100 account tries the original recipe with less money." :
+      </table><p class="muted">${selected === "execution" ? "Four accounts start with $100 each. The other three start with $2,000 each." :
+        first ? "Four recipes start with $2,000 each. The $100 account tries the original recipe with less money." :
         "The four size tests start with $100 each. Other new tests start with $2,000. The biggest drop measures how far finished trades fell from their best total."}
-      Cash changes as soon as we buy. Profit only counts finished trades. Compare after 30 days of trading.
+      At risk is what you could still lose on open trades after any sales. Missed buys are orders that bought nothing.
+      Profit only counts finished trades. Compare after 30 days of trading.
       Last update ${escapeHtml(local(data.as_of))}.</p>`;
       labelRows(el("quiet-results"));
       detail();
     } catch {
       if (group.value !== selected) return;
       accounts = [];
+      el("quiet-health").textContent = "";
       choice.replaceChildren();
       setPill("quiet-status", "Cannot update results", "warn");
       el("quiet-results").textContent = "Results could not be loaded. Retrying in five seconds.";
@@ -166,6 +194,7 @@ const recipeNames = {
     }
   }
   group.addEventListener("change", () => {
+    el("quiet-health").textContent = "";
     choice.replaceChildren();
     accounts = [];
     el("quiet-detail").replaceChildren();

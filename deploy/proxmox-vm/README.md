@@ -49,6 +49,14 @@ Check free space on the mounted filesystem and measure daily growth. Full WebSoc
 
 When adding the comparisons to an existing five-account installation, choose a window with no open orders or positions. After loading the tested image, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps collector comparisons`. Leave the existing `quiet` service running. Check both health indicators, recent timestamps in `data/quiet/results.json` and `data/quiet-comparisons/report/results.json`, and the groups under **Practice recipes**. An incomplete first round has no new purchases. To roll back the comparisons, stop only `comparisons`, retain its ledger, and restore the previous image and manifest for the collector. Verify the original accounts and prices are current.
 
+### Price recovery and execution trials
+
+Use the app release lock for the full change. Check for pending orders or open positions across the collector, practice accounts and private desk. Prefer the beginning of a round before new purchases can start. Save each running image ID and tag it for rollback, including an older `quiet` image if different. Retain both Compose files, all ledgers, journals and cohort starts. Never copy account credentials into a test or a release bundle.
+
+This upgrade changes all three practice services. With the tested images loaded, use `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps --wait collector quiet comparisons` and separately `docker compose -f apex_live/compose.yaml up -d --no-build --no-deps --wait desk`. Leave Caddy untouched. Verify health, fresh quotes, the original 5 and 25 account IDs and history, seven new accounts in `data/quiet-comparisons/execution.sqlite3`, and the desk's previous connection and stop state. Allow for an incomplete first round. Do not start trading as a release test.
+
+Each practice directory has its own `observations.sqlite3` for feed quality and skipped signals. This history starts with the upgrade. If unavailable, the worker retries after a minute and keeps handling prices. On rollback, restore the recorded service images and manifests under the same lock after checking for new positions. Preserve all data, including the new execution and observation files. Earlier versions cannot manage trades opened in the new group or honor the private sales-only mode.
+
 ## Day-to-Day Management (`kalshi-lab`)
 
 - `kalshi-lab status` — container health & disk growth

@@ -78,6 +78,137 @@ def fill(desk,n,gross,fees):
     desk.client.result = None
 
 
+def test_pause_buys_recovers_after_feed_outage_and_finishes_stopped(desk):
+    desk.control("start")
+    desk.step()
+    fill(desk,100,92,.52)
+    desk.client.expected = D(100)
+    desk.control("pause_buys")
+    desk.feed.unlink()
+    desk.tick()
+    assert desk.s["running"] and desk.s["exits_only"] and len(desk.client.sent) == 1
+    restored = Desk(desk.home, desk.feed, desk.client, lambda:NOW)
+    try:
+        assert restored.view()["exposure"] == D("92.52")
+        desk.feed.write_text(json.dumps(quote(bid=".97")))
+        restored.step()
+        assert restored.client.sent[-1]["reduce_only"]
+        fill(restored,100,97,.21)
+        assert not restored.s["running"] and not restored.s["position"]
+        assert D(restored.s["cash"]) == D("104.27")
+    finally:
+        restored.db.close()
+
+
+def test_missing_order_cannot_clear_even_on_explicit_recheck(desk):
+    desk.control("start")
+    desk.step()
+    ref = desk.view()["order_ref"]
+    desk.control("stop")
+    desk.clock = lambda: NOW + timedelta(hours=1)
+    desk.control("recheck", reference=ref)
+    assert desk.s["pending"] and len(desk.client.sent) == 1 and not desk.s["running"]
+    with pytest.raises(Review):
+        desk.control("recheck", reference="different")
+    desk.client.result = dict(qty="0",gross="0",fees="0",order_id="accepted")
+    desk.control("recheck", reference=ref)
+    assert not desk.s["pending"] and not desk.s["running"] and len(desk.client.sent) == 1
+
+
+def test_receipt_hint_must_be_verified_and_cannot_replace_pending(desk):
+    desk.control("start")
+    desk.client.fail = True
+    desk.tick()
+    desk.control("stop")
+    ref = desk.view()["order_ref"]
+    api = object.__new__(Exchange)
+    api.pages = lambda *a, **kw: []
+    desk.client.resolve = api.resolve
+    receipt = dict(order_id="abc", ticker=TICKER, client_order_id="other", book_side="bid",
+                   initial_count_fp="100", fill_count_fp="0", status="canceled")
+    api.request = lambda path: {"order": receipt}
+    with pytest.raises(Review):
+        desk.control("recheck", reference=ref, receipt="abc")
+    assert desk.s["pending"] and not desk.view()["receipt"]
+    receipt["client_order_id"] = ref
+    desk.control("recheck", reference=ref, receipt="abc")
+    assert not desk.s["pending"] and not desk.s["running"] and len(desk.client.sent) == 1
+
+
+def test_resume_sales_only_never_restarts_buys_and_obeys_stop(desk):
+    desk.control("start")
+    desk.step()
+    fill(desk, 100, 92, .52)
+    desk.control("stop")
+    with pytest.raises(Review):
+        desk.control("resume_sales", reference="different")
+    desk.control("resume_sales", reference=TICKER)
+    desk.client.expected = D(100)
+    desk.feed.write_text(json.dumps(quote(bid=".97")))
+    desk.control("stop")
+    desk.step()
+    assert len(desk.client.sent) == 1
+    desk.control("resume_sales", reference=TICKER)
+    desk.step()
+    assert desk.client.sent[-1]["reduce_only"]
+    fill(desk, 100, 97, .21)
+    assert not desk.s["running"] and not desk.s["exits_only"]
+    with pytest.raises(Review):
+        desk.control("resume_sales", reference=TICKER)
+
+
+def test_exact_receipt_is_checked_and_404_is_not_a_rejection():
+    pending=intent(TICKER,"yes",D(100),D(".92"),"buy",quote()["close"],NOW)
+    pending["order_id"]="ref-123"
+    api = object.__new__(Exchange)
+    api.pages = lambda *a,**kw: []
+    def missing(path):
+        assert path == "/portfolio/orders/ref-123"
+        httpx.Response(404,request=httpx.Request("GET","https://example.invalid")).raise_for_status()
+    api.request=missing
+    assert api.resolve(pending) is None
+    row=dict(order_id="ref-123",ticker=TICKER,client_order_id="wrong",book_side="bid",
+             initial_count_fp="100",fill_count_fp="0",status="canceled")
+    api.request=lambda *a,**kw: {"order":row}
+    with pytest.raises(Review):
+        api.resolve(pending)
+    row["client_order_id"]=pending["payload"]["client_order_id"]
+    row["remaining_count_fp"]="1"
+    assert api.resolve(pending) is None
+    row["remaining_count_fp"]="0"
+    assert api.resolve(pending)["qty"]=="0"
+
+
+def test_manual_sale_requires_all_fills_flat_and_stopped(desk):
+    desk.control("start")
+    desk.step()
+    fill(desk,100,92,.52)
+    with pytest.raises(Review):
+        desk.control("sync_close",reference=TICKER)
+    desk.control("stop")
+    api=object.__new__(Exchange)
+    fills=[dict(fill_id="1",order_id="synthetic",book_side="bid",count_fp="100",
+                yes_price_dollars=".92",fee_cost=".52"),
+           dict(fill_id="2",order_id="outside",book_side="ask",count_fp="99",
+                yes_price_dollars=".85",fee_cost=".90")]
+    positions=[]
+    api.pages=lambda resource,*a,**kw: {"positions":positions,"orders":[],"fills":fills}[resource]
+    desk.client.verified_manual_exit=api.verified_manual_exit
+    with pytest.raises(Review):
+        desk.control("sync_close",reference=TICKER)
+    assert desk.s["position"] and not desk.s["running"]
+    fills[-1]["count_fp"]="100"
+    positions.append(dict(position_fp="1"))
+    with pytest.raises(Review):
+        desk.control("sync_close",reference=TICKER)
+    positions.clear()
+    desk.control("sync_close",reference=TICKER)
+    assert not desk.s["position"] and D(desk.s["cash"])==D("91.58")
+    assert not desk.s["running"] and len(desk.client.sent)==1
+    with pytest.raises(Review):
+        desk.control("sync_close",reference=TICKER)
+
+
 @pytest.mark.parametrize("outcome,reason,side,price",[
     ("yes","buy","bid","0.9200"),("yes","loss","ask","0.9200"),
     ("no","buy","ask","0.0800"),("no","target","bid","0.0800")])

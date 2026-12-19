@@ -73,10 +73,10 @@ def create_app(desk):
             try:
                 if action == "connect":
                     desk.connect(request.form["key_id"].strip(),request.files["key_file"].read())
-                elif action in ("refresh","start","stop"):
+                elif action in ("refresh","start","stop","pause_buys","resume_sales","recheck","sync_close"):
                     if action == "start" and request.form.get("recipe") != "original":
                         abort(400)
-                    desk.control(action)
+                    desk.control(action, reference=request.form.get("reference"), receipt=request.form.get("receipt"))
                 else:
                     abort(400)
             except HTTPException:

@@ -372,7 +372,9 @@ a { color: var(--accent); }
 .practice-table, #quiet-detail table { font-family: var(--sans); font-size: 14px; }
 .practice-table td { padding-block: 12px; }
 .practice-table td:first-child { color: var(--accent); font-weight: 600; }
-.practice-table td:nth-child(7) { font-weight: 700; }
+.practice-table td:nth-child(9) { font-weight: 700; }
+#quiet-health { line-height: 1.55; margin: 1rem 0; }
+#quiet-results { overflow-x: auto; }
 .grid, .glance-grid, .card, .brand-identity, .brand-copy { min-width: 0; }
 .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); overflow-wrap: anywhere; }
 .glance-top, .hero-metric { flex-wrap: wrap; }

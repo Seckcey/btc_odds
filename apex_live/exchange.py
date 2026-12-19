@@ -93,12 +93,12 @@ class Exchange:
             seen.add(cursor)
             params["cursor"] = cursor
 
-    def check_position(self, ticker, expected):
+    def check_position(self, ticker, expected, *, allow_closed=False):
         positions = list(self.pages("positions", "market_positions", ticker))
         check(len(positions) <= 1)
         value = amount(positions[0]["position_fp"], signed=True) if positions else D(0)
         check(value == expected, "Your Kalshi position does not match this recipe. Check it on Kalshi.")
-        if not expected and positions:
+        if not expected and positions and not allow_closed:
             check(amount(positions[0]["total_traded_dollars"]) == 0, "You already traded in this round.")
         check(not list(self.pages("orders", "orders", ticker, status="resting")),
               "There is another open order in this round. Check it on Kalshi.")
@@ -113,11 +113,25 @@ class Exchange:
         ticker = req["ticker"]
         matches = [o for o in self.pages("orders", "orders", ticker)
                    if o.get("client_order_id") == req["client_order_id"]]
+        if not matches and intent.get("order_id"):
+            # A receipt can precede the portfolio list. Never infer a rejection
+            # from an empty page, a timeout, or even a direct 404.
+            oid = intent["order_id"]
+            check(re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", oid))
+            try:
+                exact = self.request("/portfolio/orders/" + oid)["order"]
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    return None
+                raise
+            check(exact["ticker"] == ticker and exact["client_order_id"] == req["client_order_id"])
+            matches = [exact]
         if not matches:
             return None
         check(len(matches) == 1)
         order = matches[0]
-        check(order["book_side"] == req["side"] and order.get("subaccount_number") in (None, 0))
+        check(order["order_id"] and order["book_side"] == req["side"]
+              and order.get("subaccount_number") in (None, 0))
         if intent.get("order_id"):
             check(intent["order_id"] == order["order_id"])
         if order["status"] not in ("canceled", "executed"):
@@ -126,11 +140,13 @@ class Exchange:
         check(filled <= amount(req["count"]) == amount(order["initial_count_fp"]))
         cost = qty = fees = D(0)
         seen = set()
+        if amount(order.get("remaining_count_fp", 0)) or (order["status"] == "executed" and not filled):
+            return None
         if filled:
             for f in self.pages("fills", "fills", ticker, order_id=order["order_id"]):
                 check(f["order_id"] == order["order_id"] and f["book_side"] == req["side"]
                       and f.get("subaccount_number") in (None, 0))
-                check(f["fill_id"] not in seen)
+                check(f["fill_id"] and f["fill_id"] not in seen)
                 seen.add(f["fill_id"])
                 price = amount(f[intent["outcome"] + "_price_dollars"])
                 n = amount(f["count_fp"])
@@ -143,6 +159,35 @@ class Exchange:
             if qty != filled:
                 return None
         return {"qty": str(qty), "gross": str(cost), "fees": str(fees), "order_id": order["order_id"]}
+
+    def verified_manual_exit(self, pos, recorded):
+        """Match the entire round before importing a fully closed position."""
+        ticker = pos["ticker"]
+        self.check_position(ticker, D(0), allow_closed=True)
+        purchase = "bid" if pos["side"] == "yes" else "ask"
+        seen, known = set(), {}
+        for row in recorded:
+            check(row["order_id"] not in known)
+            known[row["order_id"]] = (row["action"], amount(row["qty"]),
+                                      amount(row["gross"]), amount(row["fees"]))
+        check(sum(row[0] == "Bought" for row in known.values()) == 1)
+        actual = {}
+        for fill in self.pages("fills", "fills", ticker):
+            check(fill["fill_id"] and fill["fill_id"] not in seen and fill.get("subaccount_number") in (None, 0))
+            seen.add(fill["fill_id"])
+            side, oid = fill["book_side"], fill["order_id"]
+            check(oid and side in ("bid","ask"))
+            action = "Bought" if side == purchase else "Sold"
+            prior, n, gross, fee = actual.get(oid, (action, D(0), D(0), D(0)))
+            qty, price = amount(fill["count_fp"]), amount(fill[pos["side"] + "_price_dollars"])
+            check(prior == action and qty > 0 and 0 < price < 1)
+            actual[oid] = (action, n + qty, gross + qty * price, fee + amount(fill["fee_cost"]))
+        for oid, entry in known.items():
+            check(actual.pop(oid, None) == entry, "The recorded orders do not match the fills on Kalshi.")
+        check(actual and all(row[0] == "Sold" for row in actual.values()))
+        n, gross, fee = (sum(row[i] for row in actual.values()) for i in (1,2,3))
+        check(n == amount(pos["qty"]), "Kalshi has not confirmed a complete sale of the remaining contracts.")
+        return dict(qty=str(n), gross=str(gross), fees=str(fee), order_ids=sorted(actual))
 
     def settlement(self, pos):
         rows = list(self.pages("settlements", "settlements", pos["ticker"]))

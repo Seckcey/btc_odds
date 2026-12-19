@@ -244,7 +244,10 @@ class KalshiWebSocketAdapter:
     GAP_RECOVERY_DEBOUNCE_SECONDS = 2.0
     LIVE_EVAL_MIN_INTERVAL_SECONDS = 0.25
     ERROR_EVENT_THROTTLE_SECONDS = 60.0
-    STALE_L2_FAST_FORWARD_SECONDS = 3.5
+    # The price readers reject anything older than 1.5 seconds. Two
+    # consecutive stale batches mean we need a fresh snapshot.
+    STALE_L2_FAST_FORWARD_SECONDS = 1.5
+    L2_SILENCE_SECONDS = 5.0
     FAST_FORWARD_RECONNECT_BACKOFF_SECONDS = 0.15
 
     def __init__(
@@ -1331,6 +1334,19 @@ class KalshiWebSocketAdapter:
             finally:
                 self._brti_connected = False
 
+    def _request_fresh_l2(self, ticker: str, *, lag_ms: float | None = None) -> None:
+        reason = "ws_l2_silence" if lag_ms is None else "ws_l2_stale_fast_forward"
+        self._l2_connected = False
+        if not self._brti_connected:
+            self._state = "reconnecting"
+        self._record_l2_books_cleared(reason=reason)
+        self._record_throttled_health_event(
+            key=reason, severity="info", event_type=reason, ticker=ticker,
+            message=("Requesting a fresh book after a quiet socket" if lag_ms is None else
+                     f"Fast-forwarding L2 WebSocket to fresh snapshot after {lag_ms / 1000.0:.2f}s delta backlog"),
+            details={"timeout_seconds": self.L2_SILENCE_SECONDS} if lag_ms is None else {"lag_ms": round(lag_ms, 1)},
+        )
+
     async def _run_l2_loop(self, stop_event: asyncio.Event, get_active_ticker: Any) -> None:
         """Market L2 orderbook_delta + trade socket with micro-batching and stale-backlog fast-forward."""
         backoff = 1.0
@@ -1358,6 +1374,7 @@ class KalshiWebSocketAdapter:
                     additional_headers=headers,
                     ping_interval=20,
                     ping_timeout=20,
+                    close_timeout=0.75,
                 ) as ws:
                     self._l2_connected = True
                     self._refresh_conn_state()
@@ -1395,11 +1412,16 @@ class KalshiWebSocketAdapter:
                                 if pumped_since_yield >= 64:
                                     pumped_since_yield = 0
                                     await asyncio.sleep(0)
-                        except BaseException as pump_exc:
+                        except asyncio.CancelledError:
+                            # A full queue has no consumer during shutdown. Never
+                            # enqueue a cancellation on the way out.
+                            raise
+                        except Exception as pump_exc:
                             await recv_queue.put((None, utc_iso(), pump_exc))
 
                     pump_task = asyncio.create_task(_recv_pump())
                     stale_l2_batch_streak = 0
+                    last_book = time.monotonic()
                     try:
                         while not stop_event.is_set():
                             current = get_active_ticker()
@@ -1410,10 +1432,13 @@ class KalshiWebSocketAdapter:
                             ):
                                 for rot_cmd in self.build_rotation_commands(current):
                                     await ws.send(json.dumps(rot_cmd))
+                            if current and recv_queue.empty() and time.monotonic() - last_book >= self.L2_SILENCE_SECONDS:
+                                fast_forwarded = True
+                                self._request_fresh_l2(current)
+                                break
                             try:
                                 first_msg, first_ts, first_err = await asyncio.wait_for(recv_queue.get(), timeout=1.0)
                             except asyncio.TimeoutError:
-                                stale_l2_batch_streak = 0
                                 continue
                             if first_err is not None:
                                 raise first_err
@@ -1442,22 +1467,18 @@ class KalshiWebSocketAdapter:
                                 self._batch_latest_l2_exchange_ms is not None
                                 and self._batch_latest_l2_recv_utc is not None
                             ):
+                                last_book = time.monotonic()
                                 recv_dt = parse_utc(self._batch_latest_l2_recv_utc)
                                 if recv_dt is not None:
-                                    lag_ms = recv_dt.timestamp() * 1000.0 - float(self._batch_latest_l2_exchange_ms)
+                                    # Include processing time. The reader can be caught up
+                                    # on the socket while queued books have already expired.
+                                    processed = parse_utc(utc_iso()) or recv_dt
+                                    lag_ms = max(recv_dt, processed).timestamp() * 1000 - self._batch_latest_l2_exchange_ms
                                     if lag_ms > self.STALE_L2_FAST_FORWARD_SECONDS * 1000.0:
                                         stale_l2_batch_streak += 1
                                         if stale_l2_batch_streak >= 2:
                                             fast_forwarded = True
-                                            self._record_l2_books_cleared(reason="ws_l2_stale_fast_forward")
-                                            self._record_throttled_health_event(
-                                                key="ws_l2_stale_fast_forward",
-                                                severity="info",
-                                                event_type="ws_l2_stale_fast_forward",
-                                                ticker=current or ticker,
-                                                message=f"Fast-forwarding L2 WebSocket to fresh snapshot after {lag_ms / 1000.0:.2f}s delta backlog",
-                                                details={"lag_ms": round(lag_ms, 1)},
-                                            )
+                                            self._request_fresh_l2(current or ticker, lag_ms=lag_ms)
                                             break
                                     else:
                                         stale_l2_batch_streak = 0
