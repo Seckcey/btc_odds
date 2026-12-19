@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 import json
+import sqlite3
 
 import pytest
 
@@ -12,6 +13,7 @@ from kalshi_btc_lab.config import LabConfig
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES, minimum_exit_grid_bid, net_buy_cost
 from kalshi_btc_lab.quiet import ORIGINAL, RECIPES
 from kalshi_btc_lab.quiet_trial_worker import TrialRound
+from kalshi_btc_lab.quiet_worker import rotate_accounts, settle_open
 from kalshi_btc_lab.quiet_trials import TRIALS, EXECUTION_TRIALS, TrialAccount, comparison
 from kalshi_btc_lab.practice_health import PracticeHealth
 from kalshi_btc_lab.storage import OperationalStore
@@ -52,6 +54,59 @@ def batch(tmp_path):
         yield store, accounts, TrialRound(MARKET, list(accounts.values()), started_at=OPEN)
     finally:
         store.close()
+
+
+def test_preserve_thirty_accounts_and_isolate_new_execution_policy():
+    current = [r.experiment_id for r in RECIPES + TRIALS + EXECUTION_TRIALS]
+    assert current == [
+        "quiet_original_777da86164bdaea6",
+        "quiet_later_0f594294e63ef44b",
+        "quiet_hold_32e3fc936dc912f0",
+        "quiet_later_hold_3577dda5acc3a755",
+        "quiet_hundred_0e1d51ecf9f87a33",
+        "trial_goal_1_888349f00282e8a8",
+        "trial_goal_2_1daa68bd2df5668e",
+        "trial_goal_3_b5da603f877482c9",
+        "trial_goal_4_d919371be5a9e7c9",
+        "trial_goal_5_dbf46e1bde5d6202",
+        "trial_goal_7_8bd3fa566af6f531",
+        "trial_settle_19e521f5babcd6f5",
+        "trial_timer_1_a511131fd81571e8",
+        "trial_timer_3_0ea9fb9daef1c166",
+        "trial_timer_5_5b1cae32618de595",
+        "trial_stop_only_d0e49616ffedf287",
+        "trial_stop_5_f285a1147b916ccb",
+        "trial_stop_10_d496fffbed1dd615",
+        "trial_stop_15_ad5d1987204162ff",
+        "trial_no_stop_68b9e553cd5197cb",
+        "trial_lower_3_ea0890e111c20ec5",
+        "trial_lower_7_6c677d3c3b26dae3",
+        "trial_lower_10_92179d8d9521f7fe",
+        "trial_lower_settle_d63884ce25bbfc77",
+        "trial_slow_ecc15aac862fa867",
+        "trial_half_0c9d1a7887d0cffc",
+        "trial_size_5_b48862525b198483",
+        "trial_size_10_3528109b0e6f115b",
+        "trial_size_25_816070afd34bc7a3",
+        "trial_size_100_58012ac848e9326d",
+        "trial_exec_reference_2ce99a11f3b188cf",
+        "trial_exec_fast_3c1f6aa66f81dd03",
+        "trial_exec_check_5752cb5b19ccd52c",
+        "trial_exec_5_4eb3e7be59614fee",
+        "trial_exec_10_328b485ef0da2b0a",
+        "trial_exec_25_837b6cfe571808de",
+        "trial_exec_100_94750712b259a803",
+    ]
+    retired = {
+        "trial_exec_reference_781e469443eac708",
+        "trial_exec_fast_ed0f85be3bb9d74f",
+        "trial_exec_check_c909dc5361acd552",
+        "trial_exec_5_9ee31dadaaef47c5",
+        "trial_exec_10_68f7fdbb12b7acef",
+        "trial_exec_25_98195d60ca4d049d",
+        "trial_exec_100_58bb00ed3e15b729",
+    }
+    assert not retired.intersection(current)
 
 
 def test_distinct_ledgers_and_frozen_comparison():
@@ -156,10 +211,8 @@ def test_immediate_recheck_skip_recovery_and_timed_exit(execution, tmp_path):
         assert health.changed[checked.id] == 0
         assert checked.scoreboard()["open"] == 1
         send(r, 483.25)
-        send(r, 484.49)
-        assert len(checked.broker.orders) == 1
-        send(r, 484.5)
-        send(r, 484.75)
+        assert len(checked.broker.orders) == 2
+        send(r, 483.50)
         assert checked.scoreboard()["recent"][0]["reason"] == "time_deadline"
         assert checked.scoreboard()["open"] == 0
     finally:
@@ -171,10 +224,326 @@ def test_immediate_does_not_fill_after_gap_or_hold_reserved_cash(execution):
     warm(r)
     fast = a["exec_fast"]
     assert fast.broker.reserved_cash_usd > 0
+    r.gap()
     send(r, 182)
-    assert fast.scoreboard()["unfilled"] == 1
+    assert fast.scoreboard()["unknown_buys"] == 1
+    assert fast.scoreboard()["unfilled"] == 0
     assert fast.broker.reserved_cash_usd == 0
     assert a["exec_reference"].broker.cash_balance_usd < D(2000)
+
+
+def test_silent_book_and_restart(execution):
+    a, r = execution
+    warm(r)
+    fast = a["exec_fast"]
+    r.caught_up(OPEN + timedelta(seconds=181.749))
+    assert fast.broker.reserved_cash_usd > 0
+    r.caught_up(OPEN + timedelta(seconds=182))
+    assert fast.scoreboard()["open"] == 1
+    assert D(fast.scoreboard()["at_risk"]) == net_buy_cost(".92", 100)
+    assert fast.broker.reserved_cash_usd == 0
+    send(r, 183)
+    assert not a["exec_check"].missed_check
+    send(r, 184.25)
+    checked = a["exec_check"]
+    assert checked.broker.has_active_orders
+    for _ in range(2):
+        checked = TrialAccount(checked.recipe, checked.broker.store, OPEN + timedelta(seconds=185))
+        assert checked.start == OPEN
+        assert checked.broker.available_cash_usd == 2000
+        assert checked.scoreboard()["unknown_buys"] == 1
+        assert not checked.broker.has_active_orders
+
+
+@pytest.mark.parametrize("boundary", [True, False])
+def test_no_lookahead_when_price_returns_after_arrival(execution, boundary):
+    a, r = execution
+    warm(r)
+    change = snapshot(180.10, ask=".925")
+    change["batch_eval_boundary"] = boundary
+    r.consume(change, OPEN + timedelta(seconds=180.75))
+    r.consume(snapshot(180.6), OPEN + timedelta(seconds=180.75))
+    fast = a["exec_fast"]
+    assert fast.scoreboard()["unfilled"] == 1
+    assert fast.broker.available_cash_usd == 2000
+    assert fast.scoreboard()["unknown_buys"] == 0
+
+
+def test_partial_profit_rechecks_remaining_sale(execution):
+    a, r = execution
+    warm(r)
+    fast = a["exec_fast"]
+    send(r, 180.25)
+    send(r, 181, bid=".97", ask=".971")
+    partial = snapshot(181.25, bid=".97", ask=".971")
+    partial["ws_message"]["msg"]["yes_dollars_fp"][0][1] = "10"
+    r.consume(partial, OPEN + timedelta(seconds=181.25))
+    assert next(iter(fast.broker.episodes.values())).open_quantity == 90
+    send(r, 182, bid=".88", ask=".89")
+    send(r, 182.25, bid=".88", ask=".89")
+    assert len(fast.broker.orders) == 2 and fast.scoreboard()["open"] == 1
+    for second in (183, 183.25):
+        send(r, second, bid=".97", ask=".971")
+    assert fast.scoreboard()["wins"] == 1
+
+
+def test_unfilled_loss_order_after_profit_does_not_force_sale_on_recovery(execution):
+    a, r = execution
+    warm(r)
+    fast = a["exec_fast"]
+    send(r, 180.25)
+    send(r, 181, bid=".97", ask=".971")
+    partial = snapshot(181.25, bid=".97", ask=".971")
+    partial["ws_message"]["msg"]["yes_dollars_fp"][0][1] = "10"
+    r.consume(partial, OPEN + timedelta(seconds=181.25))
+    send(r, 182, bid=".60", ask=".61")
+    send(r, 182.10, bid=".50", ask=".51")
+    send(r, 182.60, bid=".88", ask=".89")
+    assert not fast.broker.has_active_orders
+    assert next(iter(fast.broker.episodes.values())).open_quantity == 90
+
+
+def test_pre_submission_frame_cannot_reprice_an_order(execution):
+    a, r = execution
+    warm(r)
+    change = dict(snapshot(179.9,ask=".925"), batch_eval_boundary=False)
+    r.consume(change, OPEN+timedelta(seconds=180.1))
+    send(r,180.5)
+    assert r.gaps == 1
+    assert a["exec_fast"].scoreboard()["unknown_buys"] == 1
+
+
+def test_sustained_backlog_on_same_connection_breaks_continuity(execution):
+    a, r = execution
+    for t in range(156,180):
+        send(r,t)
+    for t in range(180,194):
+        r.consume(snapshot(t), OPEN + timedelta(seconds=195.9))
+    assert r.last is None
+    send(r,196)
+    assert not r.complete and not a["exec_fast"].broker.orders and len(r.quotes.mids) == 1
+
+
+def test_restart_reconstructs_book_without_counting_or_trading_old_ticks(execution):
+    a, r = execution
+    warm(r)
+    send(r,180.25)
+    send(r,300,bid=".97",ask=".971")
+    prior = a["exec_fast"]
+    restarted = OPEN + timedelta(seconds=300.5)
+    fast = TrialAccount(prior.recipe,prior.broker.store,restarted)
+    current = TrialRound(MARKET,[fast],started_at=restarted)
+    current.consume(snapshot(179), restarted)
+    current.consume(dict(snapshot(180),sid_seq_rejected=True), restarted)
+    for t in (300,300.25):
+        current.consume(dict(snapshot(t,bid=".97",ask=".971"),session_id="before"),restarted)
+    assert current.samples == current.reconnects == current.gaps == current.delayed == 0
+    assert current.book.is_usable and current.fee == 1
+    assert fast.scoreboard()["trades"] == 0 and fast.scoreboard()["unknown_sales"] == 1
+    assert not fast.broker.has_active_orders
+    for t in (301,301.25):
+        send(current,t,bid=".97",ask=".971")
+    assert current.samples == 2 and fast.scoreboard()["wins"] == 1
+
+
+@pytest.mark.parametrize("case", ["late", "temporary_cross", "later_cross", "missing_stamp"])
+def test_arrival_uses_only_conditions_at_due_instant(execution, case):
+    a,r = execution
+    warm(r)
+    if case == "late":
+        r.consume(snapshot(180.4), OPEN+timedelta(seconds=181.96))
+    elif case == "later_cross":
+        send(r,180.4,bid=".95")
+    else:
+        frame = dict(snapshot(180.1,bid=".95"),batch_eval_boundary=False)
+        if case == "missing_stamp":
+            del frame["ws_message"]["sending_ts_ms"]
+        r.consume(frame,OPEN+timedelta(seconds=180.1))
+        if case == "temporary_cross":
+            send(r,180.15)
+        send(r,180.4)
+    fast = a["exec_fast"].scoreboard()
+    assert fast["unknown_buys"] == int(case == "missing_stamp")
+    assert (D(fast["at_risk"]) > 0) == (case != "missing_stamp")
+
+
+@pytest.mark.parametrize("post_close", [False, True])
+def test_last_second_sale_drains_before_rotation(tmp_path, execution, monkeypatch, post_close):
+    from kalshi_btc_lab.quiet_worker import Tape
+    a,r = execution
+    warm(r)
+    send(r,180.25)
+    send(r,899)
+    folder = tmp_path / f"date={OPEN.date()}" / f"market={MARKET['ticker']}"
+    folder.mkdir(parents=True)
+    path = folder / "orderbook_ws.jsonl"
+    path.touch()
+    if post_close:
+        end = dict(snapshot(900.01), ticker_active=False, eval_fee_confirmed=False)
+        path.write_text(json.dumps(end) + "\n")
+    clock = [OPEN+timedelta(seconds=900.05)]
+    monkeypatch.setattr("kalshi_btc_lab.quiet_worker.utc_now",lambda:clock[0])
+    tape = Tape()
+    try:
+        assert not r.ready_to_rotate(tape,tmp_path,tmp_path/"gap.json",clock[0])
+        assert a["exec_fast"].broker.has_active_orders
+        clock[0] = OPEN+timedelta(seconds=900.8)
+        assert r.ready_to_rotate(tape,tmp_path,tmp_path/"gap.json",clock[0])
+        assert a["exec_fast"].scoreboard()["trades"] == 1
+        assert a["exec_fast"].scoreboard()["unknown_sales"] == 0
+    finally:
+        tape.close()
+
+
+def test_rejected_preopen_frame_cannot_disqualify_the_upcoming_round(execution):
+    a, r = execution
+    r.consume(dict(snapshot(-.25), ticker_active=False), OPEN)
+    send(r, 6)
+    warm(r)
+    assert r.gaps == 0 and r.complete
+    assert a["exec_fast"].scoreboard()["attempts"] == 1
+
+
+def test_historical_damage_does_not_count_as_new_gaps_on_restart(tmp_path, monkeypatch):
+    from kalshi_btc_lab.quiet_worker import Tape
+    folder = tmp_path / f"date={OPEN.date()}" / f"market={MARKET['ticker']}"
+    folder.mkdir(parents=True)
+    path = folder / "orderbook_ws.jsonl"
+    restart = OPEN + timedelta(seconds=300)
+    monkeypatch.setattr("kalshi_btc_lab.quiet_worker.utc_now", lambda:restart + timedelta(seconds=1))
+    path.write_text("bad line\n" + json.dumps(snapshot(210)) + "\n{}\n" +
+                    json.dumps(snapshot(209)) + "\n" + json.dumps(snapshot(300.25)) + "\n")
+    current = TrialRound(MARKET,[],started_at=restart)
+    tape = Tape()
+    try:
+        tape.drain(current,tmp_path,tmp_path/"gap.json")
+        assert current.samples == 1 and current.gaps == 0
+        with path.open("a") as out:
+            out.write("bad line\n")
+        tape.drain(current,tmp_path,tmp_path/"gap.json")
+        assert current.gaps == 1 and current.last is None
+    finally:
+        tape.close()
+
+
+def test_ledger_failure_during_gap_cannot_take_down_other_accounts(execution, monkeypatch):
+    a,r = execution
+    warm(r)
+
+    def locked(*args):
+        raise sqlite3.OperationalError("synthetic lock")
+
+    monkeypatch.setattr(a["exec_fast"], "interrupt", locked)
+    r.gap()
+    r.gap()
+    send(r,180.5)
+    assert a["exec_fast"].state == "error"
+    assert a["exec_reference"].broker.cash_balance_usd < 2000
+
+
+def test_delayed_high_bid_rules_out_entry_but_does_not_count_as_fresh(execution):
+    a,r = execution
+    send(r,155)
+    r.consume(snapshot(156,bid=".97",ask=".971"), OPEN + timedelta(seconds=157.75))
+    assert r.quotes.peaks["yes"] == .97 and r.delayed == 1 and not r.quotes.mids
+    for t in range(158,181):
+        send(r,t)
+    assert r.complete and r.samples == 24
+    assert not any(account.broker.orders for account in a.values())
+
+
+def test_rollover_and_settlement_errors_are_local_to_affected_account(execution, monkeypatch):
+    a,r = execution
+    warm(r)
+    send(r,180.25)
+    send(r,181.25)
+    send(r,181.50)
+    now = OPEN + timedelta(seconds=902)
+    reference, fast, checked = a["exec_reference"], a["exec_fast"], a["exec_check"]
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE markets(ticker,status,close_time,settlement_ts,result)")
+    db.execute("INSERT INTO markets VALUES(?,?,?,?,?)",
+               (MARKET["ticker"],"finalized",MARKET["close_time"],MARKET["close_time"],"yes"))
+
+    def locked(*args):
+        raise sqlite3.OperationalError("synthetic")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(reference.broker,"expire_stale_orders",locked)
+            patch.setattr(fast,"settle",locked)
+            rotate_accounts(r.accounts,now,r)
+            settle_open(db,r.accounts,now,r)
+            assert r.failed == {id(reference), id(fast)}
+            assert reference.state == fast.state == "error"
+            assert fast.scoreboard()["open"] == reference.scoreboard()["open"] == 1
+            assert checked.scoreboard()["wins"] == 1
+        recovered = TrialRound(MARKET,r.accounts,started_at=now)
+        rotate_accounts(r.accounts,now,recovered)
+        for _ in range(2):
+            settle_open(db,r.accounts,now,recovered)
+        assert all(acct.scoreboard()["wins"] == 1 for acct in r.accounts)
+    finally:
+        db.close()
+
+
+def test_statistics_reopen_preserves_same_round_baseline(tmp_path, execution):
+    _, r = execution
+    health = PracticeHealth(tmp_path)
+    warm(r)
+    assert health.observe(r)["samples"] == 24
+    lock = sqlite3.connect(health.path)
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        send(r, 181)
+        assert health.observe(r) == {"unavailable": True}
+        lock.rollback()
+        health.retry_after = 0
+        send(r, 182)
+        assert health.observe(r)["samples"] == 26
+        assert health.observe(r)["samples"] == 26
+    finally:
+        lock.close()
+        health.close()
+
+
+@pytest.mark.parametrize("price,ask,won", [(".97",".971",True), (".60",".61",False)])
+def test_control_only_winner_and_loser_with_skip_reasons(execution, tmp_path, price, ask, won):
+    a, r = execution
+    a["exec_100"].broker.cash_balance_usd = D("15")
+    warm(r)
+    send(r, 180.25)
+    send(r, 181.25, bid=price, ask=ask)
+    send(r, 181.50, bid=price, ask=ask)
+    accounts = list(a.values())
+    health = PracticeHealth(tmp_path)
+    try:
+        health.observe(r)
+        assert all(not item["control_only"]["count"]
+                   for item in comparison(accounts, current_ticker=MARKET["ticker"], health=health))
+        results = {item["key"]:item for item in comparison(accounts, health=health)}
+        for key, reason in [("exec_check","recheck"), ("exec_100","cash")]:
+            row = results[key]
+            assert row["paired"] == 0 and D(row["control_net"]) == 0
+            only = row["control_only"]
+            assert only["count"] == only["reasons"][reason]["count"] == 1
+            assert D(only["net"]) == D(results["exec_reference"]["net"])
+            assert (D(only["net"]) > 0) is won
+    finally:
+        health.close()
+
+
+def test_size_comparison_counts_trade_after_control_runs_short(batch):
+    _, a, r = batch
+    a["size_100"].broker.cash_balance_usd = D(50)
+    warm(r)
+    send(r, 181)
+    for second in (182,183):
+        send(r, second, bid=".97", ask=".971")
+    results = {item["key"]:item for item in comparison(list(a.values()))}
+    assert results["size_5"]["own_only"]["count"] == 1
+    assert D(results["size_5"]["own_only"]["net"]) > 0
 
 
 def test_statistics_failure_cannot_block_prices(tmp_path, execution):

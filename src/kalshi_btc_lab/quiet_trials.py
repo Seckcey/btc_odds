@@ -72,11 +72,16 @@ class ImmediateTrial(Trial):
     # Never extend Trial's fields: they are hashed into the existing 25 IDs.
     precheck_ms: int = 0
     quote_window_ms: int = 1500
-    execution: str = "immediate-limit-v1"
+    execution: str = "arrival-book-v2"
+
+
+@dataclass(frozen=True)
+class ArrivalControl(Trial):
+    execution: str = "arrival-control-v2"
 
 
 EXECUTION_TRIALS = (
-    Trial("exec_reference", "Original · Same start", "execution", ORIGINAL),
+    ArrivalControl("exec_reference", "Original · Same start", "execution", ORIGINAL),
     ImmediateTrial("exec_fast", "Immediate orders · ¼ second", "execution", ORIGINAL),
     ImmediateTrial("exec_check", "Recheck price · 1½ seconds", "execution", ORIGINAL, precheck_ms=1250),
     *(ImmediateTrial(f"exec_{n}", f"$100 · Recheck and buy {n}", "execution",
@@ -124,6 +129,52 @@ class TrialAccount(Account):
         self.immediate = isinstance(recipe, ImmediateTrial)
         self.checking = None
         self.missed_check = False
+        self.skipped_cash = False
+        self.arrival = None
+        self.forced_exit = None
+        if self.immediate:
+            # A process restart loses the in-memory standing book.
+            self.broker.cancel_unobserved_ioc(utc_iso(now))
+
+    def interrupt(self, ts):
+        self.checking = self.arrival = None
+        self.broker.cancel_unobserved_ioc(utc_iso(ts))
+        if self.state in ("buying", "selling"):
+            self.state = "unknown_price" if self.state == "buying" else "holding"
+
+    def _remember(self, order, book):
+        if self.immediate:
+            self.arrival = (parse_utc(order.arrival_due_utc), book.immutable_copy())
+
+    def advance(self, ts, book=None):
+        """Match once on the last continuous book known by the arrival instant."""
+        if not self.arrival:
+            return
+        due, previous = self.arrival
+        if ts < due:
+            if book is not None:
+                self.arrival = (due, book.immutable_copy())
+            return
+        standing = book if book is not None and ts == due else previous
+        if (not standing.exchange_ts_ms or not -.25 <= due.timestamp() - standing.exchange_ts_ms / 1000 <= 1.5
+                or not standing.is_usable or standing.crossed_book):
+            self.interrupt(ts)
+            return
+        for event in self.broker.on_book_arrival(standing, utc_iso(due)):
+            order = self.broker.orders[event["intent_id"]]
+            if order.filled_qty > ZERO and order.reason in ("loss_stop", "time_deadline"):
+                self.forced_exit = order.reason
+        self.arrival = None
+        if self.broker.has_active_orders:
+            self.interrupt(ts)
+        meta = self.broker.episode_meta[f"{self.id}:{standing.ticker}"]
+        self.state = self._state(meta)
+
+    @staticmethod
+    def _state(meta):
+        if meta.get("exit_reason") == "unobserved_entry":
+            return "unknown_price"
+        return "holding" if meta["state"] == "open" else meta["state"]
 
     def _checked(self, ts, signal):
         """Approximate time spent checking the account. No orders during this wait."""
@@ -133,9 +184,17 @@ class TrialAccount(Account):
             self.checking = (ts, signal)
             return False
         start, original = self.checking
-        self.checking = None
         elapsed = (ts - start).total_seconds() * 1000
-        return elapsed <= self.recipe.precheck_ms + self.recipe.quote_window_ms and signal == original
+        if elapsed > self.recipe.precheck_ms + self.recipe.quote_window_ms or signal != original:
+            self.missed_check |= signal != original
+            self.checking = (ts, signal)
+            return False
+        self.checking = None
+        return True
+
+    def _failed_check(self):
+        self.missed_check |= self.checking is not None
+        self.checking = None
 
     def on_quote(self, market: dict, book: OrderBookState, ts: datetime, fee: D, row: dict | None) -> None:
         b, r = self.broker, self.recipe
@@ -146,28 +205,38 @@ class TrialAccount(Account):
         if ts >= close or ts < self.start:
             return
         if ticker != self.ticker:
+            if self.immediate and b.has_active_orders:
+                self.interrupt(ts)
             self.ticker = ticker
             self.checking = None
             self.missed_check = False
+            self.skipped_cash = False
             self.exit_attempts = sum(o.episode_id == eid and o.side_action == "sell" for o in b.orders.values())
+            if self.immediate:
+                self.forced_exit = next((o.reason for o in b.orders.values()
+                                         if o.episode_id == eid and o.side_action == "sell" and o.filled_qty > ZERO
+                                         and o.reason in ("loss_stop", "time_deadline")), None)
             self.state = "watching"
+        if self.immediate:
+            if fee != b.fee_multiplier:
+                self.interrupt(ts)
+            self.advance(ts, book)
         if fee != b.fee_multiplier:
             b.set_fee_multiplier(fee)
-        b.on_book_arrival(book, stamp)
+        if not self.immediate:
+            b.on_book_arrival(book, stamp)
         # As in the desk, check the latest signal only when the simulated
         # account lookup has finished, not on every intervening price tick.
         if self.checking is not None:
             if ts < self.checking[0] + timedelta(milliseconds=r.precheck_ms):
                 return
-            if eid not in b.episodes:
-                self.missed_check = True
         if eid not in b.episodes:
             if parse_utc(market["open_time"]) < self.start:
                 self.state = "next_round"
                 return
             chosen = _evaluate_spec_entry(self.screen, row) if row else None
             if not chosen:
-                self.checking = None
+                self._failed_check()
                 return
             side, limit, audit = chosen
             if spec.contracts != ORIGINAL.contracts:
@@ -178,7 +247,7 @@ class TrialAccount(Account):
                     require_3pct_interior_bid=False,
                 )
                 if not audit["eligible"]:
-                    self.checking = None
+                    self._failed_check()
                     return
                 limit = audit["worst_fill_ask"]
             if spec.target_roi is not None and minimum_exit_grid_bid(
@@ -186,28 +255,30 @@ class TrialAccount(Account):
                 price_ranges=market["price_ranges"], multiplier=fee,
             ) is None:
                 self.state = "no_room"
-                self.checking = None
+                self._failed_check()
                 return
             cushion = D(".01") if self.immediate else ZERO
             if net_buy_cost(limit, spec.contracts, multiplier=fee) + cushion > b.available_cash_usd:
                 self.state = "low_cash"
+                self.skipped_cash = True
                 self.checking = None
                 return
             if not self._checked(ts, (side, limit)):
                 return
-            b.submit_order_intent(
+            order = b.submit_order_intent(
                 intent_id=eid + ":entry", episode_id=eid, ticker=ticker, side=side, side_action="buy",
                 quantity=spec.contracts, submitted_at_utc=stamp, limit_price=limit,
                 reason=r.key, market_close_utc=market["close_time"],
                 time_in_force="ioc" if self.immediate else "gtc",
             )
+            self._remember(order, book)
             self.state = "buying"
             self.missed_check = False
             return
 
         ep, meta = b.episodes[eid], b.episode_meta[eid]
         if meta["state"] != "open":
-            self.state = meta["state"]
+            self.state = self._state(meta)
             return
         if b.active_orders_for_episode(eid):
             return
@@ -223,19 +294,19 @@ class TrialAccount(Account):
             parse_utc(meta["opened_at_utc"]) + timedelta(seconds=spec.max_hold_seconds),
             close - timedelta(seconds=spec.close_buffer_seconds),
         )
-        if spec.target_roi is not None and value["target_met"]:
+        if self.immediate and self.forced_exit:
+            reason = self.forced_exit
+        elif spec.target_roi is not None and value["target_met"]:
             reason = f"target_{int(spec.target_roi * 100)}pct"
         elif (spec.loss_stop_net_roi is not None and value["fully_fillable"]
               and D(value["net_return"]) <= spec.loss_stop_net_roi):
             reason = "loss_stop"
         elif ts >= deadline:
             reason = "time_deadline"
-        elif ep.total_sold_qty > ZERO and meta.get("pending_exit_reason"):
+        elif not self.immediate and ep.total_sold_qty > ZERO and meta.get("pending_exit_reason"):
             reason = meta["pending_exit_reason"]
         else:
             self.checking = None
-            return
-        if not self._checked(ts, "sell"):
             return
         floor = None
         if self.immediate:
@@ -243,19 +314,20 @@ class TrialAccount(Account):
             if floor is None:
                 return
         self.exit_attempts += 1
-        b.submit_order_intent(
+        order = b.submit_order_intent(
             intent_id=f"{eid}:exit:{self.exit_attempts}", episode_id=eid, ticker=ticker, side=ep.side,
             side_action="sell", quantity=ep.open_quantity, submitted_at_utc=stamp,
             reason=reason, market_close_utc=market["close_time"],
             limit_price=floor, time_in_force="ioc" if self.immediate else "gtc",
         )
+        self._remember(order, book)
         self.state = "selling"
 
-    def finished(self):
+    def finished(self, excluded=()):
         """Match only identical entries, including time and actual quantity and cost."""
         result = {}
         for eid, meta in self.broker.episode_meta.items():
-            if meta["state"] != "closed":
+            if meta["state"] != "closed" or eid in excluded:
                 continue
             ep = self.broker.episodes[eid]
             key = (ep.ticker, meta["opened_at_utc"], ep.side, ep.total_bought_qty, ep.committed_cash_usd)
@@ -272,18 +344,44 @@ class TrialAccount(Account):
             "stop": int(-spec.loss_stop_net_roi * 100) if spec.loss_stop_net_roi is not None else None,
             "minutes": spec.max_hold_seconds // 60 if spec.close_buffer_seconds else None,
             "immediate": self.immediate, "check_ms": getattr(r, "precheck_ms", 0),
+            "unknown_buys": sum(o.state == "cancelled_unobserved" and o.side_action == "buy"
+                                for o in self.broker.orders.values()),
+            "unknown_sales": sum(o.state == "cancelled_unobserved" and o.side_action == "sell"
+                                 for o in self.broker.orders.values()),
         }
 
 
-def comparison(accounts: list[TrialAccount]) -> list[dict]:
-    finished = {a.recipe.key: a.finished() for a in accounts}
+def _solo(outcomes, other, seen, current_ticker, health):
+    """A different side, unfinished trade or unknown fill is still an attempt."""
+    groups = {}
+    count, net = 0, ZERO
+    for (ticker, _, _), (pnl, _) in outcomes.items():
+        if ticker == current_ticker or ticker in seen:
+            continue
+        reason = health.skip_reason(other, ticker) if health else "other"
+        group = groups.setdefault(reason, {"count": 0, "net": ZERO})
+        group["count"] += 1
+        group["net"] += pnl
+        count += 1
+        net += pnl
+    for group in groups.values():
+        group["net"] = str(group["net"])
+    return {"count": count, "net": str(net), "reasons": groups}
+
+
+def comparison(accounts: list[TrialAccount], *, current_ticker=None, health=None) -> list[dict]:
+    by_key = {a.recipe.key: a for a in accounts}
+    finished, seen = {}, {}
     # Separate from exact matches: compare completed attempts at the same
     # signal even if quantity differs or one of the orders never filled.
     attempts = {}
     for a in accounts:
         outcomes = {}
+        unknown = {o.episode_id for o in a.broker.orders.values() if o.state == "cancelled_unobserved"}
+        finished[a.recipe.key] = a.finished(unknown)
+        seen[a.recipe.key] = {ep.ticker for ep in a.broker.episodes.values()}
         for eid, meta in a.broker.episode_meta.items():
-            if meta["state"] not in ("closed", "cancelled_unfilled"):
+            if eid in unknown or meta["state"] not in ("closed", "cancelled_unfilled"):
                 continue
             ep = a.broker.episodes[eid]
             # The extra account check deliberately changes the submission time.
@@ -295,6 +393,7 @@ def comparison(accounts: list[TrialAccount]) -> list[dict]:
     results = []
     for account in accounts:
         item = account.scoreboard()
+        all_returns = account.finished()
         returns = finished[item["key"]]
         reference = {"lower": "lower_3", "size": "size_100",
                      "execution": "exec_reference"}.get(item["group"], "goal_3")
@@ -304,13 +403,15 @@ def comparison(accounts: list[TrialAccount]) -> list[dict]:
         paired = own.keys() & control.keys()
         difference = sum((returns[k] - baseline[k] for k in shared), ZERO)
         item.update(
+            control_only=_solo(control, account, seen[item["key"]], current_ticker, health),
+            own_only=_solo(own, by_key[reference], seen[reference], current_ticker, health),
             paired=len(paired), paired_misses=sum(own[k][1] for k in paired),
             paired_net=str(sum((own[k][0] for k in paired), ZERO)),
             control_net=str(sum((control[k][0] for k in paired), ZERO)),
             control_misses=sum(control[k][1] for k in paired),
             reference=reference, matched=len(shared), difference=str(difference) if shared else None,
-            worst=str(min(returns.values())) if returns else None,
-            hits=(sum(value >= key[-1] * account.recipe.entry.target_roi for key, value in returns.items())
+            worst=str(min(all_returns.values())) if all_returns else None,
+            hits=(sum(value >= key[-1] * account.recipe.entry.target_roi for key, value in all_returns.items())
                   if item["target"] is not None else None),
         )
         results.append(item)

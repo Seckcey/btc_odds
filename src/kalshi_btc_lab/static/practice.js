@@ -23,11 +23,12 @@ const recipeNames = {
     waiting: "Waiting for prices", watching: "Watching prices", next_round: "Starts next round",
     low_cash: "Too little cash for this order", buying: "Trying to buy", holding: "Bought",
     selling: "Trying to sell", closed: "Trade finished", cancelled_unfilled: "Order did not fill",
+    unknown_price: "Price at arrival unknown", error: "Practice account unavailable this round",
     no_room: "Waiting for a price that leaves room for the goal",
   };
   const exits = {market_settlement: "Round ended", loss_stop: "Tried to limit loss", time_deadline: "Time ran out"};
   const guides = {
-    execution: "Seven accounts started together. The original allows up to 4½ seconds to fill an order. The others try once at the chosen price or better and cancel any remainder. These use simulated delays. They never send orders to Kalshi.",
+    execution: "Version 2 starts seven accounts together. The original allows up to 4½ seconds to fill an order. The others try once against the last known prices at arrival and cancel the rest. A break in the feed can leave the price unknown. These are simulations. They never send orders to Kalshi.",
     first: "The first five accounts keep their original start dates and balances. Choose a new test above to compare different ways to sell.",
     goals: "How much should we aim to earn after fees? Each test skips prices where its goal is out of reach. A higher goal can mean fewer trades.",
     time: "Would it pay to wait? These five tests have no profit goal. The original 3% recipe is shown for comparison.",
@@ -52,6 +53,19 @@ const recipeNames = {
     return "Try to sell as soon as one of these happens — " + triggers.join(", ") + ".";
   }
 
+  function soloNote(summary, who) {
+    if (!summary || !summary.count) return "";
+    const rounds = n => Number(n) + (Number(n) === 1 ? " round" : " rounds");
+    const reasons = {cash: "too little cash", recheck: "a changed signal", other: "other or unknown reasons"};
+    const skipped = Object.keys(reasons).filter(k => summary.reasons[k]).map(k => {
+      const part = summary.reasons[k];
+      return reasons[k] + " (" + rounds(part.count) + ", " + cash(part.net) + ")";
+    });
+    return "<p>Only " + who + " tried to buy in " + rounds(summary.count) +
+      ". The net result was " + cash(summary.net) + ". The other account skipped due to " +
+      skipped.join(", ") + ".</p>";
+  }
+
   function comparisonNote(a) {
     if (!a.group) return "";
     const benchmark = a.group === "lower" ? "the lower-price 3% recipe" :
@@ -59,18 +73,23 @@ const recipeNames = {
     const stats = a.trades ? "Worst trade " + cash(a.worst) + ". " +
       (a.hits == null ? "" : Number(a.hits) + " of " + Number(a.trades) + " finished trades earned at least " + Number(a.target) + "%. ") : "";
     const sameTime = a.group === "execution" ? " Prices, order times and amounts can differ." : " Both orders were placed at the same time.";
-    const paired = a.paired && a.key !== a.reference ?
+    const paired = soloNote(a.control_only, benchmark) + soloNote(a.own_only, "this recipe") +
+      (a.paired && a.key !== a.reference ?
       `<p>Both tried to buy on the same side in ${Number(a.paired)} finished rounds.${sameTime}
       This recipe made ${cash(a.paired_net)} and missed ${Number(a.paired_misses)} orders.
       For ${benchmark}, the total was ${cash(a.control_net)} with ${Number(a.control_misses)} missed.
-      Missed orders count as $0. Different sizes put different amounts at risk.</p>` : "";
+      Missed orders count as $0. Different sizes put different amounts at risk.</p>` : "");
     if (a.group === "size") return "<p>" + stats + "Compare the cash left and how many trades each $100 account can afford.</p>" + paired;
     if (a.group === "execution") {
       const timing = a.immediate ? (a.check_ms ?
         "Wait 1¼ seconds for account checks, then check the price again. Allow ¼ second for the order." :
         "Allow ¼ second for the order with no extra account checks.") :
         "Same starting time as these tests, using the original practice order rules.";
-      return "<p>" + stats + timing + " Actual delays and prices can differ.</p>" + paired;
+      const gaps = a.unknown_buys || a.unknown_sales ? "<p>The price at arrival was unknown for " +
+        Number(a.unknown_buys) + " buys and " + Number(a.unknown_sales) +
+        " sales. These rounds are excluded from comparisons. Account totals assume no fill for these orders.</p>" : "";
+      return "<p>" + stats + timing + (a.immediate ? " Sales allow ¼ second without the buy checks." : "") +
+        " Actual delays and prices can differ.</p>" + gaps + paired;
     }
     const match = a.key === a.reference ? "This is the 3% comparison for this price range." :
       a.matched ? "Across " + Number(a.matched) + " matching purchases, this recipe earned " +
@@ -140,6 +159,15 @@ const recipeNames = {
       if (!res.ok) throw new Error();
       const data = await res.json();
       if (group.value !== selected) return;
+      if (selected === "execution" && data.execution_version !== 2) {
+        accounts = [];
+        choice.replaceChildren();
+        el("quiet-results").textContent = "Waiting for the version 2 practice accounts.";
+        el("quiet-detail").replaceChildren();
+        el("quiet-health").textContent = "";
+        setPill("quiet-status", "Waiting for updated results", "warn");
+        return;
+      }
       accounts = selected === "execution" ? (data.execution || []) : data.accounts.filter(a => first || selected === "all" || a.group === selected ||
         (["time", "loss", "fills"].includes(selected) && a.key === "goal_3"));
       const healthy = data.as_of && Date.now() - Date.parse(data.as_of) < 30000;
@@ -175,7 +203,7 @@ const recipeNames = {
       </table><p class="muted">${selected === "execution" ? "Four accounts start with $100 each. The other three start with $2,000 each." :
         first ? "Four recipes start with $2,000 each. The $100 account tries the original recipe with less money." :
         "The four size tests start with $100 each. Other new tests start with $2,000. The biggest drop measures how far finished trades fell from their best total."}
-      At risk is what you could still lose on open trades after any sales. Missed buys are orders that bought nothing.
+      At risk is what you could still lose on open trades after any sales. Missed buys count confirmed misses only.
       Profit only counts finished trades. Compare after 30 days of trading.
       Last update ${escapeHtml(local(data.as_of))}.</p>`;
       labelRows(el("quiet-results"));

@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 import httpx
 
+from kalshi_btc_lab.time_utils import parse_utc
+
 
 ORIGIN = "https://external-api.kalshi.com"
 BASE = "/trade-api/v2"
@@ -84,7 +86,8 @@ class Exchange:
             result = self.request("/portfolio/" + path, params=params)
             check(isinstance(result[field], list))
             for row in result[field]:
-                check(row["ticker"] == ticker)
+                check(row["ticker"] == ticker and row.get("subaccount_number") in (None, 0)
+                      and row.get("subaccount") in (None, 0))
                 yield row
             cursor = result.get("cursor")
             if not cursor:
@@ -134,14 +137,19 @@ class Exchange:
               and order.get("subaccount_number") in (None, 0))
         if intent.get("order_id"):
             check(intent["order_id"] == order["order_id"])
+        # A verified identity is useful even when the fills endpoint is behind.
+        # An operator-entered ID alone must never become a saved receipt.
+        check(amount(req["count"]) == amount(order["initial_count_fp"]))
+        waiting = {"waiting": True, "order_id": order["order_id"]}
         if order["status"] not in ("canceled", "executed"):
-            return None
+            return waiting
         filled = amount(order["fill_count_fp"])
-        check(filled <= amount(req["count"]) == amount(order["initial_count_fp"]))
+        check(filled <= amount(req["count"]))
         cost = qty = fees = D(0)
         seen = set()
-        if amount(order.get("remaining_count_fp", 0)) or (order["status"] == "executed" and not filled):
-            return None
+        if (order.get("remaining_count_fp") is None or amount(order["remaining_count_fp"])
+                or (order["status"] == "executed" and not filled)):
+            return waiting
         if filled:
             for f in self.pages("fills", "fills", ticker, order_id=order["order_id"]):
                 check(f["order_id"] == order["order_id"] and f["book_side"] == req["side"]
@@ -157,11 +165,11 @@ class Exchange:
                 cost += price * n
                 fees += amount(f["fee_cost"])
             if qty != filled:
-                return None
+                return waiting
         return {"qty": str(qty), "gross": str(cost), "fees": str(fees), "order_id": order["order_id"]}
 
-    def verified_manual_exit(self, pos, recorded):
-        """Match the entire round before importing a fully closed position."""
+    def _remaining_fills(self, pos, recorded):
+        """Remove only fills matched to our ledger, including exact fees."""
         ticker = pos["ticker"]
         self.check_position(ticker, D(0), allow_closed=True)
         purchase = "bid" if pos["side"] == "yes" else "ask"
@@ -171,6 +179,7 @@ class Exchange:
             known[row["order_id"]] = (row["action"], amount(row["qty"]),
                                       amount(row["gross"]), amount(row["fees"]))
         check(sum(row[0] == "Bought" for row in known.values()) == 1)
+        check(sum((row[1] if row[0] == "Bought" else -row[1]) for row in known.values()) == amount(pos["qty"]))
         actual = {}
         for fill in self.pages("fills", "fills", ticker):
             check(fill["fill_id"] and fill["fill_id"] not in seen and fill.get("subaccount_number") in (None, 0))
@@ -184,10 +193,45 @@ class Exchange:
             actual[oid] = (action, n + qty, gross + qty * price, fee + amount(fill["fee_cost"]))
         for oid, entry in known.items():
             check(actual.pop(oid, None) == entry, "The recorded orders do not match the fills on Kalshi.")
+        return actual
+
+    def verified_manual_exit(self, pos, recorded):
+        """Match the entire round before importing a fully closed position."""
+        actual = self._remaining_fills(pos, recorded)
         check(actual and all(row[0] == "Sold" for row in actual.values()))
         n, gross, fee = (sum(row[i] for row in actual.values()) for i in (1,2,3))
         check(n == amount(pos["qty"]), "Kalshi has not confirmed a complete sale of the remaining contracts.")
         return dict(qty=str(n), gross=str(gross), fees=str(fee), order_ids=sorted(actual))
+
+    def verified_unsent_exit(self, pos, pending, recorded):
+        """A settled position can prove that a missing exit sold nothing."""
+        req = pending["payload"]
+        check(req["ticker"] == pos["ticker"] and req["reduce_only"] is True
+              and not pending.get("order_id") and pending["outcome"] == pos["side"]
+              and amount(req["count"]) == amount(pos["qty"]))
+        payout = self.settlement(pos)
+        if payout is None:
+            return None
+        # After settlement a normal position query can omit the closed market.
+        # Require the complete terminal order inventory AND the fill history.
+        rows = {r["order_id"]: r for r in recorded}
+        seen = set()
+        for order in self.pages("orders", "orders", pos["ticker"]):
+            oid = order["order_id"]
+            check(oid and oid not in seen and order.get("subaccount_number") in (None, 0))
+            seen.add(oid)
+            if order["client_order_id"] == req["client_order_id"]:
+                return None  # The next ordinary reconciliation owns this order.
+            check(order["status"] in ("canceled", "executed") and not amount(order["remaining_count_fp"]))
+            count = amount(order["fill_count_fp"])
+            if not count and order["status"] == "canceled":
+                continue
+            row = rows.pop(oid, None)
+            check(row is not None and count == amount(row["qty"]) and count <= amount(order["initial_count_fp"]))
+            bid = (row["action"] == "Bought") == (pos["side"] == "yes")
+            check(order["book_side"] == ("bid" if bid else "ask"))
+        check(not rows and not self._remaining_fills(pos, recorded))
+        return payout
 
     def settlement(self, pos):
         rows = list(self.pages("settlements", "settlements", pos["ticker"]))
@@ -196,7 +240,12 @@ class Exchange:
         check(len(rows) == 1)
         result = rows[0]
         quantity = amount(pos["qty"])
-        check(amount(result[pos["side"] + "_count_fp"]) == quantity)
+        side = pos["side"]
+        settled = parse_utc(result["settled_time"])
+        check(settled and settled >= parse_utc(pos["close"]))
+        check(result.get("subaccount_number") in (None, 0) and result["market_result"] in ("yes", "no"))
+        check(amount(result[side + "_count_fp"]) == quantity and quantity > 0)
+        check(amount(result["no_count_fp" if side == "yes" else "yes_count_fp"]) == 0)
         revenue = amount(result["revenue_dollars"])
-        check(revenue <= quantity)
+        check(revenue == (quantity if result["market_result"] == side else D(0)))
         return revenue

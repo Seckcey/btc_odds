@@ -4,6 +4,7 @@ from base64 import b64decode
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 import json
+from threading import Event, Thread
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 import httpx
@@ -125,7 +126,7 @@ def test_receipt_hint_must_be_verified_and_cannot_replace_pending(desk):
     api.pages = lambda *a, **kw: []
     desk.client.resolve = api.resolve
     receipt = dict(order_id="abc", ticker=TICKER, client_order_id="other", book_side="bid",
-                   initial_count_fp="100", fill_count_fp="0", status="canceled")
+                   initial_count_fp="100", fill_count_fp="0", remaining_count_fp="0", status="canceled")
     api.request = lambda path: {"order": receipt}
     with pytest.raises(Review):
         desk.control("recheck", reference=ref, receipt="abc")
@@ -174,7 +175,7 @@ def test_exact_receipt_is_checked_and_404_is_not_a_rejection():
         api.resolve(pending)
     row["client_order_id"]=pending["payload"]["client_order_id"]
     row["remaining_count_fp"]="1"
-    assert api.resolve(pending) is None
+    assert api.resolve(pending) == {"waiting": True, "order_id":"ref-123"}
     row["remaining_count_fp"]="0"
     assert api.resolve(pending)["qty"]=="0"
 
@@ -381,7 +382,7 @@ def test_actual_adapter_signs_and_reconciles_fixed_point_fills():
         if path=="/portfolio/orders":
             return httpx.Response(200,json={"orders":[{"ticker":TICKER,"order_id":"A1","book_side":"ask",
                 "client_order_id":request["payload"]["client_order_id"],"status":"canceled","subaccount_number":0,
-                "initial_count_fp":"100.00","fill_count_fp":"12.50"}]})
+                "initial_count_fp":"100.00","fill_count_fp":"12.50","remaining_count_fp":"0.00"}]})
         if path=="/portfolio/fills":
             return httpx.Response(200,json={"fills":[{"ticker":TICKER,"order_id":"A1","fill_id":"f1",
                 "count_fp":"12.50","book_side":"ask","no_price_dollars":"0.9180","fee_cost":"0.0659"}]})
@@ -393,3 +394,190 @@ def test_actual_adapter_signs_and_reconciles_fixed_point_fills():
     assert client.submit(request["payload"])["order_id"]=="A1"
     assert entries==[request["payload"]]
     assert D(client.resolve(request)["gross"])==D("11.475")
+
+
+def test_stop_takes_effect_while_order_lookup_waits(desk):
+    desk.control("start")
+    desk.step()
+    started, release, stopped = Event(), Event(), Event()
+
+    def slow(pending):
+        started.set()
+        release.wait(3)
+        return dict(qty="100", gross="92", fees=".52", order_id="accepted")
+
+    desk.client.resolve = slow
+    worker = Thread(target=desk.step)
+    worker.start()
+    assert started.wait(1)
+    stop = Thread(target=lambda: (desk.control("stop"), stopped.set()))
+    stop.start()
+    try:
+        assert stopped.wait(1)
+    finally:
+        release.set()
+        worker.join(3)
+        stop.join(3)
+    assert not desk.s["running"] and desk.s["pending"]
+    desk.step()
+    assert not desk.s["running"] and not desk.s["pending"] and desk.s["position"]
+    assert len(desk.client.sent) == 1
+
+
+def test_verified_receipt_survives_fill_delay_and_restart(desk):
+    desk.control("start")
+    desk.client.fail = True
+    desk.tick()
+    desk.control("pause_buys")
+    ref = desk.view()["order_ref"]
+    api = object.__new__(Exchange)
+    api.key_id = "synthetic"
+    row = dict(ticker=TICKER,client_order_id=ref,order_id="delayed",book_side="bid",status="executed",
+               initial_count_fp="100",fill_count_fp="100",remaining_count_fp="0")
+    api.pages = lambda *args,**kwargs: []
+    api.request = lambda path: {"order":row}
+    desk.client = api
+    desk.control("recheck", reference=ref, receipt="delayed")
+    assert desk.view()["receipt"] == "delayed" and desk.s["exits_only"]
+    restored = Desk(desk.home, desk.feed, api, lambda: NOW)
+    try:
+        assert restored.view()["receipt"] == "delayed"
+        fills = [dict(order_id="delayed",book_side="bid",fill_id="f1",count_fp="100",
+                      yes_price_dollars=".92",fee_cost=".52")]
+        api.pages = lambda resource,*a,**kw: fills if resource == "fills" else []
+        restored.step()
+        assert D(restored.s["cash"]) == D("7.48") and restored.s["exits_only"]
+        assert not restored.s["pending"]
+    finally:
+        restored.db.close()
+
+
+def test_partial_target_cannot_chase_a_lower_bid_but_deadline_still_applies(desk):
+    desk.control("start")
+    desk.step()
+    fill(desk,100,"92",".52")
+    desk.client.expected = D(100)
+    desk.feed.write_text(json.dumps(quote(bid=".97")))
+    desk.step()
+    fill(desk,10,"9.70",".03")
+    desk.client.expected = D(90)
+    desk.feed.write_text(json.dumps(quote(bid=".88")))
+    desk.step()
+    assert len(desk.client.sent) == 2 and desk.s["position"]["exit_trigger"] == "target"
+    desk.clock = lambda: NOW + timedelta(minutes=5)
+    desk.feed.write_text(json.dumps(quote(desk.clock(),bid=".88")))
+    desk.step()
+    assert desk.s["pending"]["reason"] == "time" and desk.client.sent[-1]["count"] == "90.00"
+
+
+def portfolio(side="yes", winner="yes", sold=0):
+    """Documented V2 field names, synthetic values. No network or account."""
+    api = object.__new__(Exchange)
+    api.key_id = "synthetic"
+    qty = 100 - sold
+    buying = "bid" if side == "yes" else "ask"
+    orders, fills = [], []
+    for key, n, direction, price, fee in [
+        ("synthetic",100,buying,".92",".52"),
+        ("sale",sold,"ask" if buying == "bid" else "bid",".97",".03"),
+    ]:
+        if not n:
+            continue
+        orders.append(dict(ticker=TICKER, order_id=key, client_order_id="client-"+key, book_side=direction,
+                           initial_count_fp="100", remaining_count_fp="0", fill_count_fp=str(n),
+                           status="executed" if n == 100 else "canceled", subaccount_number=0))
+        fills.append(dict(ticker=TICKER, order_id=key, fill_id="fill-"+key, book_side=direction,
+                          count_fp=str(n), fee_cost=fee, **{side+"_price_dollars":price}))
+    result = dict(ticker=TICKER, market_result=winner, settled_time=utc_iso(OPEN+timedelta(minutes=16)),
+                  yes_count_fp=str(qty if side == "yes" else 0), no_count_fp=str(qty if side == "no" else 0),
+                  revenue_dollars=str(qty if side == winner else 0), fee_cost=".55" if sold else ".52")
+    data = dict(orders=orders, fills=fills, settlements=[result], market_positions=[
+        dict(ticker=TICKER,position_fp="0.00",total_traded_dollars="92.00")])
+    market = dict(ticker=TICKER,status="active",open_time=quote()["open"],close_time=quote()["close"])
+
+    def request(path, *, params=None):
+        if path == "/markets/" + TICKER:
+            return {"market":market}
+        assert params["ticker"] == TICKER and params["subaccount"] == 0
+        name = path.split("/")[-1]
+        name = "market_positions" if name == "positions" else name
+        rows = data[name]
+        if params.get("status"):
+            rows = [row for row in rows if row["status"] == params["status"]]
+        if params.get("order_id"):
+            rows = [row for row in rows if row["order_id"] == params["order_id"]]
+        return {name:rows, "cursor":""}
+
+    api.request = request
+    return api, data, market
+
+
+@pytest.mark.parametrize("side,winner", [("yes","yes"),("yes","no"),("no","yes"),("no","no")])
+def test_adapter_market_position_and_remaining_payout(side, winner):
+    api, data, market = portfolio(side, winner, sold=10)
+    assert api.market(TICKER)["open_time"] == quote()["open"]
+    market["status"] = "settled"
+    with pytest.raises(Review):
+        api.market(TICKER)
+    p = data["market_positions"][0]
+    signed = 90 if side == "yes" else -90
+    p["position_fp"] = str(signed)
+    api.check_position(TICKER,D(signed))
+    with pytest.raises(Review):
+        api.check_position(TICKER,D(-signed))
+    p["position_fp"] = "0"
+    pos = dict(ticker=TICKER,side=side,qty="90",close=quote()["close"])
+    pending = intent(TICKER,side,D("90"),D(".97"),"target",pos["close"],NOW)
+    recorded = [dict(order_id="synthetic",action="Bought",qty="100",gross="92",fees=".52"),
+                dict(order_id="sale",action="Sold",qty="10",gross="9.70",fees=".03")]
+    assert api.verified_unsent_exit(pos,pending,recorded) == (90 if side == winner else 0)
+    p["subaccount_number"] = 1
+    with pytest.raises(Review):
+        api.verified_unsent_exit(pos,pending,recorded)
+
+
+@pytest.mark.parametrize("winner", ["yes","no"])
+def test_unacknowledged_sale_after_restart_settles_only_with_consistent_evidence(desk, winner):
+    desk.control("start")
+    desk.step()
+    fill(desk,100,"92",".52")
+    desk.client.expected = D(100)
+    desk.feed.write_text(json.dumps(quote(bid=".97")))
+    desk.client.fail = True
+    desk.tick()
+    sent = desk.client.sent
+    ref = desk.view()["order_ref"]
+    assert ref and not desk.view()["receipt"] and len(sent) == 2
+    api, data, _ = portfolio(winner=winner)
+    result = data["settlements"].pop()
+    restored = Desk(desk.home,desk.feed,api,lambda: OPEN + timedelta(minutes=17))
+    try:
+        restored.step()
+        assert restored.s["pending"]
+        data["settlements"].append(result)
+        for field, changes in [
+            ("settlements",dict(yes_count_fp="99")), ("settlements",dict(no_count_fp="1")),
+            ("settlements",dict(revenue_dollars="1")), ("settlements",dict(settled_time=utc_iso(NOW))),
+            ("settlements",dict(market_result="void")), ("market_positions",dict(position_fp="1")),
+            ("orders",dict(status="resting")), ("fills",dict(fee_cost=".53")),
+        ]:
+            prior = data[field][0]
+            data[field][0] = {**prior,**changes}
+            with pytest.raises(Review):
+                restored.step()
+            data[field][0] = prior
+        for key in ("orders","fills","settlements"):
+            data[key].append(data[key][0].copy())
+            with pytest.raises(Review):
+                restored.step()
+            data[key].pop()
+        assert restored.s["pending"] and restored.s["trades"] == 0
+        restored.step()
+        restored.step()
+        state = restored.view()
+        assert not state["running"] and not state["pending"] and not state["position"]
+        assert state["trades"] == 1 and len(sent) == 2
+        assert state["history"][0]["client_order_id"] == ref
+        assert D(state["cash"]) == 100 + D(state["net"]) == (D("107.48") if winner == "yes" else D("7.48"))
+    finally:
+        restored.db.close()

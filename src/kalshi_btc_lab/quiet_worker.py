@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from .orderbook import OrderBookState
@@ -21,6 +21,7 @@ from .time_utils import parse_utc, utc_iso, utc_now
 from .walk_forward import _evaluate_spec_entry
 
 LOG = logging.getLogger(__name__)
+ACCOUNT_ERRORS = (ArithmeticError, ValueError, KeyError, sqlite3.Error, OSError)
 INPUT = Path("/input")
 OUTPUT = Path("/quiet")
 TICKER = re.compile(r"KXBTC15M-[A-Z0-9]+-[0-9]{2}")
@@ -36,8 +37,10 @@ class Round:
     def __init__(self, market: dict, accounts: list[Account], *, started_at: datetime | None = None):
         self.market = market
         # After a restart we can still sell, but we may have missed the earlier high bid.
-        self.complete = started_at is None or started_at <= parse_utc(market["open_time"])
-        self.observed_from = parse_utc(market["open_time"]) if self.complete else started_at
+        self.opened = parse_utc(market["open_time"])
+        self.close = parse_utc(market["close_time"])
+        self.complete = started_at is None or started_at <= self.opened
+        self.observed_from = self.opened if self.complete else started_at
         self.accounts = accounts
         self.book = OrderBookState(market["ticker"])
         self.quotes = Quotes()
@@ -49,28 +52,99 @@ class Round:
         self.delayed = self.reconnects = 0
         self.longest_pause = 0.0
         self.last_sample = None
+        self.last_frame = None
         self.snapshot_source = None
-        self.last_published = None
+        self.invalidated = False
+        self.interrupted = False
+        self.arrivals = [a for a in accounts if getattr(a, "immediate", False)]
+        self.failed = set()
 
-    def gap(self):
-        self.connection = self.fee = self.last = None
+    def invalidate(self, at=None, *, cancel=True):
+        """Withdraw an unusable signal. A continuous price change can still precede arrival."""
+        self.invalidated = True
+        self.last = None
+        self.interrupted = True
         self.quotes.mids.clear()
-        self.last_published = None
-        self.gaps += 1
+        for account in self.arrivals:
+            account.checking = None
+            if cancel and account.arrival and id(account) not in self.failed:
+                self.interrupt_account(account, at or self.last_frame or self.last_sample or self.observed_from)
+
+    def interrupt_account(self, account, at):
+        try:
+            account.interrupt(at)
+        except ACCOUNT_ERRORS:
+            self.fail_account(account)
+
+    def caught_up(self, now):
+        # Drain complete frames first. A price stamped at arrival can still
+        # reach this worker within the 1.5-second acceptance window.
+        through = now - timedelta(seconds=1.5)
+        stamp = utc_iso(through)
+        for account in self.accounts:
+            if id(account) in self.failed or not account.broker.has_active_orders:
+                continue
+            try:
+                if getattr(account, "immediate", False):
+                    account.advance(through)
+                else:
+                    account.broker.expire_stale_orders(stamp)
+            except ACCOUNT_ERRORS:
+                self.fail_account(account)
+
+    def fail_account(self, account):
+        LOG.exception("Practice account unavailable for this round")
+        account.state = "error"
+        self.failed.add(id(account))
+
+    def gap(self, at=None):
+        self.connection = self.fee = None
+        # Historical frames reconstruct the price ladder after a restart.
+        # They must not add a second copy of old stats or trigger orders.
+        if at is None or (self.last_frame is not None and at < self.last_frame):
+            at = self.last_frame or self.opened
+        if at >= self.observed_from:
+            self.invalidate(at)
+            self.gaps += 1
+
+    def track_arrivals(self, ts, boundary):
+        for account in self.arrivals:
+            if not account.arrival or id(account) in self.failed:
+                continue
+            try:
+                if boundary and (not self.fee or not self.fee.is_finite() or self.fee != account.broker.fee_multiplier):
+                    account.interrupt(ts)
+                elif not boundary and ts <= account.arrival[0]:
+                    # A temporary cross inside a batch can clear before arrival.
+                    account.arrival = (account.arrival[0], self.book.immutable_copy())
+                else:
+                    account.advance(ts, self.book)
+            except ACCOUNT_ERRORS:
+                self.fail_account(account)
 
     def consume(self, rec: dict, now: datetime) -> dict | None:
-        data = rec["ws_message"]
-        msg, seq, stamp = data["msg"], data["seq"], rec["received_at_utc"]
+        stamp = rec["received_at_utc"]
         ts = parse_utc(stamp)
+        # Only pre-close observations belong to this round. A closing status
+        # or fee reset cannot change the outcome of a sale due before close.
+        if ts and self.close <= ts <= now:
+            return
+        data = rec["ws_message"]
+        msg, seq = data["msg"], data["seq"]
         identity = (rec["session_id"], data["sid"], rec["l2_clear_gen"])
         if (not ts or msg["market_ticker"] != self.book.ticker or type(seq) is not int
                 or rec.get("ticker_active") is not True or rec.get("sid_seq_rejected")
                 or rec.get("batch_post_degraded") or rec.get("eval_outcome") == "batch_interrupted"):
-            self.gap()
+            self.gap(ts)
             return
+        if ts > now or (self.last_frame is not None and ts < self.last_frame):
+            self.gap(min(ts, now))
+            return
+        self.last_frame = ts
         if data["type"] == "orderbook_snapshot":
-            if self.snapshot_source is not None and identity != self.snapshot_source:
+            if ts >= self.observed_from and self.snapshot_source is not None and identity != self.snapshot_source:
                 self.reconnects += 1
+                self.invalidate(ts)
             self.snapshot_source = identity
             self.connection, self.fee = identity, None
             self.book.apply_ws_snapshot(msg, seq=seq, received_at_utc=stamp, envelope=data)
@@ -79,38 +153,65 @@ class Round:
         elif (identity != self.connection or data["type"] != "orderbook_delta"
               or seq != self.book.last_seq + 1
               or not self.book.apply_ws_delta(msg, seq=seq, received_at_utc=stamp, envelope=data)):
-            self.gap()
+            self.gap(ts)
             return
-        if rec.get("batch_eval_boundary") is not True:
-            return
-        if "eval_fee_confirmed" in rec:
+        boundary = rec.get("batch_eval_boundary") is True
+        if boundary and "eval_fee_confirmed" in rec:
             self.fee = Decimal(rec["eval_fee_multiplier"]) if rec["eval_fee_confirmed"] is True else None
+        if ts < self.observed_from:
+            return
+        # Arrival is on the recorded timeline. A later continuous frame cannot
+        # retroactively replace or invalidate the last price before arrival.
+        self.track_arrivals(ts, boundary)
+        if not boundary:
+            return
         if not self.book.is_usable or self.book.crossed_book or not self.book.exchange_ts_ms:
+            self.invalidate(ts, cancel=False)
             return
-        if not 0 <= (now - ts).total_seconds() <= 1.5 or not -0.25 <= now.timestamp() - self.book.exchange_ts_ms / 1000 <= 1.5:
-            if ts >= self.observed_from:
-                self.delayed += 1
+        lag = now.timestamp() - self.book.exchange_ts_ms / 1000
+        if (now - ts).total_seconds() > 1.5 or not -0.25 <= lag <= 1.5:
+            # A delayed but valid high bid can still rule out a later entry.
+            # It cannot qualify a trade or count toward fresh observations.
+            if lag >= -.25:
+                self.quotes.remember_highs(self.book)
+            self.delayed += 1
+            self.invalidate(ts, cancel=False)
             return
-        if self.last and ts <= self.last:
+        if self.last_sample and ts <= self.last_sample:
+            self.invalidate(ts, cancel=False)
             return
         if not self.fee or not self.fee.is_finite() or not 0 < self.fee <= 10:
+            self.invalidate(ts)
             return
-        if not parse_utc(self.market["open_time"]) <= ts < parse_utc(self.market["close_time"]):
+        if now >= self.close:
+            self.invalidate(now, cancel=False)
             return
+        if self.interrupted:
+            if (ts - (self.last_sample or self.observed_from)).total_seconds() >= 5:
+                self.complete = False
+            self.interrupted = False
         self.last = ts
+        self.invalidated = False
         self.longest_pause = max(self.longest_pause, (ts - (self.last_sample or self.observed_from)).total_seconds())
         self.last_sample = ts
         self.samples += 1
         self.quotes.observe(self.book, ts)
         row = self.quotes.entry_row(self.book, ts, self.market, self.fee) if self.complete else None
         for account in self.accounts:
-            account.on_quote(self.market, self.book, ts, self.fee, row)
+            if id(account) in self.failed:
+                continue
+            try:
+                entry = row
+                if getattr(account, "immediate", False) and (self.close - now).total_seconds() < ORIGINAL.min_seconds_to_close:
+                    entry = None
+                account.on_quote(self.market, self.book, ts, self.fee, entry)
+            except ACCOUNT_ERRORS:
+                # One ledger failure must not turn a valid price into a feed gap.
+                self.fail_account(account)
+                continue
             if not self.complete and account.state == "watching":
                 account.state = "next_round"
         # Publish market data only. This service cannot see credentials or submit real orders.
-        if self.last_published and (ts - self.last_published).total_seconds() < .1:
-            return
-        self.last_published = ts
         candidate = _evaluate_spec_entry(ORIGINAL, row) if row else None
         return {
             "ticker": self.book.ticker, "open": self.market["open_time"], "close": self.market["close_time"],
@@ -134,7 +235,8 @@ class Tape:
         self.handle = self.path = None
 
     def drain(self, current: Round, root: Path, dest: Path):
-        path = root / f"date={utc_now().date()}" / f"market={current.book.ticker}" / "orderbook_ws.jsonl"
+        day = parse_utc(current.market["open_time"]).date()
+        path = root / f"date={day}" / f"market={current.book.ticker}" / "orderbook_ws.jsonl"
         try:
             stat = path.stat()
         except FileNotFoundError:
@@ -155,15 +257,20 @@ class Tape:
             line = self.handle.readline()
             if not line.endswith(b"\n"):
                 self.handle.seek(pos)
+                if not line:
+                    current.caught_up(utc_now())
                 return
             gaps = current.gaps
+            record = None
             try:
-                quote = current.consume(json.loads(line), utc_now())
+                record = json.loads(line)
+                quote = current.consume(record, utc_now())
             except (ValueError, KeyError, TypeError, InvalidOperation, OverflowError):
-                current.gap()
+                current.gap(parse_utc(record.get("received_at_utc")) if isinstance(record, dict) else None)
                 quote = None
-            if current.gaps != gaps:
+            if current.gaps != gaps or current.invalidated:
                 publish(dest, {"gap": True})
+                current.invalidated = False
             elif quote:
                 publish(dest, quote)
 
@@ -186,14 +293,47 @@ def current_market(db: sqlite3.Connection, now: datetime) -> dict | None:
         return {**row, "price_ranges": json.loads(row["price_ranges_json"])}
 
 
-def settle_open(db, accounts, now):
-    tickers = {b.episodes[e].ticker for a in accounts for b in [a.broker]
-               for e, m in b.episode_meta.items() if m["state"] == "open"}
-    for ticker in tickers:
+def mark_failed(account, current):
+    if current is not None:
+        current.fail_account(account)
+    else:
+        LOG.exception("Practice account unavailable between rounds")
+        account.state = "error"
+
+
+def rotate_accounts(accounts, now, current):
+    # The new round owns any failure. Retry the failed account on the next
+    # rotation without blocking another ledger or new price publication.
+    stamp = utc_iso(now)
+    for account in accounts:
+        try:
+            if getattr(account, "immediate", False):
+                account.interrupt(now)
+            else:
+                account.broker.expire_stale_orders(stamp)
+            account.state = "waiting"
+        except ACCOUNT_ERRORS:
+            mark_failed(account, current)
+
+
+def settle_open(db, accounts, now, current=None):
+    by_ticker = {}
+    for account in accounts:
+        if current and id(account) in current.failed:
+            continue
+        for eid, meta in account.broker.episode_meta.items():
+            if meta["state"] == "open":
+                by_ticker.setdefault(account.broker.episodes[eid].ticker, []).append(account)
+    for ticker, holders in by_ticker.items():
         row = db.execute("SELECT ticker,status,close_time,settlement_ts,result FROM markets WHERE ticker=?", (ticker,)).fetchone()
         if row and parse_utc(row["close_time"]) <= now:
-            for a in accounts:
-                a.settle(dict(row), now)
+            for account in holders:
+                if current and id(account) in current.failed:
+                    continue
+                try:
+                    account.settle(dict(row), now)
+                except ACCOUNT_ERRORS:
+                    mark_failed(account, current)
 
 
 def run():
@@ -213,19 +353,23 @@ def run():
         try:
             while True:
                 now = utc_now()
-                if time.monotonic() >= refresh:
+                reporting = time.monotonic() >= refresh
+                if reporting:
                     refresh = time.monotonic() + 2
-                    for a in accounts:
-                        a.broker.expire_stale_orders(utc_iso(now))
-                    settle_open(db, accounts, now)
                     market = current_market(db, now)
                     if not market or not current or market["ticker"] != current.book.ticker:
                         health.observe(current, now)
+                        if current and now < current.close:
+                            started_at = now
                         tape.close()
                         publish(OUTPUT / "prices/quote.json", {"gap": True})
                         current = Round(market, accounts, started_at=started_at) if market else None
-                        for a in accounts:
-                            a.state = "waiting"
+                        rotate_accounts(accounts, now, current)
+                    settle_open(db, accounts, now, current)
+                if current:
+                    tape.drain(current, INPUT / "raw", OUTPUT / "prices" / "quote.json")
+                if reporting:
+                    now = utc_now()
                     publish(OUTPUT / "results.json", {
                         "as_of": utc_iso(now), "mode": "practice",
                         "ticker": current.book.ticker if current else None,
@@ -234,8 +378,6 @@ def run():
                         "quality": health.observe(current, now),
                         "accounts": health.annotate(accounts, [a.scoreboard() for a in accounts]),
                     })
-                if current:
-                    tape.drain(current, INPUT / "raw", OUTPUT / "prices" / "quote.json")
                 time.sleep(.035 if current else .5)
         finally:
             health.close()

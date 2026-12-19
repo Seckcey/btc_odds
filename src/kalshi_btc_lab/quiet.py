@@ -66,11 +66,15 @@ class Quotes:
         self.mids: dict[int, tuple[datetime, float]] = {}
         self.peaks = {"yes": 0.0, "no": 0.0}
 
-    def observe(self, book: OrderBookState, now: datetime) -> None:
+    def remember_highs(self, book: OrderBookState):
         top = {side: book.best_bid_level(side) for side in self.peaks}
         for side, level in top.items():
             if level:
                 self.peaks[side] = max(self.peaks[side], float(level[0]))
+        return top
+
+    def observe(self, book: OrderBookState, now: datetime) -> None:
+        top = self.remember_highs(book)
         if top["yes"] and top["no"]:
             mid = float((top["yes"][0] + 1 - top["no"][0]) / 2)
             self.mids[int(now.timestamp())] = (now, mid)
@@ -121,6 +125,7 @@ class Account:
         )
         self.state = "waiting"
         self.ticker = None
+        self.skipped_cash = False
         self.exit_attempts = 0
 
     def on_quote(self, market: dict, book: OrderBookState, ts: datetime, fee: Decimal, row: dict | None) -> None:
@@ -132,6 +137,7 @@ class Account:
             return
         if ticker != self.ticker:
             self.ticker = ticker
+            self.skipped_cash = False
             self.exit_attempts = sum(o.episode_id == eid and o.side_action == "sell" for o in broker.orders.values())
             self.state = "watching"
         if fee != broker.fee_multiplier:
@@ -149,6 +155,7 @@ class Account:
             side, limit, _ = chosen
             if net_buy_cost(limit, recipe.entry.contracts, multiplier=fee) > broker.available_cash_usd:
                 self.state = "low_cash"
+                self.skipped_cash = True
                 return
             broker.submit_order_intent(
                 intent_id=eid + ":entry", episode_id=eid, ticker=ticker, side=side, side_action="buy",
@@ -207,7 +214,7 @@ class Account:
             ep = b.episodes[eid]
             if m["state"] == "closed":
                 complete.append((m["closed_at_utc"], ep.realized_net_proceeds_usd - ep.committed_cash_usd, ep, m))
-            elif m["state"] == "cancelled_unfilled":
+            elif m["state"] == "cancelled_unfilled" and m["exit_reason"] != "unobserved_entry":
                 unfilled += 1
             elif m["state"] == "open":
                 outstanding += 1
