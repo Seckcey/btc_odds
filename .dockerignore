@@ -17,3 +17,7 @@ var
 data
 logs
 parquet
+
+# Never package operator key exports or local review artifacts.
+kalshi_key/
+.reviews/

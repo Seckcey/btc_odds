@@ -2,7 +2,7 @@
 
 The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules with pretend money. **Current round** shows how the main last-minute check is doing. **Practice recipes** tracks new tests as prices arrive. **Past results** shows what might have happened using recorded prices. **More details** shows prices, rules and connection checks.
 
-[Apex Live](apex_live/README.md) is a separate, optional app for real orders. It starts disconnected and stopped on first use. The practice dashboard has no access to its account key, funds or order controls. No practice result can automatically switch on real trading.
+[Apex Live](apex_live/README.md) is a separate, optional app for real orders with a live round tile, up to four individually budgeted recipes and a shared round limit. It starts disconnected and stopped on first use. The practice dashboard has no access to its account key, funds or order controls. No practice result can automatically switch on real trading.
 
 ## Current Bitcoin round
 

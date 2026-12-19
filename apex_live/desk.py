@@ -1,4 +1,4 @@
-"""One owner, one original recipe, one finite allocation. Real fills only."""
+"""One order writer, up to four independently controlled BTC15 recipes."""
 
 from __future__ import annotations
 
@@ -6,26 +6,22 @@ from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal as D
 import json
-import math
-from pathlib import Path
-import sqlite3
 import threading
 import time
-import uuid
 
 import httpx
 
-from kalshi_btc_lab.economics import net_buy_cost, walk_book_to_sell, snap_price_to_grid
-from kalshi_btc_lab.orderbook import OrderBookState
-from kalshi_btc_lab.quiet import ORIGINAL
+from kalshi_btc_lab.economics import net_buy_cost
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
-from kalshi_btc_lab.walk_forward import _evaluate_spec_entry, _side_entry_audit
 
 from .exchange import Exchange, MARKET, Review, amount, check
+from .ledger import Ledger, SLOTS, finish, split
+from .orders import intent, exit_plan
+from .recipes import RECIPES, candidate
 
 
-class FeedUnavailable(Review):
-    """The last saved price could not be read. Do not change the operator's mode."""
+class FeedUnavailable(Exception):
+    """No readable price. Never change an operator setting on a feed interruption."""
 
 
 def fresh(q, now):
@@ -33,436 +29,579 @@ def fresh(q, now):
         return False
     ts = parse_utc(q["stamp"])
     start, end = parse_utc(q["open"]), parse_utc(q["close"])
-    return (MARKET.fullmatch(q["ticker"]) and ts and start and end and start <= ts <= now < end
-            and end - start == timedelta(minutes=15) and (now-ts).total_seconds() <= 1.5
-            and -.25 <= now.timestamp() - q["exchange_ms"] / 1000 <= 1.5 and amount(q["fee"]) == 1)
-
-
-def recheck_entry(quote, market):
-    """Rebuild the buy from the most recent ladder and the original recipe before submitting."""
-    side = quote["entry"]["side"]
-    book = OrderBookState.from_rest_payload(
-        quote["ticker"], {"orderbook_fp": {s + "_dollars": quote["bids"][s] for s in ("yes", "no")}},
-        received_at_utc=quote["stamp"],
+    return (
+        MARKET.fullmatch(q["ticker"])
+        and ts
+        and start
+        and end
+        and start <= ts <= now < end
+        and end - start == timedelta(minutes=15)
+        and (now - ts).total_seconds() <= 1.5
+        and -0.25 <= now.timestamp() - q["exchange_ms"] / 1000 <= 1.5
+        and amount(q["fee"]) == 1
     )
-    check(book.is_usable and not book.crossed_book and not book.invalid_levels_count)
-    row = dict(quote["features"])
-    check(all(type(v) in (int, float) and math.isfinite(v) for v in row.values()))
-    ts = parse_utc(quote["stamp"])
-    row.update(sec_elapsed=(ts - parse_utc(market["open_time"])).total_seconds(),
-               sec_to_close=(parse_utc(market["close_time"]) - ts).total_seconds(),
-               yes={"eligible": False}, no={"eligible": False})
-    row[side] = _side_entry_audit(book, side, ORIGINAL.contracts, market["price_ranges"])
-    candidate = _evaluate_spec_entry(ORIGINAL, row)
-    return bool(candidate and candidate[:2] == (side, amount(quote["entry"]["limit"])))
 
 
-def intent(ticker, outcome, count, limit, reason, close, now):
-    """V2 always quotes YES, including the complement for a NO trade."""
-    check(MARKET.fullmatch(ticker) and outcome in ("yes", "no"))
-    check(0 < count <= ORIGINAL.contracts and count == count.quantize(D(".01")))
-    check(0 < limit < 1 and limit == limit.quantize(D(".0001")))
-    sell = reason != "buy"
-    payload = {
-        "ticker": ticker, "client_order_id": str(uuid.uuid4()),
-        "side": "bid" if (outcome == "yes") != sell else "ask",
-        "count": f"{count:.2f}", "price": f"{(limit if outcome == 'yes' else 1-limit):.4f}",
-        "time_in_force": "immediate_or_cancel", "reduce_only": sell,
-        "self_trade_prevention_type": "taker_at_cross", "subaccount": 0,
-    }
-    return {"payload": payload, "outcome": outcome, "limit": str(limit), "reason": reason,
-            "close": close, "at": utc_iso(now)}
-
-
-def exit_plan(q, position, now):
-    bids = [(amount(p), amount(n)) for p,n in q["bids"][position["side"]]]
-    check(all(0 < p < 1 and n > 0 for p,n in bids))
-    check(all(a[0] > b[0] for a,b in zip(bids,bids[1:])))
-    remaining = amount(position["qty"])
-    sale = walk_book_to_sell(bids, remaining)
-    if not sale.fillable_qty:
-        return None
-    proceeds, cost = amount(position["proceeds"]), amount(position["cost"])
-    net = (proceeds + sale.net_cash_usd - cost) / cost
-    deadline = min(parse_utc(position["at"]) + timedelta(seconds=ORIGINAL.max_hold_seconds),
-                   parse_utc(position["close"]) - timedelta(seconds=ORIGINAL.close_buffer_seconds))
-    if position.get("exit_trigger") in ("loss", "time"):
-        reason = position["exit_trigger"]
-    elif sale.fully_fillable and net >= ORIGINAL.target_roi:
-        reason = "target"
-    elif sale.fully_fillable and net <= ORIGINAL.loss_stop_net_roi:
-        reason = "loss"
-    elif now >= deadline:
-        reason = "time"
-    else:
-        return None
-    return intent(q["ticker"], position["side"], remaining, sale.worst_fill_price, reason, q["close"], now)
-
-
-class Desk:
-    def __init__(self, home: Path, feed: Path, client: Exchange | None = None, clock=utc_now):
+class Desk(Ledger):
+    def __init__(self, home, feed, client=None, clock=utc_now):
         self.lock = threading.RLock()
+        self.writer = threading.Lock()
         self.home, self.feed, self.clock = home, feed, clock
-        self.db = sqlite3.connect(home / "ledger.sqlite3", check_same_thread=False)
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
-        self.db.execute("CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
-        row = self.db.execute("SELECT body FROM account WHERE id=1").fetchone()
-        self.s = json.loads(row[0]) if row else dict(
-            running=False, funded=False, cash="0", position=None, pending=None, last_market=None,
-            net="0", fees="0", trades=0, wins=0, owner_key=None, since=None,
-        )
         self.client = client
-        self.s.setdefault("exits_only", False)
-        self.status = "Stopped. No new orders."
-        self.balance = None
-        self.next_check = 0.0
-        self.generation = 0
-        if not client and (home/"connection.json").exists():
-            record = json.loads((home/"connection.json").read_text())
+        if not client and (home / "connection.json").exists():
+            record = json.loads((home / "connection.json").read_text())
             self.client = Exchange(record["id"], record["pem"].encode())
-        if self.s["owner_key"]:
-            check(self.client and self.client.key_id == self.s["owner_key"], "Use the original account key.")
-        if self.s["running"]:
-            self.status = "Checking the price feed."
+        self.load()
+        self.balance = None
+        self.heartbeat = None
+        self.cursor = 0
+        self.due = dict.fromkeys(SLOTS, 0)
 
-    def _save(self, state, event):
-        with self.db:
-            self.db.execute("INSERT OR REPLACE INTO account VALUES(1,?)", (json.dumps(state),))
-            self.db.execute("INSERT INTO history(body) VALUES(?)", (json.dumps({"time":utc_iso(self.clock()), **event}),))
-        self.s = state
-
-    def view(self):
-        with self.lock:
-            public = {k:v for k,v in self.s.items() if k not in ("pending","owner_key")}
-            pending = self.s["pending"]
-            pos = self.s["position"]
-            return {**public, "pending": bool(self.s["pending"]), "connected": self.client is not None,
-                    "order_ref": pending["payload"]["client_order_id"] if pending else None,
-                    "receipt": pending.get("order_id") if pending else None,
-                    "pending_at": pending["at"] if pending else None,
-                    "pending_ticker": pending["payload"]["ticker"] if pending else None,
-                    "exposure": max(D(0),amount(pos["cost"])-amount(pos["proceeds"])) if pos else D(0),
-                    "status": self.status, "balance": self.balance,
-                    "history":[json.loads(r[0]) for r in self.db.execute("SELECT body FROM history ORDER BY id DESC LIMIT 12")]}
-
-    def connect(self, key_id, pem):
-        with self.lock:
-            check(not self.s["running"] and not self.s["pending"] and not self.s["funded"],
-                  "The funded recipe is linked to its original account.")
-            api = Exchange(key_id, pem)
-            balance = api.balance()
-            tmp = self.home/"connection.tmp"
-            tmp.write_text(json.dumps(dict(id=key_id,pem=pem.decode())))
-            tmp.chmod(0o600)
-            tmp.replace(self.home/"connection.json")
-            self.client, self.balance = api, str(balance)
-            self.status = "Connected. Trading is stopped."
-
-    def control(self, action, *, reference=None, receipt=None):
-        if action == "recheck":
-            check(reference, "Refresh and select a pending order.")
-            return self.reconcile(reference, receipt)
-        if action == "refresh":
-            with self.lock:
-                client, baseline = self.client, self.s
-                check(client is not None, "Connect a trading key first.")
-            balance = str(client.balance())
-            with self.lock:
-                if self.s is baseline and self.client is client:
-                    self.balance = balance
-            return
-        with self.lock:
-            if action == "stop":
-                self._save({**self.s,"running":False,"exits_only":False}, {"action":"Stopped"})
-                self.generation += 1
-                self.status = "Stopped. Check Kalshi for any position you still own."
-                return
-            check(self.client is not None, "Connect a trading key first.")
-            if action == "pause_buys":
-                check(self.s["running"] and (self.s["position"] or self.s["pending"]))
-                self._save({**self.s,"exits_only":True}, {"action":"Paused buys. Managing this trade only."})
-                self.generation += 1
-                self.status = "No new purchases. Managing the current trade until it finishes."
-                return
-            if action == "resume_sales":
-                pos = self.s["position"]
-                check(not self.s["running"] and not self.s["pending"] and pos and pos["ticker"] == reference,
-                      "Refresh and check the open trade before resuming sales.")
-                check(self.clock() < parse_utc(pos["close"]), "This round has ended. Waiting for the result.")
-                self._save({**self.s, "running":True, "exits_only":True},
-                           {"action":"Resumed sales only", "ticker":reference})
-                self.generation += 1
-                self.next_check = 0
-                self.status = "Managing this trade only. No new purchases."
-                return
-            if action == "sync_close":
-                pos = self.s["position"]
-                check(not self.s["running"] and not self.s["pending"] and pos and pos["ticker"] == reference,
-                      "Stop all orders first and check this is the same open trade.")
-                rows = self._recorded(reference)
-                fill = self.client.verified_manual_exit(pos, rows)
-                check(amount(fill["qty"]) == amount(pos["qty"]))
-                proceeds = amount(fill["gross"])-amount(fill["fees"])
-                state = {**self.s, "cash":str(amount(self.s["cash"])+proceeds),
-                         "fees":str(amount(self.s["fees"])+amount(fill["fees"])),
-                         "position":{**pos, "proceeds":str(amount(pos["proceeds"])+proceeds)}}
-                self.finish(state)
-                self._save(state, {"action":"Verified outside sale","ticker":reference, **fill})
-                self.balance = None
-                self.status = "Sale verified with Kalshi. Trading is still stopped."
-                return
-            check(action == "start" and not self.s["running"] and not self.s["pending"],
-                  "Wait for the current order check to finish.")
-            check(fresh(self.read_quote(),self.clock()), "Waiting for a fresh price. Try again shortly.")
-            self.balance = str(self.client.balance())
-            first = not self.s["funded"]
-            if first:
-                check(D(self.balance) >= 100, "Add funds on Kalshi first. This recipe needs $100 available.")
-            state = {**self.s,"running":True,"exits_only":False,"funded":True,"owner_key":self.client.key_id,
-                     "cash":"100" if first else self.s["cash"],"since":utc_iso(self.clock())}
-            self._save(state, {"action":"Started with $100" if first else "Resumed with the remaining cash"})
-            self.generation += 1
-            self.status = "Watching for the original Quiet Theta signal."
+    def worker_ok(self):
+        return not hasattr(self, "worker") or (
+            self.worker.is_alive() and (self.heartbeat is None or time.monotonic() - self.heartbeat < 45)
+        )
 
     def read_quote(self):
         try:
             return json.loads(self.feed.read_bytes())
         except (OSError, ValueError):
-            raise FeedUnavailable("Waiting for a readable price. No orders until a fresh price arrives.") from None
+            raise FeedUnavailable("Waiting for a fresh price.") from None
 
-    def _recorded(self, ticker):
-        return [json.loads(row[0]) for row in self.db.execute(
-            "SELECT body FROM history WHERE json_extract(body,'$.ticker')=? "
-            "AND json_extract(body,'$.action') IN ('Bought','Sold')", (ticker,))]
-
-    def reconcile(self, reference=None, receipt=None):
-        # _save always replaces the state. An overlapping stop, receipt check or
-        # settlement therefore invalidates an outstanding read without delaying Stop.
+    def connect(self, key_id, pem):
+        api = Exchange(key_id, pem)
+        balance = api.balance()
         with self.lock:
-            baseline = self.s
-            pending = deepcopy(baseline["pending"])
+            check(
+                not any(s["owner_key"] or s["funded"] or s["pending"] for s in self.slots.values()),
+                "This desk is linked to its original account.",
+            )
+            tmp = self.home / "connection.tmp"
+            tmp.write_text(json.dumps(dict(id=key_id, pem=pem.decode())))
+            tmp.chmod(0o600)
+            tmp.replace(self.home / "connection.json")
+            self.client, self.balance = api, str(balance)
+            self.version += 1
+
+    def control(
+        self,
+        action,
+        *,
+        slot=1,
+        reference=None,
+        receipt=None,
+        recipe=None,
+        quantity=None,
+        budget=None,
+        revision=None,
+        cap=None,
+    ):
+        check(slot in SLOTS)
+        if action == "recheck":
+            check(reference, "Refresh and select a pending order.")
+            with self.writer:
+                return self.reconcile(slot, reference, receipt)
+        if action == "sync_close":
+            with self.writer:
+                return self.manual(slot, reference)
+        with self.lock:
+            state = self.slots[slot]
+            if action in ("stop", "stop_all"):
+                items = SLOTS if action == "stop_all" else (slot,)
+                self.commit(
+                    [
+                        ({**self.slots[i], "running": False, "exits_only": False}, {"action": "Stopped"})
+                        for i in items
+                    ]
+                )
+                for i in items:
+                    self.statuses[i] = "Stopped. Check Kalshi for any position you still own."
+                return
+            if action == "cap":
+                check(revision is None or revision == self.cap_rev, "The limit changed. Review it first.")
+                check(
+                    cap is None or (cap.is_finite() and 0 < cap <= 999999999),
+                    "Choose a positive limit or leave it blank.",
+                )
+                self.commit([], new_cap=True, cap=str(cap) if cap else None)
+                return
+            if revision is not None:
+                check(state["rev"] == revision, "This slot changed. Check the latest details and try again.")
+            client, version = self.client, self.version
+            check(client is not None, "Connect a trading key first.")
+            pos = state["position"]
+            if action == "pause_buys":
+                check(state["running"] and (pos or state["pending"]))
+                self.save({**state, "exits_only": True}, {"action": "Paused buys"})
+                self.statuses[slot] = "Managing this trade only. No new purchases."
+                return
+            if action == "resume_sales":
+                check(self.worker_ok(), "Order worker unavailable. Check Kalshi.")
+                check(
+                    not state["running"] and not state["pending"] and pos and pos["ticker"] == reference,
+                    "Refresh and check the open trade before resuming sales.",
+                )
+                check(self.clock() < parse_utc(pos["close"]), "Waiting for settlement.")
+                self.save(
+                    {**state, "running": True, "exits_only": True},
+                    {"action": "Resumed exits only", "ticker": reference},
+                )
+                self.statuses[slot] = "Managing this trade only."
+                self.due[slot] = 0
+                return
+            if action != "refresh":
+                check(
+                    not state["running"] and not state["pending"] and not pos,
+                    "Finish the current trade before changing this slot.",
+                )
+                if action == "release":
+                    check(state["funded"])
+                    self.save(
+                        {
+                            **state,
+                            "funded": False,
+                            "cash": "0",
+                            "budget": "0",
+                            "basis": str(-D(state["net"])),
+                        },
+                        {"action": "Released allocation", "amount": state["cash"]},
+                    )
+                    self.statuses[slot] = "Allocation released. No funds moved."
+                    return
+                check(action == "start")
+                check(self.worker_ok(), "Order worker unavailable. Check Kalshi.")
+                key = recipe or state["recipe"]
+                check(key in RECIPES, "Select a live recipe.")
+                size = state["quantity"] if quantity is None else quantity
+                check(type(size) is int and 1 <= size <= 100, "Choose 1 to 100 contracts.")
+                first = not state["funded"]
+                if first:
+                    check(budget is not None or revision is None, "Enter the new budget.")
+                    cash = amount("100" if budget is None else budget)
+                    check(0 < cash <= 999999999 and cash == cash.quantize(D(".01")), "Check the slot budget.")
+                else:
+                    check(budget is None, "Release the old allocation before assigning new cash.")
+                    cash = amount(state["cash"], signed=True)
+                    check(cash > 0, "No cash left. Release the allocation before starting again.")
+        available = client.balance()
+        with self.lock:
+            check(
+                version == self.version and client is self.client, "Account changed. Review the latest state."
+            )
+            self.balance = str(available)
+            if action == "refresh":
+                return
+            check(fresh(self.read_quote(), self.clock()), "Waiting for a fresh price. Try again shortly.")
+            others = sum(
+                max(D(0), amount(s["cash"], signed=True)) for i, s in self.slots.items() if i != slot
+            )
+            check(available >= cash + others, "Not enough available cash for these combined allocations.")
+            next_state = dict(
+                state,
+                running=True,
+                exits_only=False,
+                funded=True,
+                owner_key=client.key_id,
+                recipe=key,
+                quantity=size,
+                cash=str(cash),
+                since=utc_iso(self.clock()),
+            )
+            if first:
+                next_state.update(budget=str(cash), basis=str(cash - D(state["net"])))
+            self.save(
+                next_state, {"action": "Started" if first else "Resumed", "amount": str(cash), "qty": size}
+            )
+            self.statuses[slot] = "Watching for a qualifying price."
+            self.due[slot] = 0
+
+    def manual(self, slot, ticker):
+        with self.lock:
+            positions = self.positions(ticker)
+            check(
+                slot in positions
+                and not self.busy(ticker)
+                and all(not self.slots[i]["running"] for i in positions),
+                "Stop all slots holding this round before verifying a full outside sale.",
+            )
+            pos, rows, version = self.aggregate(ticker), self.recorded(ticker), self.version
+        fill = self.client.verified_manual_exit(pos, rows)
+        check(amount(fill["qty"]) == amount(pos["qty"]))
+        fees, gross = split(amount(fill["fees"]), positions), split(amount(fill["gross"]), positions)
+        with self.lock:
+            check(self.version == version, "Account changed. Check the sale again.")
+            changes = []
+            for i, p in positions.items():
+                state = self.slots[i]
+                proceeds = gross[i] - fees[i]
+                updated = dict(
+                    state,
+                    cash=str(amount(state["cash"], signed=True) + proceeds),
+                    fees=str(amount(state["fees"]) + fees[i]),
+                    position=dict(p, proceeds=str(amount(p["proceeds"], signed=True) + proceeds)),
+                )
+                changes.append(
+                    (
+                        updated,
+                        dict(
+                            action="Verified outside sale",
+                            side=p["side"],
+                            qty=p["qty"],
+                            orders=fill.get("orders", []) if i == next(iter(positions)) else [],
+                            ticker=ticker,
+                            net=finish(updated),
+                            gross=str(gross[i]),
+                            fees=str(fees[i]),
+                            order_ids=fill["order_ids"],
+                        ),
+                    )
+                )
+            self.commit(changes)
+            self.balance = None
+            for i in positions:
+                self.statuses[i] = "Sale verified. Trading is still stopped."
+
+    def reconcile(self, slot=1, reference=None, receipt=None):
+        with self.lock:
+            state = self.slots[slot]
+            pending = deepcopy(state["pending"])
             if reference is not None:
-                check(pending and pending["payload"]["client_order_id"] == reference,
-                      "That order is no longer pending. Refresh to see its status.")
+                check(
+                    pending and pending["payload"]["client_order_id"] == reference,
+                    "That order is no longer pending.",
+                )
             if not pending:
                 return
             if receipt:
-                check(not pending.get("order_id"), "This order already has a receipt.")
+                check(not pending.get("order_id"))
                 pending["order_id"] = receipt.strip()
-            pos = baseline["position"]
-            closed_exit = (pos and pending["reason"] != "buy" and not pending.get("order_id")
-                           and self.clock() >= parse_utc(pos["close"]))
-            if closed_exit:
-                recorded = self._recorded(pos["ticker"])
+            ticker = pending["payload"]["ticker"]
+            closed_exit = (
+                state["position"]
+                and pending["reason"] != "buy"
+                and not pending.get("order_id")
+                and self.clock() >= parse_utc(pending["close"])
+            )
+            closed_buy = (
+                pending["reason"] == "buy"
+                and not pending.get("order_id")
+                and self.clock() >= parse_utc(pending["close"])
+            )
+            if closed_exit or closed_buy:
+                aggregate = self.aggregate(ticker) if self.positions(ticker) else None
+                rows = self.recorded(ticker)
         fill = self.client.resolve(pending)
+        missing_buy = (
+            fill is None and closed_buy and self.client.verified_unsent_buy(aggregate, pending, rows)
+        )
         payout = None
         if fill is None and closed_exit:
-            payout = self.client.verified_unsent_exit(pos, pending, recorded)
+            payout = self.client.verified_unsent_exit(aggregate, pending, rows)
         with self.lock:
-            if self.s is not baseline:
+            if self.slots[slot] is not state:
                 return
-            if payout is not None:
-                self._apply_settlement(baseline, payout, missing=pending)
+            if missing_buy:
+                self.save(
+                    dict(state, pending=None, running=False, exits_only=False),
+                    dict(
+                        action="Verified no purchase after settlement. Stopped.",
+                        ticker=ticker,
+                        client_order_id=pending["payload"]["client_order_id"],
+                    ),
+                )
+                self.statuses[slot] = "No purchase confirmed after settlement. Trading stopped."
+            elif payout is not None:
+                self.settle(ticker, payout, missing=pending)
             elif fill and fill.get("waiting"):
-                if not baseline["pending"].get("order_id"):
-                    verified = {**pending, "order_id":fill["order_id"]}
-                    self._save({**baseline, "pending":verified}, {"action":"Matched receipt",
-                               "ticker":pending["payload"]["ticker"], "order_id":fill["order_id"]})
-                self.status = "Receipt matched. Waiting for the complete fill record."
+                if not state["pending"].get("order_id"):
+                    self.save(
+                        dict(state, pending=dict(pending, order_id=fill["order_id"])),
+                        dict(action="Matched receipt", ticker=ticker, order_id=fill["order_id"]),
+                    )
+                self.statuses[slot] = "Waiting for complete fills."
+            elif fill is None:
+                self.statuses[slot] = "Awaiting confirmation. This order will not be sent again."
             else:
-                self._apply_fill(baseline, fill)
+                self.apply_fill(state, fill)
+                self.due[slot] = 0
 
-    def _apply_fill(self, state, fill):
+    def apply_fill(self, state, fill):
         pending = state["pending"]
-        if fill is None:
-            self.status = "Awaiting a confirmed order result. Check Kalshi. This order will not be sent again."
-            return
-        n, gross, fees = (amount(fill[k]) for k in ("qty","gross","fees"))
+        n, gross, fees = (amount(fill[k]) for k in ("qty", "gross", "fees"))
         ticker = pending["payload"]["ticker"]
-        changed = {**state,"pending":None,"fees":str(amount(state["fees"])+fees)}
-        action = "No contracts filled"
+        check(n <= amount(pending["payload"]["count"]) and (n or not (fees or gross)))
+        changed = dict(state, pending=None, fees=str(amount(state["fees"]) + fees))
+        event = dict(action="No contracts filled", ticker=ticker, side=pending["outcome"], **fill)
         if n:
             if pending["reason"] == "buy":
                 debit = gross + fees
-                check(debit <= amount(state["cash"]) and not state["position"])
-                changed["cash"] = str(amount(state["cash"])-debit)
-                changed["position"] = dict(ticker=ticker, side=pending["outcome"], qty=str(n), cost=str(debit),
-                                           proceeds="0", at=pending["at"], close=pending["close"])
-                action = "Bought"
+                # The authenticated fill is authoritative even if its final fees
+                # exceeded the reservation. Carry the shortfall in this slot alone.
+                check(not state["position"])
+                changed["cash"] = str(amount(state["cash"], signed=True) - debit)
+                changed["position"] = dict(
+                    ticker=ticker,
+                    side=pending["outcome"],
+                    qty=str(n),
+                    cost=str(debit),
+                    proceeds="0",
+                    at=pending["at"],
+                    close=pending["close"],
+                )
+                event["action"] = "Bought"
             else:
                 pos = state["position"]
                 check(pos and pos["ticker"] == ticker and n <= amount(pos["qty"]))
-                left = amount(pos["qty"])-n
-                changed["cash"] = str(amount(state["cash"])+gross-fees)
-                changed["position"] = {**pos, "qty":str(left), "exit_trigger":pending["reason"],
-                                       "proceeds":str(amount(pos["proceeds"])+gross-fees)}
-                action = "Sold"
+                left = amount(pos["qty"]) - n
+                changed["cash"] = str(amount(state["cash"], signed=True) + gross - fees)
+                changed["position"] = dict(
+                    pos,
+                    qty=str(left),
+                    exit_trigger=pending["reason"],
+                    proceeds=str(amount(pos["proceeds"], signed=True) + gross - fees),
+                )
+                event["action"] = "Sold"
                 if left == 0:
-                    self.finish(changed)
+                    event["net"] = finish(changed)
         if changed["exits_only"] and not changed["position"]:
             changed.update(exits_only=False, running=False)
-        self._save(changed, {"action":action, "ticker":ticker,"side":pending["outcome"],**fill})
-        self.status = action + "."
+        self.save(changed, event)
+        self.statuses[state["slot"]] = event["action"] + "."
         self.balance = None
 
-    @staticmethod
-    def finish(state):
-        pos = state["position"]
-        gain = amount(pos["proceeds"])-amount(pos["cost"])
-        state.update(position=None, net=str(D(state["net"])+gain), trades=state["trades"]+1,
-                     wins=state["wins"]+int(gain>0))
-        if state.get("exits_only"):
-            state.update(exits_only=False, running=False)
-        check(amount(state["cash"]) == 100 + D(state["net"]))
-
-    def _apply_settlement(self, state, payout, *, missing=None):
-        pos = state["position"]
-        if payout is None:
-            self.status = "Waiting for Kalshi to confirm the result."
-            return
-        changed = {**state, "cash":str(amount(state["cash"])+payout),
-                   "position":{**pos,"proceeds":str(amount(pos["proceeds"])+payout)}}
-        self.finish(changed)
-        event = {"action":"Kalshi settled the round", "ticker":pos["ticker"], "gross":str(payout)}
-        if missing:
-            changed.update(pending=None, running=False, exits_only=False)
-            event.update(action="Verified settlement without a sale. Stopped.",
-                         client_order_id=missing["payload"]["client_order_id"], quantity=pos["qty"])
-            self.generation += 1
-        self._save(changed, event)
+    def settle(self, ticker, payout, missing=None):
+        positions = self.positions(ticker)
+        check(payout == 0 or payout == amount(self.aggregate(ticker)["qty"]))
+        changes = []
+        for i, pos in positions.items():
+            state = self.slots[i]
+            credit = amount(pos["qty"]) if payout else D(0)
+            changed = dict(
+                state,
+                cash=str(amount(state["cash"], signed=True) + credit),
+                position=dict(pos, proceeds=str(amount(pos["proceeds"], signed=True) + credit)),
+            )
+            event = dict(
+                action="Kalshi settled the round",
+                ticker=ticker,
+                side=pos["side"],
+                qty=pos["qty"],
+                gross=str(credit),
+                net=finish(changed),
+            )
+            if missing and state["pending"]:
+                check(state["pending"] == missing)
+                changed.update(pending=None, running=False, exits_only=False)
+                event.update(
+                    action="Verified settlement without a sale. Stopped.",
+                    client_order_id=missing["payload"]["client_order_id"],
+                    quantity=pos["qty"],
+                )
+            changes.append((changed, event))
+        self.commit(changes)
         self.balance = None
-        self.status = "Settlement verified. Trading stopped." if missing else "Kalshi confirmed the result."
+        for i in positions:
+            self.statuses[i] = "Settlement verified."
 
-    def _notice(self, state, text):
+    def notice(self, state, message):
         with self.lock:
-            if self.s is state:
-                self.status = text
+            if self.slots[state["slot"]] is state:
+                self.statuses[state["slot"]] = message
 
-    def step(self):
+    def _attempt(self, slot):
         with self.lock:
-            state, generation = self.s, self.generation
-            now = self.clock()
-        if state["pending"]:
-            self.next_check = time.monotonic()+2
-            self.reconcile()
-            return
-        pos = state["position"]
-        if pos and now >= parse_utc(pos["close"]):
-            self.next_check = time.monotonic()+10
-            payout = self.client.settlement(pos)
+            state, version = self.slots[slot], self.version
+            pos, now = state["position"], self.clock()
+            if state["pending"]:
+                self.due[slot] = time.monotonic() + 2
+                pending = True
+            else:
+                pending = False
+            if not pending and pos and now >= parse_utc(pos["close"]):
+                if self.busy(pos["ticker"]):
+                    return False
+                aggregate = self.aggregate(pos["ticker"])
+            else:
+                aggregate = None
+        if pending:
+            self.reconcile(slot)
+            return True
+        if aggregate:
+            payout = self.client.settlement(aggregate)
             with self.lock:
-                if self.s is state:
-                    self._apply_settlement(state, payout)
-            return
+                if self.version == version:
+                    if payout is None:
+                        for i in self.positions(pos["ticker"]):
+                            self.due[i] = time.monotonic() + 5
+                            self.statuses[i] = "Waiting for settlement."
+                    else:
+                        self.settle(pos["ticker"], payout)
+            return True
         if not state["running"] or (state["exits_only"] and not pos):
-            return
-        quote = self.read_quote()
-        if not fresh(quote, now) or parse_utc(quote["stamp"]) < parse_utc(state["since"]):
-            self._notice(state, "Waiting for a fresh price.")
-            return
-        ticker = quote["ticker"]
-        if pos:
-            if pos["ticker"] != ticker or pos["close"] != quote["close"]:
-                self._notice(state, "Waiting for the current position to finish.")
-                return
-            req = exit_plan(quote, pos, now)
-            if not req:
-                self._notice(state, "Holding. Watching for a sale price or a time limit.")
-                return
-            expected = amount(pos["qty"]) * (1 if pos["side"] == "yes" else -1)
-        else:
-            if state["last_market"] == ticker:
-                self._notice(state, "This round is done. Waiting for the next one.")
-                return
-            candidate = quote["entry"]
-            elapsed = (now - parse_utc(quote["open"])).total_seconds()
-            left = (parse_utc(quote["close"])-now).total_seconds()
-            if (not candidate or elapsed < ORIGINAL.min_seconds_elapsed or left < ORIGINAL.min_seconds_to_close):
-                self._notice(state, "Waiting for a calm market in minutes 3–14.")
-                return
-            side, limit = candidate["side"], amount(candidate["limit"])
-            check(side in ("yes","no") and D(str(ORIGINAL.min_ask)) <= limit < 1)
-            # Reserve the worst allowed debit and a cent for rounding over fractional matches.
-            needed = net_buy_cost(limit, ORIGINAL.contracts) + D(".01")
-            if needed > amount(state["cash"]):
-                self._notice(state, "The remaining budget cannot pay for 100 contracts at this price.")
-                return
-            self.next_check = time.monotonic()+1.1
-            available = self.client.balance()
-            if available < needed:
-                self._notice(state, "There is too little cash available on Kalshi.")
-                return
-            market = self.client.market(ticker)
-            check(parse_utc(market["close_time"]) == parse_utc(quote["close"]) and
-                  parse_utc(market["open_time"]) == parse_utc(quote["open"]))
-            check(snap_price_to_grid(limit,market["price_ranges"]))
-            req = intent(ticker,side,ORIGINAL.contracts,limit,"buy",quote["close"],now)
-            expected = D(0)
-
-        self.client.check_position(ticker,expected)
+            return False
+        q = self.read_quote()
+        if not fresh(q, now) or parse_utc(q["stamp"]) < parse_utc(state["since"]):
+            self.notice(state, "Waiting for a fresh price.")
+            return False
+        ticker = q["ticker"]
+        recipe = RECIPES[state["recipe"]]
+        quantity = D(state["quantity"])
         with self.lock:
-            if self.s is not state or generation != self.generation or not self.s["running"]:
-                return
-            # Discard a signal that disappeared during the account checks.
-            latest, now = self.read_quote(), self.clock()
-            if (not fresh(latest,now) or latest["ticker"] != ticker or latest["close"] != quote["close"]
-                    or latest["open"] != quote["open"] or parse_utc(latest["stamp"]) < parse_utc(quote["stamp"])):
-                return
+            if self.version != version:
+                return False
+            if self.busy(ticker):
+                self.statuses[slot] = "Waiting for another order in this round."
+                return False
+            held = self.aggregate(ticker) if self.positions(ticker) else None
+            expected = amount(held["qty"]) * (1 if held["side"] == "yes" else -1) if held else D(0)
             if pos:
-                updated = exit_plan(latest,pos,now)
-                if not updated:
-                    return
-                req = updated
-            elif (latest["entry"] != candidate or
-                  (parse_utc(latest["close"])-now).total_seconds() < ORIGINAL.min_seconds_to_close
-                  or not recheck_entry(latest,market)):
-                return
-            req["at"] = utc_iso(now)
-            self._save({**self.s, "pending":req, "last_market":ticker},
-                       {"action":"Sending order", "ticker":ticker,"request":req})
-            self.next_check = time.monotonic()+.5
+                if pos["ticker"] != ticker or pos["close"] != q["close"]:
+                    return False
+                if not exit_plan(q, pos, now, recipe.key):
+                    self.statuses[slot] = "Holding to settlement." if recipe.hold else "Watching for an exit."
+                    return False
+            else:
+                if state["last_market"] == ticker:
+                    self.statuses[slot] = "This round is done. Waiting for the next one."
+                    return False
+                signal = candidate(q, recipe, quantity)
+                if not signal:
+                    self.statuses[slot] = "Watching for an entry."
+                    return False
+                side, limit = signal
+                rows = self.recorded(ticker)
+                if (held and held["side"] != side) or any(r["side"] != side for r in rows):
+                    self.statuses[slot] = "Opposite signal. This round already traded the other side."
+                    return False
+                # At most 100 sub-fills per whole contract at 0.01 quantity precision.
+                # Allow one microdollar each plus a cent of balance alignment.
+                needed = net_buy_cost(limit, quantity) + D(".01") + quantity * D(".0001")
+                if needed > amount(state["cash"], signed=True):
+                    self.statuses[slot] = "Not enough slot cash for this size."
+                    return False
+                if self.cap and self.spent(ticker) + needed > D(self.cap):
+                    self.statuses[slot] = "Combined round limit reached."
+                    return False
+                allocated = sum(max(D(0), amount(s["cash"], signed=True)) for s in self.slots.values())
+        if not pos:
+            self.due[slot] = time.monotonic() + 1
+            if self.client.balance() < allocated:
+                self.notice(state, "Combined slot cash exceeds available funds. Check balance.")
+                return False
+            market = self.client.market(ticker)
+            check(
+                parse_utc(market["close_time"]) == parse_utc(q["close"])
+                and parse_utc(market["open_time"]) == parse_utc(q["open"])
+            )
+        if not pos and rows and not held:
+            # A previous slot finished before this entry. Verify the entire flat round.
+            check(not self.client._remaining_fills(dict(qty="0", ticker=ticker, side=side), rows))
+        else:
+            self.client.check_position(ticker, expected)
+        with self.lock:
+            if self.version != version or self.slots[slot] is not state:
+                return False
+            latest, now = self.read_quote(), self.clock()
+            if (
+                not fresh(latest, now)
+                or latest["ticker"] != ticker
+                or latest["close"] != q["close"]
+                or latest["open"] != q["open"]
+                or parse_utc(latest["stamp"]) < parse_utc(q["stamp"])
+            ):
+                return False
+            if pos:
+                req = exit_plan(latest, pos, now, recipe.key)
+                if not req:
+                    return False
+            else:
+                if (
+                    parse_utc(latest["close"]) - now
+                ).total_seconds() < recipe.entry.min_seconds_to_close or candidate(
+                    latest, recipe, quantity, market["price_ranges"]
+                ) != signal:
+                    return False
+                req = intent(ticker, side, quantity, limit, "buy", q["close"], now)
+                req["reserve"] = str(needed)
+            self.save(
+                dict(state, pending=req, last_market=ticker),
+                dict(action="Sending order", ticker=ticker, request=req),
+            )
+            self.due[slot] = time.monotonic() + 0.25
             try:
                 result = self.client.submit(req["payload"])
-            except httpx.HTTPStatusError as exc:
-                # A conflict, timeout or server error can have an unknown outcome.
-                if exc.response.status_code in (400,401,403,404,422):
-                    self._save({**self.s,"pending":None,"running":False,"exits_only":False},
-                               {"action":"Order rejected. Stopped.","ticker":ticker,"code":exc.response.status_code})
-                    self.status = "Kalshi rejected the order. Check your account and key permissions."
-                    return
+            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # Connection setup failed before any request, or the server explicitly rejected it.
+                code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "connection"
+                if code in ("connection", 400, 401, 403, 404, 422, 429):
+                    self.save(
+                        dict(self.slots[slot], pending=None, running=False, exits_only=False),
+                        dict(action="Order rejected. Stopped.", ticker=ticker, code=code),
+                    )
+                    self.statuses[slot] = f"Order not accepted ({code}). Slot stopped. Check Kalshi."
+                    return True
                 raise
-            check(result.get("client_order_id",req["payload"]["client_order_id"]) == req["payload"]["client_order_id"])
-            check(amount(result["remaining_count"]) == 0 and result["order_id"])
-            self._save({**self.s,"pending":{**req,"order_id":result["order_id"]}},
-                       {"action":"Checking fills", "ticker":ticker,"order_id":result["order_id"]})
-            self.status = "Checking the order with Kalshi."
+            check(
+                result.get("client_order_id", req["payload"]["client_order_id"])
+                == req["payload"]["client_order_id"]
+            )
+            check(result["order_id"])
+            self.save(
+                dict(self.slots[slot], pending=dict(req, order_id=result["order_id"])),
+                dict(action="Checking fills", ticker=ticker, order_id=result["order_id"]),
+            )
+            check(amount(result["remaining_count"]) == 0)
+            self.statuses[slot] = "Checking fills."
+            return True
+
+    def step(self, *, scheduled=False):
+        # One exchange write at a time. Prefer outstanding receipts, then sales,
+        # then new entries. Rotate ties so a busy slot cannot starve the others.
+        with self.writer:
+            with self.lock:
+                order = SLOTS[self.cursor :] + SLOTS[: self.cursor]
+                work = sorted(
+                    order, key=lambda i: (not self.slots[i]["pending"], not self.slots[i]["position"])
+                )
+            for i in work:
+                if scheduled and self.due[i] > time.monotonic():
+                    continue
+                self.cursor = i % len(SLOTS)
+                try:
+                    if self._attempt(i):
+                        return
+                except Exception as exc:
+                    if not scheduled:
+                        raise
+                    with self.lock:
+                        state = self.slots[i]
+                        if isinstance(exc, FeedUnavailable):
+                            self.statuses[i] = str(exc)
+                            self.due[i] = time.monotonic() + 0.25
+                        elif isinstance(exc, (httpx.HTTPError, OSError)):
+                            self.statuses[i] = (
+                                "Checking an unconfirmed order. No repeat order."
+                                if state["pending"]
+                                else "Connection interrupted. Waiting for Kalshi."
+                            )
+                            self.due[i] = time.monotonic() + 3
+                        else:
+                            self.statuses[i] = (
+                                str(exc) if isinstance(exc, Review) else "Could not verify exchange data."
+                            )
+                            self.due[i] = time.monotonic() + 10
+                            if state["running"]:
+                                self.save(
+                                    dict(state, running=False, exits_only=False),
+                                    dict(action="Stopped for review", reason=self.statuses[i]),
+                                )
+                    return
 
     def tick(self):
-        with self.lock:
-            generation = self.generation
-        try:
-            self.step()
-        except Exception as exc:
-            with self.lock:
-                if self.generation != generation:
-                    return
-                if isinstance(exc, FeedUnavailable):
-                    self.status = str(exc)
-                    self.next_check = time.monotonic()+.25
-                    return
-                if isinstance(exc, (httpx.HTTPError, OSError)):
-                    self.status = ("Order not yet confirmed. Checking with Kalshi. No repeat order." if self.s["pending"]
-                                   else "Connection interrupted. Waiting for Kalshi.")
-                    self.next_check = time.monotonic()+5
-                    return
-                self.status = str(exc) if isinstance(exc,Review) else "Stopped. Could not verify exchange data."
-                self.next_check = time.monotonic()+10
-                if self.s["running"]:
-                    self._save({**self.s,"running":False,"exits_only":False},{"action":"Stopped for review"})
+        self.step(scheduled=True)
 
     def run(self):
         while True:
-            time.sleep(.15)
-            if time.monotonic() >= self.next_check:
-                self.tick()
+            time.sleep(0.15)
+            self.heartbeat = time.monotonic()
+            self.tick()

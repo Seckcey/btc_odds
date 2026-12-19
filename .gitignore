@@ -40,3 +40,7 @@ branding/
 
 # Local model audit reports (may reference internal host aliases)
 APEX_ODDS_REVIEW_*.md
+
+# Never package operator key exports or local review artifacts.
+kalshi_key/
+.reviews/

@@ -178,7 +178,7 @@ class Exchange:
             check(row["order_id"] not in known)
             known[row["order_id"]] = (row["action"], amount(row["qty"]),
                                       amount(row["gross"]), amount(row["fees"]))
-        check(sum(row[0] == "Bought" for row in known.values()) == 1)
+        check(any(row[0] == "Bought" for row in known.values()))
         check(sum((row[1] if row[0] == "Bought" else -row[1]) for row in known.values()) == amount(pos["qty"]))
         actual = {}
         for fill in self.pages("fills", "fills", ticker):
@@ -201,17 +201,48 @@ class Exchange:
         check(actual and all(row[0] == "Sold" for row in actual.values()))
         n, gross, fee = (sum(row[i] for row in actual.values()) for i in (1,2,3))
         check(n == amount(pos["qty"]), "Kalshi has not confirmed a complete sale of the remaining contracts.")
-        return dict(qty=str(n), gross=str(gross), fees=str(fee), order_ids=sorted(actual))
+        orders = [dict(action="Sold", order_id=oid, side=pos["side"], qty=str(row[1]),
+                       gross=str(row[2]), fees=str(row[3])) for oid,row in actual.items()]
+        return dict(qty=str(n), gross=str(gross), fees=str(fee), order_ids=sorted(actual), orders=orders)
 
     def verified_unsent_exit(self, pos, pending, recorded):
         """A settled position can prove that a missing exit sold nothing."""
         req = pending["payload"]
         check(req["ticker"] == pos["ticker"] and req["reduce_only"] is True
               and not pending.get("order_id") and pending["outcome"] == pos["side"]
-              and amount(req["count"]) == amount(pos["qty"]))
+              and 0 < amount(req["count"]) <= amount(pos["qty"]))
         payout = self.settlement(pos)
         if payout is None:
             return None
+        if self._only_recorded_orders(pos, req, recorded):
+            return payout
+
+    def verified_unsent_buy(self, pos, pending, recorded):
+        """Only a finalized binary market and a fully accounted-for portfolio can clear a lost buy."""
+        req = pending["payload"]
+        ticker = req["ticker"]
+        check(MARKET.fullmatch(ticker) and req["reduce_only"] is False
+              and not pending.get("order_id") and pending["reason"] == "buy")
+        market = self.request("/markets/" + ticker)["market"]
+        check(market["ticker"] == ticker and parse_utc(market["close_time"]) == parse_utc(pending["close"]))
+        if (market.get("status") != "finalized" or market.get("result") not in ("yes", "no")
+                or not market.get("settlement_ts")):
+            return False
+        check(parse_utc(market["settlement_ts"]) >= parse_utc(pending["close"]))
+        if pos:
+            check(pos["ticker"] == ticker and pos["side"] == pending["outcome"])
+            payout = self.settlement(pos)
+            if payout is None:
+                return False
+            check(payout == (amount(pos["qty"]) if market["result"] == pos["side"] else 0))
+        else:
+            # There should be no settlement when no contracts went to expiration.
+            if list(self.pages("settlements", "settlements", ticker)):
+                return False
+            pos = dict(ticker=ticker, side=pending["outcome"], qty="0")
+        return self._only_recorded_orders(pos, req, recorded)
+
+    def _only_recorded_orders(self, pos, req, recorded):
         # After settlement a normal position query can omit the closed market.
         # Require the complete terminal order inventory AND the fill history.
         rows = {r["order_id"]: r for r in recorded}
@@ -230,8 +261,13 @@ class Exchange:
             check(row is not None and count == amount(row["qty"]) and count <= amount(order["initial_count_fp"]))
             bid = (row["action"] == "Bought") == (pos["side"] == "yes")
             check(order["book_side"] == ("bid" if bid else "ask"))
-        check(not rows and not self._remaining_fills(pos, recorded))
-        return payout
+        check(not rows)
+        if recorded:
+            check(not self._remaining_fills(pos, recorded))
+        else:
+            self.check_position(pos["ticker"], D(0))
+            check(not list(self.pages("fills", "fills", pos["ticker"])))
+        return True
 
     def settlement(self, pos):
         rows = list(self.pages("settlements", "settlements", pos["ticker"]))
