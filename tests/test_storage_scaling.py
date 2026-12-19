@@ -18,6 +18,34 @@ from kalshi_btc_lab.storage import OperationalStore, RawEventWriter
 from kalshi_btc_lab.time_utils import utc_iso, utc_now
 
 
+def test_batched_recent_trades_match_original_rows_order_and_types(tmp_path):
+    db = OperationalStore(tmp_path / "recent.sqlite3")
+    try:
+        ticker = "KXBTC15M-26DEC190015-15"
+        start = utc_now()
+        assert db.get_recent_trades(ticker, 200) == []
+        db.insert_public_trades([
+            dict(trade_id=f'test "{n}"', ticker=ticker if n % 11 else "other",
+                 created_time=utc_iso(start + timedelta(seconds=n // 4)),
+                 received_at_utc=utc_iso(start + timedelta(seconds=n)),
+                 count_fp="3.00", yes_price_dollars=".1234", no_price_dollars=".8766",
+                 taker_side="no" if n % 2 else None, taker_book_side="ask", is_block_trade=n % 3 == 1)
+            for n in range(256)
+        ])
+        for limit in (0, 1, 25, 199, 200, 201):
+            expected = [dict(row) for row in db._conn.execute(
+                "SELECT * FROM public_trades WHERE ticker = ? ORDER BY created_time DESC LIMIT ?",
+                (ticker, limit),
+            )]
+            actual = db.get_recent_trades(ticker, limit)
+            assert actual == expected
+            assert all(type(v["is_block_trade"]) is int and v["count_fp"] == "3.00" for v in actual)
+        assert db.get_recent_trades("missing", 200) == []
+        assert any(r["ticker"] == "other" for r in db.get_recent_trades(limit=200))
+    finally:
+        db.close()
+
+
 def test_batch_reuses_guard_only_on_owning_thread(tmp_path, monkeypatch):
     from kalshi_btc_lab import storage
 

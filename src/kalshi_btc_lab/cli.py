@@ -245,7 +245,7 @@ def cmd_serve(config: LabConfig) -> int:
     previous_interval = sys.getswitchinterval()
     try:
         if config.credentials_configured:
-            sys.setswitchinterval(min(previous_interval, 0.0005))
+            sys.setswitchinterval(min(previous_interval, 0.0001))
         waitress_serve(app, **waitress_kwargs)
     except (KeyboardInterrupt, SystemExit):
         pass
