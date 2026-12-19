@@ -26,6 +26,7 @@ from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
 from .replay import get_cached_or_run_replay
+from .round_view import round_snapshot
 from .storage import OperationalStore
 from .time_utils import format_local, parse_utc, utc_iso, utc_now
 from .walk_forward import get_cached_or_run_walk_forward
@@ -104,6 +105,64 @@ LOGIN_HTML = (
 """
 )
 
+ROUND_TILE = """
+<article id="round-tile" aria-labelledby="round-name" data-zone="{{ round_zone }}">
+  <header class="round-top">
+    <div class="round-heading">
+      <span class="coin" aria-hidden="true">₿</span>
+      <div><h2 id="round-name">Kalshi · Bitcoin 15m</h2><div id="round-period">Looking for the current round…</div></div>
+    </div>
+    <div class="round-actions">
+      <span id="round-state" role="status">Connecting</span>
+      <span class="round-clock"><span id="round-clock">--:--</span> left</span>
+      {% if not standalone %}
+      <a id="round-pop" href="/round" target="apex-round" title="Open this round in a separate window">
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6">
+          <path d="M9 2h5v5 M14 2 7 9 M6 3H2v11h11v-4"/>
+        </svg>Pop out</a>
+      {% endif %}
+    </div>
+  </header>
+  <div class="round-body">
+    <div class="round-price">
+      <div class="round-label">Bitcoin price · BRTI</div>
+      <strong id="round-price">—</strong>
+      <div id="round-gap">Waiting for prices</div>
+      <div class="round-reference"><span>Price to beat</span><b id="round-target">—</b></div>
+      <div class="round-reference"><span>60s average</span><b id="round-average">—</b></div>
+    </div>
+    <div class="round-plot">
+      <canvas id="round-chart" role="img" aria-label="Bitcoin price during this round. The dashed gold line marks the price to beat."></canvas>
+      <span id="round-empty">Waiting for this round’s first price</span>
+    </div>
+    <div class="round-quotes">
+      <div class="round-label">Kalshi ask prices</div>
+      <div class="round-side round-up"><span>↗ Up</span><b id="round-up">—</b></div>
+      <div class="round-side round-down"><span>↘ Down</span><b id="round-down">—</b></div>
+    </div>
+  </div>
+  <footer class="round-foot">
+    <span id="round-ticker">KXBTC15M</span>
+    <span id="round-updated">Waiting for a price update</span>
+  </footer>
+</article>
+"""
+
+ROUND_PAGE = (
+    """<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bitcoin 15m · Apex Odds</title>"""
+    + HEAD_BRAND_LINKS
+    + """<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/round.css">
+<script src="/static/round.js" defer></script>
+</head><body class="round-window"><main>"""
+    + ROUND_TILE
+    + "</main></body></html>"
+)
+
 DASHBOARD_HTML = (
     """<!DOCTYPE html>
 <html lang="en">
@@ -115,6 +174,7 @@ DASHBOARD_HTML = (
     + HEAD_BRAND_LINKS
     + """
 <link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/round.css">
 </head>
 <body>
 <header class="hero-header">
@@ -176,6 +236,9 @@ DASHBOARD_HTML = (
   </div>
   <div id="quiet-health" class="muted"></div>
   <div id="quiet-results" class="card">Loading the practice accounts…</div>
+"""
+    + ROUND_TILE
+    + """
   <div class="card recipe-panel">
     <label for="quiet-choice">See how a recipe works</label>
     <select id="quiet-choice"></select>
@@ -340,6 +403,7 @@ DASHBOARD_HTML = (
 </details>
 
 <script src="/static/practice.js" defer></script>
+<script src="/static/round.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
 </body>
 </html>
@@ -882,11 +946,22 @@ def create_app(
         session = getattr(g, "auth_session", None)
         html = render_template_string(
             DASHBOARD_HTML,
+            round_zone=config.display_timezone,
+            standalone=False,
             auth_enabled=config.auth_enabled,
             csrf_token=session["csrf_token"] if session else "",
             username=session["username"] if session else config.dashboard_username,
         )
         return Response(html, mimetype="text/html")
+
+    @app.get("/round")
+    def round_window() -> Response:
+        html = render_template_string(ROUND_PAGE, round_zone=config.display_timezone, standalone=True)
+        return Response(html, mimetype="text/html")
+
+    @app.get("/api/current-round")
+    def current_round() -> Response:
+        return jsonify(round_snapshot(collector, ws_adapter, utc_now(), request.args.get("since_ms", type=int)))
 
     @app.get("/healthz")
     def healthz() -> tuple[Response, int]:
