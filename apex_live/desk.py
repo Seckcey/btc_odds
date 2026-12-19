@@ -86,14 +86,14 @@ def exit_plan(q, position, now):
     net = (proceeds + sale.net_cash_usd - cost) / cost
     deadline = min(parse_utc(position["at"]) + timedelta(seconds=ORIGINAL.max_hold_seconds),
                    parse_utc(position["close"]) - timedelta(seconds=ORIGINAL.close_buffer_seconds))
-    if sale.fully_fillable and net >= ORIGINAL.target_roi:
+    if position.get("exit_trigger") in ("loss", "time"):
+        reason = position["exit_trigger"]
+    elif sale.fully_fillable and net >= ORIGINAL.target_roi:
         reason = "target"
     elif sale.fully_fillable and net <= ORIGINAL.loss_stop_net_roi:
         reason = "loss"
     elif now >= deadline:
         reason = "time"
-    elif position.get("partial"):
-        reason = "remaining"
     else:
         return None
     return intent(q["ticker"], position["side"], remaining, sale.worst_fill_price, reason, q["close"], now)
@@ -160,6 +160,18 @@ class Desk:
             self.status = "Connected. Trading is stopped."
 
     def control(self, action, *, reference=None, receipt=None):
+        if action == "recheck":
+            check(reference, "Refresh and select a pending order.")
+            return self.reconcile(reference, receipt)
+        if action == "refresh":
+            with self.lock:
+                client, baseline = self.client, self.s
+                check(client is not None, "Connect a trading key first.")
+            balance = str(client.balance())
+            with self.lock:
+                if self.s is baseline and self.client is client:
+                    self.balance = balance
+            return
         with self.lock:
             if action == "stop":
                 self._save({**self.s,"running":False,"exits_only":False}, {"action":"Stopped"})
@@ -184,24 +196,11 @@ class Desk:
                 self.next_check = 0
                 self.status = "Managing this trade only. No new purchases."
                 return
-            if action == "recheck":
-                check(self.s["pending"] and self.s["pending"]["payload"]["client_order_id"] == reference,
-                      "That order is no longer pending. Refresh to see its status.")
-                state = deepcopy(self.s)
-                if receipt:
-                    check(not state["pending"].get("order_id"), "This order already has a receipt.")
-                    # Treat operator input only as a lookup hint. resolve() verifies
-                    # the original client reference and fills before any change.
-                    state["pending"]["order_id"] = receipt.strip()
-                self.reconcile(state)
-                return
             if action == "sync_close":
                 pos = self.s["position"]
                 check(not self.s["running"] and not self.s["pending"] and pos and pos["ticker"] == reference,
                       "Stop all orders first and check this is the same open trade.")
-                rows = [json.loads(row[0]) for row in self.db.execute(
-                    "SELECT body FROM history WHERE json_extract(body,'$.ticker')=? "
-                    "AND json_extract(body,'$.action') IN ('Bought','Sold')", (reference,))]
+                rows = self._recorded(reference)
                 fill = self.client.verified_manual_exit(pos, rows)
                 check(amount(fill["qty"]) == amount(pos["qty"]))
                 proceeds = amount(fill["gross"])-amount(fill["fees"])
@@ -212,9 +211,6 @@ class Desk:
                 self._save(state, {"action":"Verified outside sale","ticker":reference, **fill})
                 self.balance = None
                 self.status = "Sale verified with Kalshi. Trading is still stopped."
-                return
-            if action == "refresh":
-                self.balance = str(self.client.balance())
                 return
             check(action == "start" and not self.s["running"] and not self.s["pending"],
                   "Wait for the current order check to finish.")
@@ -235,9 +231,50 @@ class Desk:
         except (OSError, ValueError):
             raise FeedUnavailable("Waiting for a readable price. No orders until a fresh price arrives.") from None
 
-    def reconcile(self, state):
-        pending = state["pending"]
+    def _recorded(self, ticker):
+        return [json.loads(row[0]) for row in self.db.execute(
+            "SELECT body FROM history WHERE json_extract(body,'$.ticker')=? "
+            "AND json_extract(body,'$.action') IN ('Bought','Sold')", (ticker,))]
+
+    def reconcile(self, reference=None, receipt=None):
+        # _save always replaces the state. An overlapping stop, receipt check or
+        # settlement therefore invalidates an outstanding read without delaying Stop.
+        with self.lock:
+            baseline = self.s
+            pending = deepcopy(baseline["pending"])
+            if reference is not None:
+                check(pending and pending["payload"]["client_order_id"] == reference,
+                      "That order is no longer pending. Refresh to see its status.")
+            if not pending:
+                return
+            if receipt:
+                check(not pending.get("order_id"), "This order already has a receipt.")
+                pending["order_id"] = receipt.strip()
+            pos = baseline["position"]
+            closed_exit = (pos and pending["reason"] != "buy" and not pending.get("order_id")
+                           and self.clock() >= parse_utc(pos["close"]))
+            if closed_exit:
+                recorded = self._recorded(pos["ticker"])
         fill = self.client.resolve(pending)
+        payout = None
+        if fill is None and closed_exit:
+            payout = self.client.verified_unsent_exit(pos, pending, recorded)
+        with self.lock:
+            if self.s is not baseline:
+                return
+            if payout is not None:
+                self._apply_settlement(baseline, payout, missing=pending)
+            elif fill and fill.get("waiting"):
+                if not baseline["pending"].get("order_id"):
+                    verified = {**pending, "order_id":fill["order_id"]}
+                    self._save({**baseline, "pending":verified}, {"action":"Matched receipt",
+                               "ticker":pending["payload"]["ticker"], "order_id":fill["order_id"]})
+                self.status = "Receipt matched. Waiting for the complete fill record."
+            else:
+                self._apply_fill(baseline, fill)
+
+    def _apply_fill(self, state, fill):
+        pending = state["pending"]
         if fill is None:
             self.status = "Awaiting a confirmed order result. Check Kalshi. This order will not be sent again."
             return
@@ -258,7 +295,7 @@ class Desk:
                 check(pos and pos["ticker"] == ticker and n <= amount(pos["qty"]))
                 left = amount(pos["qty"])-n
                 changed["cash"] = str(amount(state["cash"])+gross-fees)
-                changed["position"] = {**pos, "qty":str(left), "partial":True,
+                changed["position"] = {**pos, "qty":str(left), "exit_trigger":pending["reason"],
                                        "proceeds":str(amount(pos["proceeds"])+gross-fees)}
                 action = "Sold"
                 if left == 0:
@@ -279,69 +316,82 @@ class Desk:
             state.update(exits_only=False, running=False)
         check(amount(state["cash"]) == 100 + D(state["net"]))
 
-    def settle(self, state):
+    def _apply_settlement(self, state, payout, *, missing=None):
         pos = state["position"]
-        payout = self.client.settlement(pos)
         if payout is None:
             self.status = "Waiting for Kalshi to confirm the result."
             return
         changed = {**state, "cash":str(amount(state["cash"])+payout),
                    "position":{**pos,"proceeds":str(amount(pos["proceeds"])+payout)}}
         self.finish(changed)
-        self._save(changed, {"action":"Kalshi settled the round", "ticker":pos["ticker"], "gross":str(payout)})
+        event = {"action":"Kalshi settled the round", "ticker":pos["ticker"], "gross":str(payout)}
+        if missing:
+            changed.update(pending=None, running=False, exits_only=False)
+            event.update(action="Verified settlement without a sale. Stopped.",
+                         client_order_id=missing["payload"]["client_order_id"], quantity=pos["qty"])
+            self.generation += 1
+        self._save(changed, event)
         self.balance = None
-        self.status = "Kalshi confirmed the result."
+        self.status = "Settlement verified. Trading stopped." if missing else "Kalshi confirmed the result."
+
+    def _notice(self, state, text):
+        with self.lock:
+            if self.s is state:
+                self.status = text
 
     def step(self):
         with self.lock:
-            state, generation = deepcopy(self.s), self.generation
+            state, generation = self.s, self.generation
             now = self.clock()
-            if state["pending"]:
-                self.next_check = time.monotonic()+2
-                self.reconcile(state)
-                return
-            pos = state["position"]
-            if pos and now >= parse_utc(pos["close"]):
-                self.next_check = time.monotonic()+10
-                self.settle(state)
-                return
-            if not state["running"] or (state["exits_only"] and not pos):
-                return
+        if state["pending"]:
+            self.next_check = time.monotonic()+2
+            self.reconcile()
+            return
+        pos = state["position"]
+        if pos and now >= parse_utc(pos["close"]):
+            self.next_check = time.monotonic()+10
+            payout = self.client.settlement(pos)
+            with self.lock:
+                if self.s is state:
+                    self._apply_settlement(state, payout)
+            return
+        if not state["running"] or (state["exits_only"] and not pos):
+            return
         quote = self.read_quote()
         if not fresh(quote, now) or parse_utc(quote["stamp"]) < parse_utc(state["since"]):
-            self.status = "Waiting for a fresh price."
+            self._notice(state, "Waiting for a fresh price.")
             return
         ticker = quote["ticker"]
         if pos:
             if pos["ticker"] != ticker or pos["close"] != quote["close"]:
-                self.status = "Waiting for the current position to finish."
+                self._notice(state, "Waiting for the current position to finish.")
                 return
             req = exit_plan(quote, pos, now)
             if not req:
-                self.status = "Holding. Watching for a sale price or a time limit."
+                self._notice(state, "Holding. Watching for a sale price or a time limit.")
                 return
             expected = amount(pos["qty"]) * (1 if pos["side"] == "yes" else -1)
         else:
             if state["last_market"] == ticker:
-                self.status = "This round is done. Waiting for the next one."
+                self._notice(state, "This round is done. Waiting for the next one.")
                 return
             candidate = quote["entry"]
             elapsed = (now - parse_utc(quote["open"])).total_seconds()
             left = (parse_utc(quote["close"])-now).total_seconds()
             if (not candidate or elapsed < ORIGINAL.min_seconds_elapsed or left < ORIGINAL.min_seconds_to_close):
-                self.status = "Waiting for a calm market in minutes 3–14."
+                self._notice(state, "Waiting for a calm market in minutes 3–14.")
                 return
             side, limit = candidate["side"], amount(candidate["limit"])
             check(side in ("yes","no") and D(str(ORIGINAL.min_ask)) <= limit < 1)
             # Reserve the worst allowed debit and a cent for rounding over fractional matches.
             needed = net_buy_cost(limit, ORIGINAL.contracts) + D(".01")
             if needed > amount(state["cash"]):
-                self.status = "The remaining budget cannot pay for 100 contracts at this price."
+                self._notice(state, "The remaining budget cannot pay for 100 contracts at this price.")
                 return
             self.next_check = time.monotonic()+1.1
             available = self.client.balance()
             if available < needed:
-                self.status = "There is too little cash available on Kalshi."
+                self._notice(state, "There is too little cash available on Kalshi.")
                 return
             market = self.client.market(ticker)
             check(parse_utc(market["close_time"]) == parse_utc(quote["close"]) and
@@ -352,7 +402,7 @@ class Desk:
 
         self.client.check_position(ticker,expected)
         with self.lock:
-            if generation != self.generation or not self.s["running"]:
+            if self.s is not state or generation != self.generation or not self.s["running"]:
                 return
             # Discard a signal that disappeared during the account checks.
             latest, now = self.read_quote(), self.clock()
@@ -389,17 +439,23 @@ class Desk:
             self.status = "Checking the order with Kalshi."
 
     def tick(self):
+        with self.lock:
+            generation = self.generation
         try:
             self.step()
-        except FeedUnavailable as exc:
-            self.status = str(exc)
-            self.next_check = time.monotonic()+.25
-        except (httpx.HTTPError, OSError):
-            self.status = ("Order not yet confirmed. Checking with Kalshi. No repeat order." if self.s["pending"]
-                           else "Connection interrupted. Waiting for Kalshi.")
-            self.next_check = time.monotonic()+5
         except Exception as exc:
             with self.lock:
+                if self.generation != generation:
+                    return
+                if isinstance(exc, FeedUnavailable):
+                    self.status = str(exc)
+                    self.next_check = time.monotonic()+.25
+                    return
+                if isinstance(exc, (httpx.HTTPError, OSError)):
+                    self.status = ("Order not yet confirmed. Checking with Kalshi. No repeat order." if self.s["pending"]
+                                   else "Connection interrupted. Waiting for Kalshi.")
+                    self.next_check = time.monotonic()+5
+                    return
                 self.status = str(exc) if isinstance(exc,Review) else "Stopped. Could not verify exchange data."
                 self.next_check = time.monotonic()+10
                 if self.s["running"]:

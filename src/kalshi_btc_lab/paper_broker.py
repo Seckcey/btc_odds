@@ -905,6 +905,20 @@ class PaperBroker:
             return True
         return False
 
+    def cancel_unobserved_ioc(self, now_utc: str) -> None:
+        """Release simulated reservations when no continuous book proves arrival."""
+        for oid in list(self._active_order_ids):
+            order = self.orders[oid]
+            if not order.is_active or order.time_in_force != "ioc":
+                continue
+            order.state = "cancelled_unobserved"
+            order.updated_at_utc = now_utc
+            self._release_unused_reserve(order)
+            self._active_order_ids.discard(oid)
+            if order.side_action == "buy" and self._apply_episode_unfilled_check(order.episode_id, now_utc):
+                self.episode_meta[order.episode_id]["exit_reason"] = "unobserved_entry"
+            self._commit_transition(orders=[order], episode_ids=[order.episode_id])
+
     def expire_stale_orders(self, now_utc: str) -> list[dict[str, Any]]:
         """Enforce expiry and close-time cutoffs even during periods of order-book silence."""
         if not self._active_order_ids:

@@ -28,7 +28,16 @@ def test_l2_recovers_silence_or_queued_prices(tmp_path, monkeypatch, silent):
     monkeypatch.setattr(ws, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(ws, "utc_iso", lambda: utc_iso(now + timedelta(seconds=clock[0])))
     monkeypatch.setattr(adapter, "_append_ws_raw", lambda **kw: cleared.append(kw["data"]["reason"]))
-    monkeypatch.setattr(adapter, "FAST_FORWARD_RECONNECT_BACKOFF_SECONDS", 0)
+    retries = 1 if silent else 6
+    sleeps = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay):
+        if delay:
+            sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
 
     class Socket:
         async def __aenter__(self):
@@ -41,7 +50,7 @@ def test_l2_recovers_silence_or_queued_prices(tmp_path, monkeypatch, silent):
             pass
 
         async def recv(self):
-            if len(connections) == 2:
+            if len(connections) > retries:
                 stop.set()
                 return "new snapshot"
             if not hasattr(self, "started"):
@@ -54,6 +63,8 @@ def test_l2_recovers_silence_or_queued_prices(tmp_path, monkeypatch, silent):
             return "second"
 
     def connect(url, **kwargs):
+        nonlocal processed
+        processed = asyncio.Queue()
         connections.append(kwargs)
         return Socket()
 
@@ -63,7 +74,7 @@ def test_l2_recovers_silence_or_queued_prices(tmp_path, monkeypatch, silent):
         adapter.books[ticker] = object()
         adapter._batch_latest_l2_recv_utc = stamp
         adapter._batch_latest_l2_exchange_ms = int((now.timestamp() + clock[0]) * 1000)
-        if len(connections) == 1:
+        if len(connections) <= retries:
             if not silent:
                 # Fresh on receipt, stale when processing finishes.
                 clock[0] += 1.6
@@ -74,7 +85,9 @@ def test_l2_recovers_silence_or_queued_prices(tmp_path, monkeypatch, silent):
     monkeypatch.setattr(adapter, "handle_ws_messages_batch", handle)
     asyncio.run(asyncio.wait_for(adapter._run_l2_loop(stop, lambda: ticker), timeout=4))
     reason = "ws_l2_silence" if silent else "ws_l2_stale_fast_forward"
-    assert len(connections) == 2 and connections[0]["close_timeout"] < 1
-    assert cleared == [reason]
+    assert len(connections) == retries + 1 and connections[0]["close_timeout"] < 1
+    assert cleared == [reason] * retries
+    assert sleeps == [.15, .3, .6, 1.2, 2.4, 2.4][:retries]
+    assert adapter._refresh_counts == {"silence": 1 if silent else 0, "stale": 0 if silent else retries}
     assert [event["event_type"] for event in events] == [reason]
     assert not adapter._last_error

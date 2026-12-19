@@ -292,6 +292,7 @@ class KalshiWebSocketAdapter:
         self._current_batch_eval_boundary: bool | None = None
         self._adapter_proc_seq: int = 0
         self._l2_clear_gen: int = 0
+        self._refresh_counts = {"silence": 0, "stale": 0}
         self._l2_batch_seq: int = 0
         self._current_l2_batch_id: int | None = None
         self._staged_raw_ws_writes: list[dict[str, Any]] | None = None
@@ -661,6 +662,7 @@ class KalshiWebSocketAdapter:
             "state": self._state,
             "ws_url": self.config.kalshi_ws_url,
             "active_tickers": sorted(self.active_tickers),
+            "orderbook_refreshes": dict(self._refresh_counts),
             "orderbook_sid": self.orderbook_sid,
             "trade_sid": self.trade_sid,
             "brti_sid": self.brti_sid,
@@ -1335,6 +1337,7 @@ class KalshiWebSocketAdapter:
                 self._brti_connected = False
 
     def _request_fresh_l2(self, ticker: str, *, lag_ms: float | None = None) -> None:
+        self._refresh_counts["silence" if lag_ms is None else "stale"] += 1
         reason = "ws_l2_silence" if lag_ms is None else "ws_l2_stale_fast_forward"
         self._l2_connected = False
         if not self._brti_connected:
@@ -1350,6 +1353,7 @@ class KalshiWebSocketAdapter:
     async def _run_l2_loop(self, stop_event: asyncio.Event, get_active_ticker: Any) -> None:
         """Market L2 orderbook_delta + trade socket with micro-batching and stale-backlog fast-forward."""
         backoff = 1.0
+        refresh_delay = self.FAST_FORWARD_RECONNECT_BACKOFF_SECONDS
         while not stop_event.is_set():
             ticker = get_active_ticker()
             if not ticker:
@@ -1422,6 +1426,7 @@ class KalshiWebSocketAdapter:
                     pump_task = asyncio.create_task(_recv_pump())
                     stale_l2_batch_streak = 0
                     last_book = time.monotonic()
+                    healthy_since = None
                     try:
                         while not stop_event.is_set():
                             current = get_active_ticker()
@@ -1475,6 +1480,7 @@ class KalshiWebSocketAdapter:
                                     processed = parse_utc(utc_iso()) or recv_dt
                                     lag_ms = max(recv_dt, processed).timestamp() * 1000 - self._batch_latest_l2_exchange_ms
                                     if lag_ms > self.STALE_L2_FAST_FORWARD_SECONDS * 1000.0:
+                                        healthy_since = None
                                         stale_l2_batch_streak += 1
                                         if stale_l2_batch_streak >= 2:
                                             fast_forwarded = True
@@ -1482,6 +1488,10 @@ class KalshiWebSocketAdapter:
                                             break
                                     else:
                                         stale_l2_batch_streak = 0
+                                        if healthy_since is None:
+                                            healthy_since = last_book
+                                        elif last_book - healthy_since >= self.L2_SILENCE_SECONDS:
+                                            refresh_delay = self.FAST_FORWARD_RECONNECT_BACKOFF_SECONDS
                             await asyncio.sleep(0)
                     finally:
                         pump_task.cancel()
@@ -1489,7 +1499,8 @@ class KalshiWebSocketAdapter:
                             await pump_task
                 if fast_forwarded and not stop_event.is_set():
                     self._l2_connected = False
-                    await asyncio.sleep(self.FAST_FORWARD_RECONNECT_BACKOFF_SECONDS)
+                    await asyncio.sleep(refresh_delay)
+                    refresh_delay = min(2.4, 2 * refresh_delay)
                     continue
             except Exception as exc:
                 self._l2_connected = False

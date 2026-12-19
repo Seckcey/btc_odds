@@ -11,7 +11,7 @@ from kalshi_btc_lab.analytics import ParquetAnalytics
 from kalshi_btc_lab.config import LabConfig
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES
 from kalshi_btc_lab.quiet import Account, RECIPES, ORIGINAL
-from kalshi_btc_lab.quiet_worker import Round, open_reader, current_market, publish, settle_open
+from kalshi_btc_lab.quiet_worker import Round, Tape, open_reader, current_market, publish, settle_open
 from kalshi_btc_lab.storage import OperationalStore
 from kalshi_btc_lab.time_utils import utc_iso
 from kalshi_btc_lab.walk_forward import build_causal_window_ticks, _evaluate_spec_entry
@@ -42,6 +42,67 @@ def practice(tmp_path):
 
 def tick(r, sec, **kwargs):
     return r.consume(snap(sec, **kwargs), OPEN + timedelta(seconds=sec))
+
+
+def test_reader_publishes_last_boundary_even_within_40ms(tmp_path, monkeypatch):
+    folder = tmp_path / f"date={OPEN.date()}" / f"market={MARKET['ticker']}"
+    folder.mkdir(parents=True)
+    path, dest = folder / "orderbook_ws.jsonl", tmp_path / "latest.json"
+    tape, r = Tape(), Round(MARKET, [])
+    for second in range(157,180):
+        tick(r, second)
+    clock = [OPEN + timedelta(seconds=180)]
+    monkeypatch.setattr("kalshi_btc_lab.quiet_worker.utc_now", lambda: clock[0])
+    try:
+        path.write_text(json.dumps(snap(180)) + "\n")
+        tape.drain(r, tmp_path, dest)
+        assert json.loads(dest.read_text())["entry"]["side"] == "yes"
+        clock[0] += timedelta(milliseconds=40)
+        with path.open("a") as out:
+            out.write(json.dumps(snap(180.04, bid=".59", ask=".60")) + "\n")
+        tape.drain(r, tmp_path, dest)
+        assert json.loads(dest.read_text())["entry"] is None
+        clock[0] += timedelta(milliseconds=10)
+        with path.open("a") as out:
+            out.write(json.dumps(dict(snap(180.05), eval_fee_confirmed=False)) + "\n")
+        tape.drain(r, tmp_path, dest)
+        assert json.loads(dest.read_text()) == {"gap": True}
+        clock[0] = OPEN.replace(hour=0) + timedelta(days=1)
+        tape.drain(r, tmp_path, dest)
+        assert tape.path == path and r.gaps == 0
+    finally:
+        tape.close()
+
+
+@pytest.mark.parametrize("delay,complete", [(1, True), (15, False)])
+def test_reconnect_requires_new_observations_and_preserves_exits(practice, delay, complete):
+    _, r = practice
+    for t in range(157,181):
+        tick(r, t)
+    tick(r, 180.25)
+    for i in range(13):
+        second = 180 + delay + i
+        out = r.consume(dict(snap(second), session_id="replacement"), OPEN + timedelta(seconds=second))
+        if not i:
+            assert out["entry"] is None and len(r.quotes.mids) == 1
+    assert r.reconnects == 1 and r.complete == complete
+    assert bool(out["entry"]) == complete
+    for t in (208,209):
+        r.consume(dict(snap(t,bid=".97",ask=".971"),session_id="replacement"), OPEN + timedelta(seconds=t))
+    assert r.accounts[0].scoreboard()["wins"] == 1
+
+
+def test_one_ledger_error_cannot_suppress_price_or_other_accounts(practice, monkeypatch):
+    _, r = practice
+
+    def locked(*args):
+        raise sqlite3.OperationalError("synthetic lock")
+
+    monkeypatch.setattr(r.accounts[0], "on_quote", locked)
+    for t in range(157,181):
+        q = tick(r,t)
+    assert r.accounts[0].state == "error" and r.gaps == 0 and q["entry"]
+    assert r.accounts[-1].state == "buying"
 
 
 def test_entry_features_timing_latency_and_persistence(practice):

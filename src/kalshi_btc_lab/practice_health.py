@@ -17,6 +17,8 @@ class PracticeHealth:
         self.path = folder / "observations.sqlite3"
         self.db = None
         self.retry_after = 0
+        # This baseline belongs to the in-memory round, not the SQLite connection.
+        self.previous = self.base = None
 
     def _open(self):
         # A locked or unwritable metrics file must never hold up price handling.
@@ -33,8 +35,8 @@ class PracticeHealth:
         self.since = None
         self.counts = dict(self.db.execute("SELECT account,count(*) FROM missed GROUP BY account"))
         self.changed = dict(self.db.execute("SELECT account,count(*) FROM changed_signal GROUP BY account"))
-        self.previous = None
-        self.base = None
+        self.cash_rounds = set(self.db.execute("SELECT account,ticker FROM missed"))
+        self.changed_rounds = set(self.db.execute("SELECT account,ticker FROM changed_signal"))
 
     def close(self):
         if self.db is not None:
@@ -59,12 +61,10 @@ class PracticeHealth:
     def _record(self, current, now):
         t = current.book.ticker
         if current is not self.previous:
-            self.previous = current
             self.base = self.db.execute(
                 "SELECT samples,gaps,delayed,reconnects,pause,partial FROM rounds WHERE ticker=?", (t,)
             ).fetchone() or (0, 0, 0, 0, 0, 0)
-            self.missed = {r[0] for r in self.db.execute("SELECT account FROM missed WHERE ticker=?", (t,))}
-            self.rechecks = {r[0] for r in self.db.execute("SELECT account FROM changed_signal WHERE ticker=?", (t,))}
+            self.previous = current
         b = self.base
         pause = max(b[4], current.longest_pause)
         if now is not None:
@@ -83,24 +83,26 @@ class PracticeHealth:
                 # Count a skipped signal at most once, and remove it on an attempt.
                 key = account.id
                 attempted = f"{key}:{t}" in account.broker.episodes
-                if key in self.rechecks and attempted:
+                pair = key, t
+                if pair in self.changed_rounds and attempted:
                     self.db.execute("DELETE FROM changed_signal WHERE account=? AND ticker=?", (key,t))
                     self.changed[key] -= 1
-                    self.rechecks.remove(key)
-                elif (key not in self.rechecks and not attempted and account.ticker == t
+                    self.changed_rounds.remove(pair)
+                elif (pair not in self.changed_rounds and not attempted and account.ticker == t
                       and getattr(account, "missed_check", False)):
                     self.db.execute("INSERT INTO changed_signal VALUES(?,?)", (key,t))
                     self.changed[key] = self.changed.get(key, 0) + 1
-                    self.rechecks.add(key)
-                if key in self.missed:
+                    self.changed_rounds.add(pair)
+                if pair in self.cash_rounds:
                     if attempted:
                         self.db.execute("DELETE FROM missed WHERE account=? AND ticker=?", (key,t))
                         self.counts[key] -= 1
-                        self.missed.remove(key)
-                elif not attempted and account.ticker == t and account.state == "low_cash":
+                        self.cash_rounds.remove(pair)
+                elif (not attempted and account.ticker == t and
+                      (account.state == "low_cash" or getattr(account, "skipped_cash", False))):
                     self.db.execute("INSERT INTO missed VALUES(?,?)", (key,t))
                     self.counts[key] = self.counts.get(key, 0) + 1
-                    self.missed.add(key)
+                    self.cash_rounds.add(pair)
         if self.since is None:
             self.since = self.db.execute("SELECT min(first_seen) FROM rounds").fetchone()[0]
         recent = self.db.execute("""
@@ -110,6 +112,14 @@ class PracticeHealth:
         return dict(since=self.since, samples=totals[0], gaps=totals[1], delayed=totals[2],
                     reconnects=totals[3], longest_pause=round(totals[4], 2), partial=bool(totals[5]),
                     recent_rounds=recent[0], affected=recent[1], recent_pause=round(recent[2],2))
+
+    def skip_reason(self, account, ticker):
+        pair = account.id, ticker
+        if self.db and pair in self.cash_rounds:
+            return "cash"
+        if self.db and pair in self.changed_rounds:
+            return "recheck"
+        return "other"
 
     def annotate(self, accounts, rows):
         for account, row in zip(accounts, rows, strict=True):
