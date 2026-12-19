@@ -60,6 +60,9 @@ class Fake:
     def resolve(self,pending):
         return self.result
 
+    def verified_unsent_buy(self, pos, pending, rows):
+        return False
+
     def settlement(self,position):
         return self.payout
 
@@ -351,7 +354,7 @@ def test_authenticated_dashboard_pair_once_only_and_csrf(desk):
     assert c.post("/",base_url=BASE,data={"action":"start"}).status_code==403
     assert post("/",action="start",recipe="other").status_code==400
     assert not desk.s["running"]
-    assert post("/",action="start",recipe="original").status_code==303
+    assert post("/",action="start",recipe="original",slot="1",quantity="100",budget="100",rev="0").status_code==303
     assert desk.s["running"] and not desk.client.sent
     assert post("/",action="stop").status_code==303
     assert not desk.s["running"]

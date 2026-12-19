@@ -4,15 +4,15 @@ services:
     build:
       context: ..
       dockerfile: apex_live/Dockerfile
-    image: apex-live:1
+    image: ${APEX_IMAGE:-apex-live:2}
     restart: unless-stopped
     init: true
     user: "1000:1000"
     ports:
       - "127.0.0.1:14516:8000"
     volumes:
-      - /srv/kalshi-btc-lab/apex-live/private:/private
-      - /srv/kalshi-btc-lab/data/quiet/prices:/prices:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/private:/private
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/market:/prices:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=32m
@@ -22,8 +22,39 @@ services:
     cpus: 0.50
     pids_limit: 64
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request as u; assert u.urlopen(u.Request('http://127.0.0.1:8000/signin', headers={'Host':'127.0.0.1:14516'}),timeout=3).status == 200"]
+      test: ["CMD","python","-c","import urllib.request as u; assert u.urlopen(u.Request('http://127.0.0.1:8000/health', headers={'Host':'127.0.0.1:14516'}),timeout=3).status == 200"]
       interval: 20s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+  reader:
+    image: ${APEX_IMAGE:-apex-live:2}
+    command: ["python","-m","apex_live.reader"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    volumes:
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/raw:/input/raw:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/state:/input/state:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/quiet:/input/quiet:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/quiet-comparisons/report:/input/comparisons:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/market:/market
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    cpus: 0.60
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD","python","-c","import os,time; assert time.time()-os.stat('/market/round.json').st_mtime < 10"]
+      interval: 15s
       timeout: 5s
       retries: 3
     logging:
