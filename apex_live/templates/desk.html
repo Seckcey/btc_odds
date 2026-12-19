@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Apex Odds · Real money</title>
   <link rel="stylesheet" href="/static/desk.css">
-  {% if s and (s.running or s.pending or s.position) %}<meta http-equiv="refresh" content="8">{% endif %}
+  {% if s and (s.running or s.pending or s.position) and (not s.pending or s.receipt) %}<meta http-equiv="refresh" content="8">{% endif %}
 </head>
 <body>
 {% macro csrf() %}<input type="hidden" name="csrf" value="{{ session.csrf }}">{% endmacro %}
@@ -29,9 +29,26 @@
 {% if s.running %}<button class="stop" name="action" value="stop">Stop all new orders</button>
 {% else %}<span class="stopped">Trading stopped</span>{% endif %}</form></div>
 <p role="status">{{ s.status }}</p>
-{% if s.pending %}<p class="warn">An order is waiting for confirmation. Check <a href="https://kalshi.com/portfolio" target="_blank" rel="noreferrer">your Kalshi orders</a>. Do not duplicate it.</p>{% endif %}
+{% if s.pending %}<section class="warn"><p>Waiting for Kalshi to confirm {{ s.pending_ticker }}.
+No new orders will be sent. Check <a href="https://kalshi.com/portfolio" target="_blank" rel="noreferrer">your Kalshi orders</a>.
+Do not repeat this order. If it stays missing, contact Kalshi with this reference.</p>
+<p>{{ s.order_ref }} · {{ s.pending_at[:19]|replace("T"," ") }} UTC</p>
+<form method="post">{{ csrf() }}<input type="hidden" name="reference" value="{{ s.order_ref }}">
+{% if s.receipt %}<p>Kalshi order ID {{ s.receipt }}</p>
+{% else %}<label>Kalshi order ID, if available<input name="receipt" maxlength="128" autocomplete="off"></label>
+<p>The server keeps checking. Refresh this page for the latest result. Only a matching order confirmed by Kalshi can update this trade.</p>{% endif %}
+<button name="action" value="recheck">Check this order again</button></form></section>{% endif %}
 {% if s.position %}<p class="warn">You own {{ s.position.qty }} {{ s.position.side|upper }} contracts in {{ s.position.ticker }}.
-Stopping leaves your position on Kalshi. Manage it there or wait for the result.</p>{% endif %}
+Up to {{ money(s.exposure) }} is still at risk. Stopping all orders also stops automatic sales.</p>{% endif %}
+{% if s.exits_only and s.running %}<p>Purchases paused. Automatic sales remain on until this trade ends. Then trading stops.</p>
+{% elif s.running and (s.position or s.pending) %}
+<form method="post">{{ csrf() }}<button name="action" value="pause_buys">Stop buying after this order. Keep trying to sell.</button></form>
+{% elif s.position and not s.running and not s.pending %}
+<form method="post">{{ csrf() }}<input type="hidden" name="reference" value="{{ s.position.ticker }}">
+<button name="action" value="resume_sales">Resume automatic sales for this trade only</button></form>
+<form method="post">{{ csrf() }}<input type="hidden" name="reference" value="{{ s.position.ticker }}">
+<p>If you sold all remaining contracts yourself, verify the sale against Kalshi. This will only update the app’s records.</p>
+<button name="action" value="sync_close">Verify my manual sale</button></form>{% endif %}
 <div class="metrics">
   <section><p>Recipe cash</p><b>{{ money(s.cash) }}</b><p>{{ "After buys and sales" if s.funded else "No money assigned" }}</p></section>
   <section><p>Profit after fees</p><b>{{ money(s.net) }}</b><p>{{ s.trades }} finished · {{ s.wins }} won</p></section>
@@ -74,8 +91,8 @@ Stopping leaves your position on Kalshi. Manage it there or wait for the result.
 </section>
 </div>
 <section><h2>Recent activity</h2>
-{% if s.history %}<table><thead><tr><th>Time (UTC)</th><th>What happened</th><th>Round</th><th>Contracts</th><th>Value before fees</th></tr></thead>
-<tbody>{% for item in s.history %}<tr><td>{{ item.time[:19]|replace("T"," ") }}</td><td>{{ item.action }} {{ item.side|default("")|upper }}</td><td>{{ item.ticker|default("—") }}</td><td>{{ item.qty|default("—") }}</td><td>{{ money(item.gross) if item.gross is defined else "—" }}</td></tr>{% endfor %}</tbody></table>
+{% if s.history %}<table><thead><tr><th>Time (UTC)</th><th>What happened</th><th>Round</th><th>Contracts</th><th>Value before fees</th><th>Fees</th></tr></thead>
+<tbody>{% for item in s.history %}<tr><td>{{ item.time[:19]|replace("T"," ") }}</td><td>{{ item.action }} {{ item.side|default("")|upper }}</td><td>{{ item.ticker|default("—") }}</td><td>{{ item.qty|default("—") }}</td><td>{{ money(item.gross) if item.gross is defined else "—" }}</td><td>{{ money(item.fees) if item.fees is defined else "—" }}</td></tr>{% endfor %}</tbody></table>
 {% else %}<p>No real orders yet.</p>{% endif %}</section>
 {% endif %}
 </main>

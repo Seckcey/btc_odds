@@ -160,6 +160,7 @@ DASHBOARD_HTML = (
     <label for="quiet-group">What do you want to compare?</label>
     <select id="quiet-group">
       <option value="first">First five accounts, including $100</option>
+      <option value="execution">Would these orders fill in time?</option>
       <optgroup label="New tests">
         <option value="size">How long can $100 last?</option>
         <option value="goals">Profit goals · 1% to 7%</option>
@@ -172,6 +173,7 @@ DASHBOARD_HTML = (
     </select>
     <p id="quiet-guide"></p>
   </div>
+  <div id="quiet-health" class="muted"></div>
   <div id="quiet-results" class="card">Loading the practice accounts…</div>
   <div class="card recipe-panel">
     <label for="quiet-choice">See how a recipe works</label>

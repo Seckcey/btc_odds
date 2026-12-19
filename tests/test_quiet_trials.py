@@ -12,7 +12,8 @@ from kalshi_btc_lab.config import LabConfig
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES, minimum_exit_grid_bid, net_buy_cost
 from kalshi_btc_lab.quiet import ORIGINAL, RECIPES
 from kalshi_btc_lab.quiet_trial_worker import TrialRound
-from kalshi_btc_lab.quiet_trials import TRIALS, TrialAccount, comparison
+from kalshi_btc_lab.quiet_trials import TRIALS, EXECUTION_TRIALS, TrialAccount, comparison
+from kalshi_btc_lab.practice_health import PracticeHealth
 from kalshi_btc_lab.storage import OperationalStore
 from kalshi_btc_lab.time_utils import utc_iso
 from kalshi_btc_lab.web import create_app
@@ -63,6 +64,129 @@ def test_distinct_ledgers_and_frozen_comparison():
     assert replace(original, entry=replace(ORIGINAL, target_roi=None)).digest != original.digest
     assert net_buy_cost(".905", 100) * D("1.10") > 100
     assert minimum_exit_grid_bid(net_buy_cost(".89", 100), 100, target_roi=".10") is not None
+    assert len({t.experiment_id for t in (*TRIALS, *EXECUTION_TRIALS)}) == 32
+
+
+@pytest.fixture
+def execution(tmp_path):
+    store = OperationalStore(tmp_path / "execution.sqlite3")
+    try:
+        accounts = {t.key: TrialAccount(t, store, OPEN) for t in EXECUTION_TRIALS}
+        yield accounts, TrialRound(MARKET, list(accounts.values()), started_at=OPEN)
+    finally:
+        store.close()
+
+
+def test_immediate_missing_price_never_fills_on_a_later_book(execution):
+    a, r = execution
+    warm(r)
+    send(r, 180.25, ask=".925")
+    send(r, 180.6)
+    assert a["exec_fast"].scoreboard()["unfilled"] == 1
+    assert a["exec_fast"].broker.available_cash_usd == D("2000")
+    assert a["exec_reference"].scoreboard()["open"] == 1
+    send(r, 181.25, ask=".925")
+    assert a["exec_check"].scoreboard()["attempts"] == 0
+    send(r, 182, bid=".97", ask=".971")
+    send(r, 182.25, bid=".97", ask=".971")
+    summary = {x["key"]:x for x in comparison(list(a.values()))}
+    assert summary["exec_fast"]["paired"] == summary["exec_fast"]["paired_misses"] == 1
+    assert D(summary["exec_fast"]["paired_net"]) == 0
+    assert D(summary["exec_fast"]["control_net"]) > 0
+    assert summary["exec_fast"]["matched"] == 0
+
+
+def test_immediate_partial_and_sale_floor(execution):
+    a, r = execution
+    warm(r)
+    send(r, 180.25, size="30")
+    send(r, 180.75)
+    fast = a["exec_fast"]
+    assert next(iter(fast.broker.episodes.values())).total_bought_qty == 30
+    send(r, 181.25)
+    send(r, 181.50)
+    for n in (5,10,25,100):
+        acc = a[f"exec_{n}"]
+        assert acc.scoreboard()["open"] == 1
+        assert D(acc.scoreboard()["at_risk"]) == net_buy_cost(".92", n)
+    send(r, 182, bid=".97", ask=".971")
+    send(r, 182.25, bid=".89", ask=".90")
+    sell = [o for o in fast.broker.orders.values() if o.side_action == "sell"][0]
+    assert sell.time_in_force == "ioc" and sell.limit_price == D(".97")
+    assert sell.filled_qty == 0 and not sell.is_active
+    assert fast.scoreboard()["open"] == 1
+
+
+def test_quality_and_cash_skips_persist_once_per_round(tmp_path, execution):
+    a, r = execution
+    health = PracticeHealth(tmp_path)
+    a["exec_100"].broker.cash_balance_usd = D(50)
+    warm(r)
+    send(r, 181.25)
+    r.consume(snapshot(182), OPEN + timedelta(seconds=186))
+    changed = snapshot(193)
+    changed["session_id"] = "reconnected"
+    r.consume(changed, OPEN + timedelta(seconds=193))
+    stats = health.observe(r)
+    assert stats["delayed"] == 1 and stats["reconnects"] == 1 and stats["longest_pause"] > 10
+    assert stats["affected"] == 1
+    assert health.observe(r) == stats
+    health.close()
+    health = PracticeHealth(tmp_path)
+    try:
+        assert health.observe(TrialRound(MARKET, list(a.values()), started_at=OPEN))["samples"] == stats["samples"]
+        assert health.counts[a["exec_100"].id] == 1
+    finally:
+        health.close()
+
+
+def test_immediate_recheck_skip_recovery_and_timed_exit(execution, tmp_path):
+    a, r = execution
+    health = PracticeHealth(tmp_path)
+    checked = a["exec_check"]
+    try:
+        warm(r)
+        send(r, 181.25, size="20")
+        health.observe(r)
+        assert health.changed[checked.id] == 1 and not checked.broker.orders
+        send(r, 182)
+        send(r, 183.25)
+        send(r, 183.50)
+        health.observe(r)
+        assert health.changed[checked.id] == 0
+        assert checked.scoreboard()["open"] == 1
+        send(r, 483.25)
+        send(r, 484.49)
+        assert len(checked.broker.orders) == 1
+        send(r, 484.5)
+        send(r, 484.75)
+        assert checked.scoreboard()["recent"][0]["reason"] == "time_deadline"
+        assert checked.scoreboard()["open"] == 0
+    finally:
+        health.close()
+
+
+def test_immediate_does_not_fill_after_gap_or_hold_reserved_cash(execution):
+    a, r = execution
+    warm(r)
+    fast = a["exec_fast"]
+    assert fast.broker.reserved_cash_usd > 0
+    send(r, 182)
+    assert fast.scoreboard()["unfilled"] == 1
+    assert fast.broker.reserved_cash_usd == 0
+    assert a["exec_reference"].broker.cash_balance_usd < D(2000)
+
+
+def test_statistics_failure_cannot_block_prices(tmp_path, execution):
+    a, r = execution
+    (tmp_path / "observations.sqlite3").mkdir()
+    health = PracticeHealth(tmp_path)
+    assert health.observe(r) == {"unavailable": True}
+    warm(r)
+    send(r, 180.25)
+    assert a["exec_fast"].scoreboard()["open"] == 1
+    assert health.annotate([a["exec_fast"]], [{}])[0]["cash_skips"] is None
+    health.close()
 
 
 def test_all_goals_sell_at_their_own_fee_adjusted_price(batch):

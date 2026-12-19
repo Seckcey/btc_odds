@@ -43,6 +43,25 @@ Check both the total profit after fees and the difference on matching purchases.
 
 The independent `comparisons` service publishes a summary at authenticated `GET /api/practice/comparisons`. Its account database is separate from the first five accounts. A restart recovers balances and open trades, then waits for the next full round before buying again.
 
+## Would these orders fill in time?
+
+Choose this group under **Practice recipes** to compare seven more paper accounts. They share a start time and use their own `execution.sqlite3`. The first five and the 25 earlier comparisons keep their rules, balances, IDs and start dates. The comparison API keeps the earlier 25 in `accounts` and returns these seven in `execution`.
+
+| Starting cash | Contracts | What happens |
+|---|---|---|
+| $2,000 | 100 | A fresh copy of the original practice rules allows up to 4.5 seconds for fills. |
+| $2,000 | 100 | A limit order gets one chance to fill after 250 ms. Any remainder is canceled. |
+| $2,000 | 100 | Wait 1.25 seconds for simulated account checks, recheck the signal and then allow 250 ms for the order. |
+| $100 each | 5, 10, 25 or 100 | Repeat the recheck test at four purchase sizes using the same initial 100-contract screen. |
+
+The immediate orders cap purchases at the chosen price and use the lowest bid needed for the available sale quantity as a floor. Each uses the first usable price update at or after its arrival. It expires if no update arrives within 1.5 seconds of that time. A partial sale can leave contracts to sell later or settle. The delays are assumptions. Real queue position, checks, fees, network timing and fills can differ. None of these accounts sends a real order.
+
+**Missed buys** counts attempts that bought nothing. The details separately count rounds skipped for cash and failed rechecks with no later attempt. A round can have both problems. **At risk** is the purchase cost including fees still unrecovered after sales, floored at zero. Reservations for pending purchases are separate. Paired results include zero for a missed buy. The seven new accounts compare attempts in the same round and direction because prechecks change the time. Other groups also require the same order time. These comparisons can mix different sizes and prices.
+
+The price summary shows delays, missing sequences, reconnects, incomplete rounds and time without a usable price. A wait can also mean a quiet market. The last 96 observed rounds can span more than a day. The collector requests a new snapshot after two batches over 1.5 seconds old or five seconds of silence in an active market. Readers still reject stale prices. These changes cannot guarantee an exit price or prevent every gap.
+
+Keep the original 30 accounts unchanged. Review each after **at least 30 distinct UTC entry dates with completed trades**. Record any accounts that ran short of cash, their missed opportunities and their time in the experiment. Freeze candidates and comparison rules before checking new, unseen rounds. Compare net results, drawdowns, worst losses, skipped and unfilled purchases, and performance during price interruptions. Count shared rounds once when evaluating independent evidence. A promising practice result never enables live trading.
+
 ## Practice dashboard security
 
 - **Hardened HTTP & Auth**: Strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), `scrypt`-verified login, HMAC-SHA256-hashed `HttpOnly` session cookies, per-session CSRF tokens, IP lockout rate limiting, and `DynamicTrustedProxyMiddleware` (`TRUSTED_PROXY` + `TRUSTED_PROXY_COUNT`) for lazy reverse-proxy DNS resolution (e.g. Docker `caddy`).

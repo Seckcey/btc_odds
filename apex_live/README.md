@@ -16,6 +16,13 @@ In minutes 3–14 the recipe looks for a calm market and tries to buy 100 contra
 
 It tries to sell at a 3% net gain, a 20% net loss, after five minutes or when 15 seconds remain. Losses can exceed 20%. [Kalshi V2 limit orders](https://docs.kalshi.com/api-reference/orders/create-order-v2) take what is available immediately and cancel the rest. Sells can only reduce the open position. Live timing and prices differ from the practice simulator. An unfilled buy uses up the attempt for that round.
 
+## Interruptions and open positions
+
+- **Stop all new orders** stops both purchases and automatic sales. A submitted order may still fill. The desk keeps checking orders and settlements even when stopped.
+- With a trade or an order in progress, **Stop buying after this order** lets the desk manage only that trade. It stops when the trade ends or the purchase fills nothing. After a full stop, **Resume automatic sales for this trade only** can manage an existing position without restarting purchases. A missing or stale price delays orders until a fresh price arrives. A position can still lose money while prices are unavailable.
+- After a lost reply, use **Check this order again**. If the receipt is missing you may supply Kalshi's order ID. The server checks the original client reference, market, direction, quantity, final status and applicable fills. A missing or conflicting result stays unresolved. The server never resends an uncertain order or clears it just because time passed. If necessary, contact Kalshi with the reference shown on screen.
+- If you sold the entire remaining position yourself, stop all orders and use **Verify my manual sale**. The desk checks the market's fills against recorded purchases and sales, verifies no remaining position or resting orders and records the confirmed proceeds and fees. A mismatch or incomplete sale needs review. Verification sends no orders and leaves trading stopped.
+
 ## Operator notes
 
 - This is a separate Compose project. From the repository root, create `/srv/kalshi-btc-lab/apex-live/private` with owner 1000 and mode 0700. The practice service must publish `data/quiet/prices/quote.json` first. With a validated `apex-live:1` image installed, run `docker compose -f apex_live/compose.yaml up -d --no-build desk`. Do not add a proxy or publish the port beyond loopback. Keep the private directory outside the checkout and out of the practice app.

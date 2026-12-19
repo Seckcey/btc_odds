@@ -213,6 +213,8 @@ class Account:
                 outstanding += 1
         complete.sort(key=lambda item: item[0])
         pnl = fees = high = drop = ZERO
+        exposed = sum((max(ZERO, ep.committed_cash_usd - ep.realized_net_proceeds_usd)
+                       for ep in b.episodes.values() if ep.open_quantity > ZERO), ZERO)
         for _, gain, ep, _ in complete:
             pnl += gain
             fees += ep.total_fees_usd
@@ -222,6 +224,7 @@ class Account:
             "key": r.key, "name": r.name, "start_minute": int(r.entry.min_seconds_elapsed / 60),
             "hold": r.hold, "start": str(r.start), "since": utc_iso(self.start), "state": self.state,
             "cash": str(b.cash_balance_usd), "available": str(b.available_cash_usd),
+            "at_risk": str(exposed), "reserved": str(b.reserved_cash_usd),
             "attempts": len(b.episodes), "unfilled": unfilled, "open": outstanding,
             "trades": len(complete), "wins": sum(g > 0 for _, g, _, _ in complete),
             "losses": sum(g < 0 for _, g, _, _ in complete),

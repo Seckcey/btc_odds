@@ -14,6 +14,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from .orderbook import OrderBookState
+from .practice_health import PracticeHealth
 from .quiet import Account, ORIGINAL, Quotes, RECIPES
 from .storage import OperationalStore
 from .time_utils import parse_utc, utc_iso, utc_now
@@ -36,6 +37,7 @@ class Round:
         self.market = market
         # After a restart we can still sell, but we may have missed the earlier high bid.
         self.complete = started_at is None or started_at <= parse_utc(market["open_time"])
+        self.observed_from = parse_utc(market["open_time"]) if self.complete else started_at
         self.accounts = accounts
         self.book = OrderBookState(market["ticker"])
         self.quotes = Quotes()
@@ -44,6 +46,10 @@ class Round:
         self.last = None
         self.gaps = 0
         self.samples = 0
+        self.delayed = self.reconnects = 0
+        self.longest_pause = 0.0
+        self.last_sample = None
+        self.snapshot_source = None
         self.last_published = None
 
     def gap(self):
@@ -63,6 +69,9 @@ class Round:
             self.gap()
             return
         if data["type"] == "orderbook_snapshot":
+            if self.snapshot_source is not None and identity != self.snapshot_source:
+                self.reconnects += 1
+            self.snapshot_source = identity
             self.connection, self.fee = identity, None
             self.book.apply_ws_snapshot(msg, seq=seq, received_at_utc=stamp, envelope=data)
         elif self.connection is None:
@@ -79,6 +88,8 @@ class Round:
         if not self.book.is_usable or self.book.crossed_book or not self.book.exchange_ts_ms:
             return
         if not 0 <= (now - ts).total_seconds() <= 1.5 or not -0.25 <= now.timestamp() - self.book.exchange_ts_ms / 1000 <= 1.5:
+            if ts >= self.observed_from:
+                self.delayed += 1
             return
         if self.last and ts <= self.last:
             return
@@ -87,6 +98,8 @@ class Round:
         if not parse_utc(self.market["open_time"]) <= ts < parse_utc(self.market["close_time"]):
             return
         self.last = ts
+        self.longest_pause = max(self.longest_pause, (ts - (self.last_sample or self.observed_from)).total_seconds())
+        self.last_sample = ts
         self.samples += 1
         self.quotes.observe(self.book, ts)
         row = self.quotes.entry_row(self.book, ts, self.market, self.fee) if self.complete else None
@@ -190,6 +203,7 @@ def run():
     with (OUTPUT / "runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         store = OperationalStore(OUTPUT / "practice.sqlite3")
+        health = PracticeHealth(OUTPUT)
         now = utc_now()
         started_at = now
         publish(OUTPUT / "prices/quote.json", {"gap": True})
@@ -206,6 +220,7 @@ def run():
                     settle_open(db, accounts, now)
                     market = current_market(db, now)
                     if not market or not current or market["ticker"] != current.book.ticker:
+                        health.observe(current, now)
                         tape.close()
                         publish(OUTPUT / "prices/quote.json", {"gap": True})
                         current = Round(market, accounts, started_at=started_at) if market else None
@@ -216,12 +231,14 @@ def run():
                         "ticker": current.book.ticker if current else None,
                         "last_quote": utc_iso(current.last) if current and current.last else None,
                         "samples": current.samples if current else 0, "gaps": current.gaps if current else 0,
-                        "accounts": [a.scoreboard() for a in accounts],
+                        "quality": health.observe(current, now),
+                        "accounts": health.annotate(accounts, [a.scoreboard() for a in accounts]),
                     })
                 if current:
                     tape.drain(current, INPUT / "raw", OUTPUT / "prices" / "quote.json")
                 time.sleep(.035 if current else .5)
         finally:
+            health.close()
             tape.close()
             db.close()
             store.close()
