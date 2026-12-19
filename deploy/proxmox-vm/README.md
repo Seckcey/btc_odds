@@ -14,7 +14,7 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
 
 ## Security & Web Console Architecture
 
-- **Apex Odds Web Console**: Branded **Apex Odds — Kalshi KXBTC15M Research Lab** with multi-size favicons/PWA manifest and a 4-card plain-English **"At a Glance"** overview (Live Feeds & Current Round, Plain-English Bot Decision Translator + Final-Minute 60-tick Settlement Lock progress meter, Practice Money Scorecard, and 30-Day Proof & 3-Loss Safety Brake tracker) above a collapsible engineering telemetry drawer.
+- The public practice dashboard separates **Current round**, **Practice recipes**, **Past results** and **More details**. The optional [real-money app](../../apex_live/README.md) has a separate Compose project, SSH access, key, storage and explicit start button. No public route reaches it.
 - `collector` binds **only** inside an internal Docker bridge network (`expose: 8000`), never directly to the host NIC.
 - `caddy` terminates HTTPS on `80`/`443` (automatic Let's Encrypt when a domain is configured, or temporary `:443` `tls internal` until DNS is ready) and proxies to `collector:8000` with `TRUSTED_PROXY=caddy`, `TRUSTED_PROXY_COUNT=1`, and `COOKIE_SECURE=true`. `DynamicTrustedProxyMiddleware` resolves `caddy` lazily over Docker DNS (stripping untrusted `X-Forwarded-*` headers from any non-proxy peer; use `TRUSTED_PROXY_COUNT=0` for direct loopback).
 - Every dashboard and `/api/*` endpoint (except minimal `GET /healthz` returning `{"ok": true|false}`) requires a `scrypt`-verified login issuing a 256-bit HMAC-SHA256-hashed session cookie (`HttpOnly`, `SameSite=Lax`, `Secure`), per-session CSRF token on `POST` actions, strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), and rolling IP brute-force lockout (`8` failed attempts / 15 min -> HTTP `429`).
@@ -40,6 +40,14 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
    sudo chown -R 1000:1000 /srv/kalshi-btc-lab/data
    kalshi-lab start
    ```
+
+## Upgrading an existing practice installation
+
+Create `/srv/kalshi-btc-lab/data/quiet/prices` as UID 1000 before the upgrade. Both practice services use the same tested image. The networkless `quiet` service reads `raw` and `state` read-only. Its new database, price snapshot and dashboard summary belong in `data/quiet`. Keep the database on future releases. The original collector reads the summary through a read-only mount. Neither service has access to live trading keys.
+
+Check free space on the mounted filesystem and measure daily growth. Full WebSocket capture can exceed 2 GB per day even after compression. Older storage estimates above may cover only a subset of the feeds. Preserve existing archives and allow for uncompressed open rounds and backups.
+
+After loading the tested image, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps collector quiet`. Check service health, recent timestamps in `data/quiet/results.json`, and **Practice recipes**. The first partial round can show prices but will have no new purchases. For rollback, stop any real trading first, stop the quiet service and restore the earlier collector image and matching manifest. Keep both data directories intact.
 
 ## Day-to-Day Management (`kalshi-lab`)
 

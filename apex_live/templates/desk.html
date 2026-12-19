@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Apex Odds · Real money</title>
+  <link rel="stylesheet" href="/static/desk.css">
+  {% if s and (s.running or s.pending or s.position) %}<meta http-equiv="refresh" content="8">{% endif %}
+</head>
+<body>
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{ session.csrf }}">{% endmacro %}
+{% macro money(value) %}${{ "%.2f"|format(value|float) }}{% endmacro %}
+<header><strong>Apex Odds <span>Real money</span></strong>
+{% if s %}<form method="post">{{ csrf() }}<button class="text" name="action" value="logout">Sign out</button></form>{% endif %}
+</header>
+<main>
+{% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
+{% if not s %}
+<section class="login">
+  <p class="label">Private access</p><h1>Sign in to trade</h1>
+  <p>Use the code in the Apex Live window. Only enter it on this computer at <b>127.0.0.1</b>.</p>
+  <form method="post">{{ csrf() }}<label>One-time code<input name="code" type="password" autocomplete="one-time-code" required autofocus></label>
+    <button>Sign in</button></form>
+</section>
+{% else %}
+<div class="top"><div><p class="label">Bitcoin · 15-minute rounds</p>
+<h1>Quiet market <small>Original</small></h1></div>
+<form method="post">{{ csrf() }}
+{% if s.running %}<button class="stop" name="action" value="stop">Stop all new orders</button>
+{% else %}<span class="stopped">Trading stopped</span>{% endif %}</form></div>
+<p role="status">{{ s.status }}</p>
+{% if s.pending %}<p class="warn">An order is waiting for confirmation. Check <a href="https://kalshi.com/portfolio" target="_blank" rel="noreferrer">your Kalshi orders</a>. Do not duplicate it.</p>{% endif %}
+{% if s.position %}<p class="warn">You own {{ s.position.qty }} {{ s.position.side|upper }} contracts in {{ s.position.ticker }}.
+Stopping leaves your position on Kalshi. Manage it there or wait for the result.</p>{% endif %}
+<div class="metrics">
+  <section><p>Recipe cash</p><b>{{ money(s.cash) }}</b><p>{{ "After buys and sales" if s.funded else "No money assigned" }}</p></section>
+  <section><p>Profit after fees</p><b>{{ money(s.net) }}</b><p>{{ s.trades }} finished · {{ s.wins }} won</p></section>
+  <section><p>Fees paid</p><b>{{ money(s.fees) }}</b><p>Includes open trades</p></section>
+</div>
+<div class="layout">
+<section>
+  <h2>1. Add money on Kalshi</h2>
+  <p>Deposit into your own prediction market account. This app cannot move money from your bank or withdraw funds.</p>
+  <a class="link" href="https://kalshi.com/account/banking" rel="noreferrer" target="_blank">Open Kalshi Transfers ↗</a>
+  <hr>
+  <h2>2. Connect your account</h2>
+  {% if not s.connected %}
+  <p>Create a separate <a href="https://kalshi.com/account/profile" rel="noreferrer" target="_blank">Kalshi API key</a> with permission to read your balance, positions, orders and fills, and to trade. Use your primary account. Leave the practice key alone.</p>
+  <p>The key lets this app trade for you. It is saved without encryption in a private folder on this server. Keep a safe copy and never share it in chat.</p>
+  <form method="post" enctype="multipart/form-data">{{ csrf() }}
+    <label>Kalshi key ID<input name="key_id" required autocomplete="off" spellcheck="false"></label>
+    <label>Private key file<input type="file" required name="key_file"></label>
+    <button name="action" value="connect">Connect and check balance</button>
+  </form>
+  {% else %}
+  <p>Account connected. {% if s.balance is not none %}Last available balance for Bitcoin rounds <b>{{ money(s.balance) }}</b>.{% endif %}</p>
+  <form method="post">{{ csrf() }}<button class="text" name="action" value="refresh">Check balance</button></form>
+  {% endif %}
+</section>
+<section>
+  <h2>3. Choose a recipe</h2>
+  <form method="post">{{ csrf() }}
+    <label>Recipe<select name="recipe"><option value="original">Quiet market · Original (3–14 min)</option></select></label>
+    <p>Also called Quiet Theta. In minutes 3–14 it looks for a calm market and tries to buy 100 contracts once per round.</p>
+    <p>It tries to sell at a 3% gain or 20% loss, after five minutes, or with 15 seconds left. An order can fill partly or miss. A loss can be larger than 20%.</p>
+    <p class="warn"><strong>You can lose the entire $100.</strong> One purchase can use almost all of it. This recipe reuses proceeds and never tops up from other funds. A loss can leave too little for the next trade.</p>
+    {% if s.running %}<p>Running on the server. Closing this page or signing out does not stop trading. Stop prevents further buys and sales. It cannot undo orders already sent.</p>
+    {% elif not s.connected %}<p>Connect your account to enable trading.</p>
+    {% elif not s.pending %}
+      <button class="start" name="action" value="start">{{ "Resume with remaining cash" if s.funded else "Use $100 and start real trading" }}</button>
+      <p>{{ "Resuming does not add money." if s.funded else "This assigns $100 of your Kalshi balance to the recipe. The money stays on Kalshi." }}</p>
+    {% endif %}
+  </form>
+</section>
+</div>
+<section><h2>Recent activity</h2>
+{% if s.history %}<table><thead><tr><th>Time (UTC)</th><th>What happened</th><th>Round</th><th>Contracts</th><th>Value before fees</th></tr></thead>
+<tbody>{% for item in s.history %}<tr><td>{{ item.time[:19]|replace("T"," ") }}</td><td>{{ item.action }} {{ item.side|default("")|upper }}</td><td>{{ item.ticker|default("—") }}</td><td>{{ item.qty|default("—") }}</td><td>{{ money(item.gross) if item.gross is defined else "—" }}</td></tr>{% endfor %}</tbody></table>
+{% else %}<p>No real orders yet.</p>{% endif %}</section>
+{% endif %}
+</main>
+</body></html>

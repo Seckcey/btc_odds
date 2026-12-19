@@ -270,13 +270,13 @@ async function refresh() {
     const brtiLive = Boolean(brtiStream.available);
 
     document.getElementById("clock-line").textContent =
-      `Local (${d.config.display_timezone}): ${fmt(d.timestamps.now_local)}  |  UTC: ${fmt(d.timestamps.now_utc)}`;
+      `Updated ${fmt(d.timestamps.now_local)} · ${d.config.display_timezone}`;
 
     const badges = [
-      `<span class="badge info">SERIES: ${escapeHtml(d.config.series_ticker)} ONLY</span>`,
-      `<span class="badge good">MODE: ${escapeHtml(d.config.execution_mode.toUpperCase())}</span>`,
-      `<span class="badge ${c.running ? "good" : "warn"}">REST POLLER: ${c.running ? "RUNNING" : "IDLE"}</span>`,
-      `<span class="badge ${wsConnected && brtiLive ? "good" : "warn"}">AUTH WS / BRTI: ${escapeHtml(ws.state.toUpperCase())}${wsConnected && !brtiLive ? " (BRTI STALE)" : ""}</span>`,
+      `<span class="badge info">Bitcoin · 15 min</span>`,
+      `<span class="badge good">Practice money</span>`,
+      `<span class="badge ${c.running ? "good" : "warn"}">Price checks ${c.running ? "on" : "off"}</span>`,
+      `<span class="badge ${wsConnected && brtiLive ? "good" : "warn"}">Live prices ${wsConnected && brtiLive ? "on" : "delayed"}</span>`,
     ];
     document.getElementById("status-badges").innerHTML = badges.join("");
 
@@ -309,11 +309,11 @@ async function refresh() {
     }
 
     document.getElementById("active-market-kv").innerHTML = kvHtml([
-      ["Active Ticker", mk ? mk.ticker : "No open window"],
-      ["Official Strike", mk && mk.floor_strike !== null ? "$" + Number(mk.floor_strike).toFixed(2) : "--"],
-      ["Live CF BRTI Spot", brtiSpotText],
-      ["BRTI 60s Settlement Avg", brtiAvgText],
-      ["BRTI vs Strike Gap", brtiGapText, brtiGapCls],
+      ["Round ID", mk ? mk.ticker : "No open window"],
+      ["Price to beat", mk && mk.floor_strike !== null ? "$" + Number(mk.floor_strike).toFixed(2) : "--"],
+      ["Bitcoin price now", brtiSpotText],
+      ["Average over 60 seconds", brtiAvgText],
+      ["Distance from starting price", brtiGapText, brtiGapCls],
       ["Comparator / Precision", mk ? `${mk.strike_type || "--"} (round ${mk.round_digits || "2"})` : "--"],
       ["Window Open (PT)", mk ? mk.open_time_local : "--"],
       ["Window Close (PT)", mk ? mk.close_time_local : "--"],
@@ -326,7 +326,7 @@ async function refresh() {
     ]);
 
     document.getElementById("health-kv").innerHTML = kvHtml([
-      ["Polls (session)", c.polls_completed],
+      ["Price checks since restart", c.polls_completed],
       ["Valid Books (session / total)", `${c.valid_books_session} / ${m.storage.valid_books_total}`],
       ["Last Receipt (PT)", c.last_poll_completed_local],
       ["Last Poll Age", c.last_poll_age_seconds !== null ? c.last_poll_age_seconds.toFixed(1) + "s" : "--"],
@@ -357,9 +357,9 @@ async function refresh() {
         <table>
           <thead>
             <tr>
-              <th>Side</th><th class="num">Ask</th><th class="num">Cost C</th>
-              <th class="num">1.03*C</th><th class="num">+3% Bid</th>
-              <th class="num">Move / Ticks</th><th class="num">Immed Drag</th><th>Status</th>
+              <th>Side</th><th class="num">Ask</th><th class="num">Cost with fees</th>
+              <th class="num">Needed for 3%</th><th class="num">+3% Bid</th>
+              <th class="num">Move / Ticks</th><th class="num">Cost to sell now</th><th>Status</th>
             </tr>
           </thead>
           <tbody>
@@ -381,12 +381,12 @@ async function refresh() {
 
     const cnt = d.statistical_counters;
     document.getElementById("counters-kv").innerHTML = kvHtml([
-      ["Model Evaluations", cnt.model_evaluations],
+      ["Times we checked the rules", cnt.model_evaluations],
       ["Paper Orders Submitted", cnt.orders_submitted],
       ["Paper Fills Recorded", cnt.fills_recorded],
       ["Contracts Traded", cnt.contracts_traded],
-      ["Completed Position Episodes", cnt.completed_position_episodes],
-      ["Distinct Live Markets Observed", cnt.distinct_markets_observed],
+      ["Finished trades", cnt.completed_position_episodes],
+      ["Different rounds seen", cnt.distinct_markets_observed],
     ]);
 
     const coord = d.coordinator || {};
@@ -398,9 +398,10 @@ async function refresh() {
     const isFairVal = Boolean(pol && pol.require_brti_fair_value);
     const phaseTag = document.getElementById("coord-phase-tag");
     if (phaseTag) {
-      phaseTag.textContent = isFairVal ? "PHASE D FAIR-VALUE" : "PHASE C SELECTIVE";
+      phaseTag.textContent = recipeNames[coord.experiment_id] || "Main practice account";
+      document.getElementById("main-recipe").textContent = phaseTag.textContent;
     }
-    let gateLabel = "Forward Qualification Gate";
+    let gateLabel = "Practice test progress";
     let gateText = "Calibrating...";
     let gateCls = "";
     if (isFairVal && qg) {
@@ -408,14 +409,14 @@ async function refresh() {
         gateText = `SAFETY STOP (${pol.safety_gate_reason || "harm_stop"})`;
         gateCls = "bad-text";
       } else if (qg.qualified) {
-        gateText = `QUALIFIED FOR MANUAL REVIEW (${qg.episodes} eps, ${qg.distinct_utc_days}d)`;
+        gateText = `Ready for review (${qg.episodes} trades, ${qg.distinct_utc_days}d)`;
         gateCls = "ok";
       } else {
-        gateText = `ACTIVE FORWARD SHADOW (${qg.episodes} eps, ${qg.losses} losses, ${qg.distinct_utc_days}/30d)`;
+        gateText = `Practice running (${qg.episodes} trades, ${qg.losses} losses, ${qg.distinct_utc_days}/30d)`;
         gateCls = "ok";
       }
     } else if (cal) {
-      gateLabel = "Walk-Forward Gate";
+      gateLabel = "Past test results";
       gateText = cal.gate_passed ? `ACTIVE SHADOW (${cal.settled_l2_markets} mkts)` : `SAFETY HOLD (${cal.gate_reason})`;
       gateCls = cal.gate_passed ? "ok" : "warn-text";
     }
@@ -449,14 +450,14 @@ async function refresh() {
           pol ? `${pol.loss_stop_net_roi} / ${pol.max_hold_seconds}s / ${pol.close_buffer_seconds}s` : "--",
         ];
     document.getElementById("coordinator-kv").innerHTML = kvHtml([
-      ["Experiment / Version", coord.experiment_id ? `${coord.experiment_id} (${coord.coordinator_version})` : "--"],
+      ["Recipe", recipeNames[coord.experiment_id] || "Waiting"],
       [gateLabel, gateText, gateCls],
       statRow,
       ["Latest Action / Side", ld ? `${ld.action}${ld.side ? " (" + ld.side.toUpperCase() + ")" : ""}` : "--"],
       ["Reason / Skip Gate", ld ? fmt(ld.skip_reason, "eligible") : "--"],
       ["Lower Prob / Cons. Edge", ld ? `${fmt(ld.p_target)} / ${fmt(ld.expected_net_return)}` : "--"],
       ["Paper Cash / Available", acct ? `$${acct.cash_balance_usd} / $${acct.available_cash_usd}` : "--"],
-      ["Open Paper Episodes", acct ? acct.open_episodes_count : 0],
+      ["Trades still open", acct ? acct.open_episodes_count : 0],
       bandRow,
       exitRow,
     ]);
@@ -472,25 +473,25 @@ async function refresh() {
     const feedsLead = document.getElementById("glance-feeds-lead");
     if (feedsLead) {
       feedsLead.textContent = allFeedsGreen
-        ? "Connected live to Kalshi's order book and the 1-second Bitcoin settlement price feed."
+        ? "We check the Bitcoin price every second. The average price in the last minute decides the winner."
         : (wsConnected
-            ? "WebSocket connected; waiting for fresh 1-second Bitcoin ticks."
-            : "Running on 2-second REST audit poller while WebSocket reconnects or warms up.");
+            ? "Connected. Waiting for a new Bitcoin price."
+            : "Checking every two seconds while the live feed reconnects.");
     }
     let plainGap = "--";
     if (brti && brti.vs_strike_dollars !== null && brti.vs_strike_dollars !== undefined) {
       const diff = Number(brti.vs_strike_dollars);
       const aheadSide = brti.currently_in_the_money || (diff >= 0 ? "YES" : "NO");
-      plainGap = `${aheadSide} leads by $${Math.abs(diff).toFixed(2)}`;
+      plainGap = `${aheadSide === "YES" ? "Up or tied" : "Down"} by $${Math.abs(diff).toFixed(2)}`;
     }
     const feedsKvEl = document.getElementById("glance-feeds-kv");
     if (feedsKvEl) {
       feedsKvEl.innerHTML = kvHtml([
-        ["Real-Money Lock", "Practice Only ($0 at risk)", "ok"],
+        ["Money in use", "Practice Only ($0 at risk)", "ok"],
         ["Current 15m Round", mk ? `${mk.close_time_local} (${fmtTimeLeft(secLeft)})` : "Waiting for open round"],
-        ["Bitcoin Price (1s BRTI)", brti && brti.value !== null && brti.value !== undefined ? `$${Number(brti.value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "--"],
-        ["Line to Beat (Strike)", mk && mk.floor_strike !== null ? `$${Number(mk.floor_strike).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "--"],
-        ["Who Is Ahead Right Now", plainGap, brti && brti.currently_in_the_money === "YES" ? "ok" : "warn-text"],
+        ["Bitcoin price now", brti && brti.value !== null && brti.value !== undefined ? `$${Number(brti.value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "--"],
+        ["Price to beat", mk && mk.floor_strike !== null ? `$${Number(mk.floor_strike).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "--"],
+        ["Who is ahead", plainGap, brti && brti.currently_in_the_money === "YES" ? "ok" : "warn-text"],
       ]);
     }
 
@@ -510,8 +511,8 @@ async function refresh() {
     const lockCount = document.getElementById("glance-lock-count");
     if (lockCount) {
       lockCount.textContent = (secLeft !== null && secLeft > 60)
-        ? `Starts at 60s left (${fmtTimeLeft(secLeft - 60)} to lock)`
-        : `${lockedTicks} / 60 ticks locked`;
+        ? `Starts with 60 seconds left`
+        : `${lockedTicks} of 60 seconds`;
     }
     const botKvEl = document.getElementById("glance-bot-kv");
     if (botKvEl) {
@@ -521,10 +522,10 @@ async function refresh() {
       const minK = pol && pol.min_locked_settlement_ticks !== undefined ? pol.min_locked_settlement_ticks : 15;
       const maxK = pol && pol.max_locked_settlement_ticks !== undefined ? fmt(pol.max_locked_settlement_ticks, 57) : 57;
       botKvEl.innerHTML = kvHtml([
-        ["Entry Window", `Final 60s only (${minK} to ${maxK} ticks locked)`],
-        ["Target Price Zone", pol && pol.min_entry_ask ? `$${pol.min_entry_ask} to $${pol.max_entry_ask}` : "$0.5500 to $0.9850"],
-        ["Cash-Out Rule", "Hold for $0 settlement fee, or sell early if overpaid"],
-        ["Latest Estimated Edge", edgePct],
+        ["When to buy", `Seconds ${minK}–${maxK} of the last minute`],
+        ["Price per contract", pol && pol.min_entry_ask ? `$${pol.min_entry_ask} to $${pol.max_entry_ask}` : "$0.5500 to $0.9850"],
+        ["When to sell", "Wait for the result unless a buyer offers more than we expect to earn"],
+        ["Expected gain after fees", edgePct],
       ]);
     }
 
@@ -569,7 +570,7 @@ async function refresh() {
         ["Available to Trade", `$${availCash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
         ["Entry Attempts / Fills", attemptsText],
         ["Finished Practice Trades", isFairVal && qg ? `${totalEps} (${winEps}W / ${lossEps}L / ${flatEps} break-even)` : `${totalEps} completed`],
-        ["Avg Win / Loss & Max DD", totalEps > 0 ? `${avgWStr} / ${avgLStr}${beWinStr} · DD ${maxDdStr}` : `-- · DD ${maxDdStr}`],
+        ["Average win / loss and biggest drop", totalEps > 0 ? `${avgWStr} / ${avgLStr}${beWinStr} · drop ${maxDdStr}` : `-- · drop ${maxDdStr}`],
         ["Open Practice Positions", acct ? String(acct.open_episodes_count || 0) : "0"],
       ]);
     }
@@ -581,7 +582,7 @@ async function refresh() {
     const isQualified = Boolean(isFairVal && qg && qg.qualified && !brakeTripped);
     setPill(
       "glance-proof-pill",
-      brakeTripped ? "Brake Stopped" : (isQualified ? "Ready for Review" : "Collecting Proof"),
+      brakeTripped ? "Brake Stopped" : (isQualified ? "Ready for Review" : "Testing"),
       brakeTripped ? "bad" : (isQualified ? "good" : "info")
     );
     const proofLead = document.getElementById("glance-proof-lead");
@@ -590,7 +591,7 @@ async function refresh() {
         ? "The safety brake stopped new practice trades because losses hit the early limit."
         : (isQualified
             ? "30-day practice proof passed — ready for manual human review (auto-live remains permanently off)."
-            : "Proving whether final-minute fair-value trades stay profitable after fees across 30 separate days.");
+            : "We count days with finished trades. We want to see if gains last after fees.");
     }
     const daysMeter = document.getElementById("glance-days-meter");
     if (daysMeter) daysMeter.value = Math.min(30, Math.max(0, daysDone));
@@ -610,8 +611,8 @@ async function refresh() {
       const dayShare = qg && qg.max_single_day_share !== undefined ? qg.max_single_day_share : undefined;
       proofKvEl.innerHTML = kvHtml([
         ["Early Safety Brake", brakeTripped ? "TRIPPED (Paused)" : "Armed & Safe", brakeTripped ? "bad-text" : "ok"],
-        ["Auto-Switch to Real Money", "Permanently Off (Human Only)", "ok"],
-        ["Single-Day Trade Share", qg && totalEps > 0 && dayShare !== undefined ? `${(Number(dayShare) * 100).toFixed(1)}% (needs <= 20%)` : "Needs <= 20% of trades from 1 day"],
+        ["Can this spend real money?", "No", "ok"],
+        ["Single-Day Trade Share (busiest day)", qg && totalEps > 0 && dayShare !== undefined ? `${(Number(dayShare) * 100).toFixed(1)}% (needs <= 20%)` : "No single day should make up more than 20% of trades"],
       ]);
     }
 
@@ -632,7 +633,7 @@ async function refresh() {
     const trades = m.recent_trades || [];
     document.getElementById("trades-wrap").innerHTML = trades.length ? `
       <table>
-        <thead><tr><th>Time (PT)</th><th>Ticker</th><th>Taker</th><th class="num">YES</th><th class="num">Qty</th></tr></thead>
+        <thead><tr><th>Time (PT)</th><th>Round</th><th>Side</th><th class="num">YES</th><th class="num">Contracts</th></tr></thead>
         <tbody>${trades.slice(0, 8).map((t) => `
           <tr>
             <td>${escapeHtml(fmt(t.created_time_local))}</td>
@@ -647,7 +648,7 @@ async function refresh() {
     const settled = m.recent_settled_markets || [];
     document.getElementById("settled-wrap").innerHTML = settled.length ? `
       <table>
-        <thead><tr><th>Ticker</th><th>Close (PT)</th><th class="num">Strike</th><th class="num">Exp</th><th>Result</th></tr></thead>
+        <thead><tr><th>Round</th><th>Close (PT)</th><th class="num">Price to beat</th><th class="num">Final price</th><th>Result</th></tr></thead>
         <tbody>${settled.slice(0, 8).map((s) => `
           <tr>
             <td>${escapeHtml(s.ticker.replace("KXBTC15M-", ""))}</td>
@@ -694,11 +695,11 @@ async function refreshReplay() {
       return;
     }
     el.innerHTML = `
-      <div class="muted note-sub">Settled L2 markets: ${escapeHtml(r.settled_l2_markets_available)} | Do-nothing control: $0.0000</div>
+      <div class="muted note-sub">Finished rounds: ${escapeHtml(r.settled_l2_markets_available)} | Skipping all trades: $0.0000</div>
       <table>
         <thead>
           <tr>
-            <th>Protocol</th><th class="num">Trades</th><th class="num">+3% Hits</th>
+            <th>Order delay</th><th class="num">Trades</th><th class="num">+3% Hits</th>
             <th class="num">Stops</th><th class="num">Timeouts</th>
             <th class="num">Net P&amp;L</th><th class="num">Fees</th>
           </tr>
@@ -706,7 +707,7 @@ async function refreshReplay() {
         <tbody>
           ${protos.map((p) => `
             <tr>
-              <td>${escapeHtml(p.protocol)}</td>
+              <td>${escapeHtml(recipeNames[p.protocol] || p.protocol)}</td>
               <td class="num">${escapeHtml(p.completed_trades)}</td>
               <td class="num">${escapeHtml(p.target_hits)} (${p.target_hit_rate !== null ? (p.target_hit_rate * 100).toFixed(1) + "%" : "--"})</td>
               <td class="num">${escapeHtml(p.loss_stops)}</td>
@@ -733,12 +734,13 @@ function pnlClass(valStr) {
 
 function fmtCell(splitObj) {
   if (!splitObj || splitObj.completed_trades === 0) {
-    return "-- (0t)";
+    return "No trades";
   }
   const hr = splitObj.target_hit_rate !== null ? (splitObj.target_hit_rate * 100).toFixed(1) + "%" : "--";
   const pnl = Number(splitObj.total_net_pnl_usd);
   const sign = pnl > 0 ? "+" : "";
-  return `${sign}$${pnl.toFixed(2)} (${hr}, ${splitObj.completed_trades}t)`;
+  const wins = (100 * splitObj.realized_win_rate).toFixed(1);
+  return `${sign}$${pnl.toFixed(2)} · ${splitObj.completed_trades} trades · ${wins}% profitable · ${hr} hit 3%`;
 }
 
 async function refreshWalkForward() {
@@ -761,17 +763,19 @@ async function refreshWalkForward() {
 
     wfEl.innerHTML = `
       <div class="muted note-sub">
-        Windows: Train=${escapeHtml(sp.train ? sp.train.count : 0)} | Val=${escapeHtml(sp.val ? sp.val.count : 0)} |
-        Holdout=${escapeHtml(sp.holdout ? sp.holdout.count : 0)} |
-        Gate: <span class="${g.passed ? "ok" : "warn-text"}">${escapeHtml(g.passed ? "PASSED (ACTIVE SHADOW)" : g.reason)}</span>
+        The first 60% of rounds set the baseline. The next 20% and newest 20% make up the last 40%.
+        Each cell shows profit after fees, finished trades, how often they made money and how often they earned 3%.
+        The extra buyer test for “${escapeHtml(recipeNames[g.candidate_policy_id] || "More buyers needed")}”
+        <span class="${g.passed ? "ok" : "warn-text"}">${g.passed ? "passed" : "has not passed"}</span>.
+        ${wf.stale ? "Waiting for updated results." : ""}
       </div>
       <table>
         <thead>
           <tr>
-            <th>Policy (250ms L2)</th>
-            <th class="num">Train (60%)</th>
-            <th class="num">Holdout (20%)</th>
-            <th class="num">OOS (Val+Hold)</th>
+            <th>Recipe (simulated orders)</th>
+            <th class="num">First 60%</th>
+            <th class="num">Newest 20%</th>
+            <th class="num">Last 40%</th>
             <th class="num">All (${escapeHtml(wf.total_settled_l2_markets)})</th>
           </tr>
         </thead>
@@ -783,7 +787,7 @@ async function refreshWalkForward() {
             const all = p.all && p.all["250ms"];
             return `
               <tr>
-                <td>${escapeHtml(p.label)}</td>
+                <td>${escapeHtml(recipeNames[_id] || p.label)}</td>
                 <td class="num ${tr ? pnlClass(tr.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(tr))}</td>
                 <td class="num ${ho ? pnlClass(ho.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(ho))}</td>
                 <td class="num ${oos ? pnlClass(oos.total_net_pnl_usd) : ""}">${escapeHtml(fmtCell(oos))}</td>
@@ -795,11 +799,11 @@ async function refreshWalkForward() {
 
     const zones = wf.zone_diagnostics || [];
     zdEl.innerHTML = `
-      <div class="muted note-sub">Empirical L2 +3% net target hit rate vs quadratic taker fee burden across price &amp; volatility regimes</div>
+      <div class="muted note-sub">How often each group earned at least 3% after fees.</div>
       <table>
         <thead>
           <tr>
-            <th>Regime / Price Band</th>
+            <th>Starting price</th>
             <th class="num">Trades</th>
             <th class="num">+3% Hits</th>
             <th class="num">Stops</th>
@@ -813,7 +817,7 @@ async function refreshWalkForward() {
             const hr = s.target_hit_rate !== null && s.target_hit_rate !== undefined ? (s.target_hit_rate * 100).toFixed(1) + "%" : "--";
             return `
               <tr>
-                <td>${escapeHtml(z.label)}</td>
+                <td>${escapeHtml(recipeNames[z.zone_id] || z.label)}</td>
                 <td class="num">${escapeHtml(fmt(s.completed_trades, 0))}</td>
                 <td class="num">${escapeHtml(fmt(s.target_hits, 0))} (${escapeHtml(hr)})</td>
                 <td class="num">${escapeHtml(fmt(s.loss_stops, 0))}</td>

@@ -1,7 +1,7 @@
 {
-  "name": "Apex Odds — Kalshi KXBTC15M Research Lab",
+  "name": "Apex Odds · Bitcoin practice",
   "short_name": "Apex Odds",
-  "description": "Practice-only Kalshi KXBTC15M 15-minute Bitcoin fair-value research console.",
+  "description": "Try Bitcoin predictions with practice money in 15-minute rounds.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b1018",

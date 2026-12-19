@@ -70,7 +70,7 @@ LOGIN_HTML = (
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign In — Apex Odds · Kalshi KXBTC15M Research Lab</title>
+<title>Sign in to Apex Odds practice</title>
 """
     + HEAD_BRAND_LINKS
     + """
@@ -84,7 +84,7 @@ LOGIN_HTML = (
     <div class="login-body">
       <div class="safety-pill">PRACTICE MODE · $0 REAL MONEY AT RISK</div>
       <h1>Apex Odds Sign In</h1>
-      <p class="subtitle">Kalshi KXBTC15M 15-Minute Bitcoin Console</p>
+      <p class="subtitle">Practice predicting Bitcoin prices in 15-minute rounds.</p>
       {% if error_message %}
       <div class="error-banner" role="alert">{{ error_message }}</div>
       {% endif %}
@@ -96,7 +96,7 @@ LOGIN_HTML = (
         <input id="password" name="password" type="password" required autocomplete="current-password">
         <button type="submit">Sign In to Apex Odds</button>
       </form>
-      <p class="footer-note">Authorized read-only research access only.</p>
+      <p class="footer-note">Practice only. No real money changes hands.</p>
     </div>
   </main>
 </body>
@@ -110,7 +110,7 @@ DASHBOARD_HTML = (
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Apex Odds — Kalshi KXBTC15M Research Lab</title>
+<title>Apex Odds · Bitcoin practice</title>
 """
     + HEAD_BRAND_LINKS
     + """
@@ -123,9 +123,9 @@ DASHBOARD_HTML = (
     <div class="brand-copy">
       <div class="brand-title-row">
         <h1>Apex Odds</h1>
-        <span class="brand-pill">Kalshi KXBTC15M Research Lab</span>
+        <span class="brand-pill" title="Kalshi KXBTC15M Research Lab">Practice only</span>
       </div>
-      <div class="brand-tagline">Plain-English 15-Minute Bitcoin Settlement Monitor · Practice Money Only ($0 Real Money at Risk)</div>
+      <div class="brand-tagline">Bitcoin in 15-minute rounds · $0 real money at risk</div>
       <div class="muted mono" id="clock-line">Loading live clock and connection status...</div>
     </div>
   </div>
@@ -143,15 +143,55 @@ DASHBOARD_HTML = (
   </div>
 </header>
 
-<section class="glance-section" aria-label="Plain-English Summary">
+<nav class="page-nav" aria-label="Main menu">
+  <a href="#today">Current round</a>
+  <a href="#recipes">Practice recipes</a>
+  <a href="#history">Past results</a>
+  <a href="#details">More details</a>
+</nav>
+
+<section id="recipes" class="glance-section" aria-labelledby="recipes-title" hidden>
   <div class="section-heading">
-    <h2>At a Glance — Plain-English Live Summary</h2>
-    <span class="muted">Refreshes every 3 seconds · Raw math and audit tables are right below</span>
+    <h2 id="recipes-title">Which recipe works best?</h2>
+    <span class="pill-state info" id="quiet-status" role="status">Checking prices…</span>
+  </div>
+  <p>Each recipe follows the same Bitcoin rounds with its own pretend money. Nothing here can place a real order.</p>
+  <div id="quiet-results" class="card">Loading the practice accounts…</div>
+  <div class="card recipe-panel">
+    <label for="quiet-choice">See how a recipe works</label>
+    <select id="quiet-choice"></select>
+    <div id="quiet-detail"></div>
+  </div>
+</section>
+
+<section id="history" class="glance-section" aria-labelledby="past-title" hidden>
+  <div class="section-heading"><h2 id="past-title">What would have happened?</h2></div>
+  <p>These tests use past prices. No money moved. The same round can appear in more than one test.</p>
+  <section class="card">
+    <h2>Compare recipes</h2>
+    <div id="walk-forward-wrap"><div class="muted">Checking past rounds…</div></div>
+  </section>
+  <div class="grid recipe-panel">
+    <section class="card">
+      <h2>How much did the starting price matter?</h2>
+      <div id="zone-diag-wrap"></div>
+    </section>
+    <section class="card">
+      <h2>What if orders took longer?</h2>
+      <div id="replay-wrap"><div class="muted">Checking order delays…</div></div>
+    </section>
+  </div>
+</section>
+
+<section id="today" class="glance-section" aria-label="Current round">
+  <div class="section-heading">
+    <h2><span id="main-recipe">Last-minute check</span> · Main practice account</h2>
+    <span class="muted">Updates every 3 seconds · <a href="#recipes">Compare practice recipes</a></span>
   </div>
   <div class="glance-grid">
     <article class="card glance-card">
       <div class="glance-top">
-        <h3>1. Live Feeds &amp; Current Round</h3>
+        <h3>1. Is Bitcoin above the starting price?</h3>
         <span class="pill-state info" id="glance-feeds-pill">Checking...</span>
       </div>
       <p class="glance-lead" id="glance-feeds-lead">Checking Kalshi order book and 1-second Bitcoin price stream...</p>
@@ -160,14 +200,14 @@ DASHBOARD_HTML = (
 
     <article class="card glance-card">
       <div class="glance-top">
-        <h3>2. What the Bot Is Doing &amp; Why</h3>
+        <h3>2. What is the app doing?</h3>
         <span class="pill-state info" id="glance-bot-pill">Watching</span>
       </div>
       <p class="glance-headline" id="glance-bot-headline">Waiting for first live evaluation...</p>
       <div class="meter-block">
         <div class="meter-labels">
-          <span id="glance-lock-label">Final-Minute Settlement Lock</span>
-          <span class="mono" id="glance-lock-count">0 / 60 ticks</span>
+          <span id="glance-lock-label">Seconds into the last minute</span>
+          <span class="mono" id="glance-lock-count">0 / 60 seconds</span>
         </div>
         <progress class="meter" id="glance-lock-meter" max="60" value="0"></progress>
       </div>
@@ -176,11 +216,11 @@ DASHBOARD_HTML = (
 
     <article class="card glance-card">
       <div class="glance-top">
-        <h3>3. Practice Money Scorecard</h3>
+        <h3>3. How much did we make or lose?</h3>
         <span class="pill-state good" id="glance-scorecard-pill">$0 Real Risk</span>
       </div>
       <div class="hero-metric">
-        <span class="hero-metric-label">Practice Net Profit / Loss</span>
+        <span class="hero-metric-label">Profit after fees</span>
         <span class="hero-metric-value mono" id="glance-net-pnl">$0.00</span>
       </div>
       <div class="kv" id="glance-scorecard-kv"></div>
@@ -188,20 +228,20 @@ DASHBOARD_HTML = (
 
     <article class="card glance-card">
       <div class="glance-top">
-        <h3>4. 30-Day Proof &amp; Safety Brake</h3>
+        <h3>4. How is the 30-day test going?</h3>
         <span class="pill-state good" id="glance-proof-pill">Protected</span>
       </div>
       <p class="glance-lead" id="glance-proof-lead">Collecting 30 separate days of live practice results before any real-money decision.</p>
       <div class="meter-block">
         <div class="meter-labels">
-          <span>30-Day Proof Calendar</span>
+          <span>Days with completed trades</span>
           <span class="mono" id="glance-days-count">0 / 30 days</span>
         </div>
         <progress class="meter" id="glance-days-meter" max="30" value="0"></progress>
       </div>
       <div class="meter-block">
         <div class="meter-labels">
-          <span>Early Safety Brake (Stops at 3 Losses in First 100)</span>
+          <span>Stop after 3 losses in the first 100 trades</span>
           <span class="mono" id="glance-brake-count">0 / 3 losses</span>
         </div>
         <progress class="meter meter-warn" id="glance-brake-meter" max="3" value="0"></progress>
@@ -211,20 +251,20 @@ DASHBOARD_HTML = (
   </div>
 </section>
 
-<details class="tech-drawer" open>
+<details id="details" class="tech-drawer" open>
   <summary class="tech-summary">
-    <span>Detailed Engineering &amp; Audit Telemetry (Order Book, Fee Friction, L2 Replay, Walk-Forward &amp; Storage)</span>
-    <span class="tag">CLICK TO COLLAPSE / EXPAND</span>
+    <span>Prices, rules and connection details</span>
+    <span class="tag">Show or hide</span>
   </summary>
   <div class="tech-body">
     <div class="grid">
       <section class="card">
-        <h2>Active 15m Contract <span class="tag" id="active-source-tag">MEASURED (REST + BRTI)</span></h2>
+        <h2>Current round <span class="tag" id="active-source-tag">MEASURED (REST + BRTI)</span></h2>
         <div class="kv" id="active-market-kv"></div>
       </section>
 
       <section class="card">
-        <h2>Collection Health &amp; Freshness <span class="tag">MEASURED</span></h2>
+        <h2>Are prices up to date? <span class="tag">MEASURED</span></h2>
         <div class="kv" id="health-kv"></div>
         <div class="notice">
           <strong id="limitations-heading">Collection Stream Notes:</strong>
@@ -233,69 +273,54 @@ DASHBOARD_HTML = (
       </section>
 
       <section class="card">
-        <h2>Live +3% Net Target Friction (100 Contracts) <span class="tag">HYPOTHETICAL ARITHMETIC</span></h2>
+        <h2>What would it take to earn 3% on 100 contracts? <span class="tag">Example only</span></h2>
         <div id="friction-table-wrap"></div>
       </section>
 
       <section class="card">
-        <h2>Sample Integrity Counters <span class="tag">SEPARATED COUNTS</span></h2>
+        <h2>What have we counted? <span class="tag">All practice activity</span></h2>
         <div class="kv" id="counters-kv"></div>
         <div class="muted note-sub">
-          Evaluations, orders, fills, contracts, completed episodes, and distinct markets are always tracked independently.
+          One order can buy several contracts. A trade is complete when we sell or the round ends.
         </div>
       </section>
     </div>
 
     <div class="grid">
       <section class="card">
-        <h2>Coordinator &amp; Shadow Paper Policy <span class="tag" id="coord-phase-tag">SHADOW PAPER</span></h2>
+        <h2>Rules for the main recipe <span class="tag" id="coord-phase-tag">Practice</span></h2>
         <div class="kv" id="coordinator-kv"></div>
       </section>
 
-      <section class="card">
-        <h2>Recorded L2 First-Passage Replay <span class="tag">PHASE B EMPIRICAL</span></h2>
-        <div id="replay-wrap"><div class="muted">Loading L2 replay summary...</div></div>
-      </section>
     </div>
 
     <div class="grid">
       <section class="card">
-        <h2>Walk-Forward Out-of-Sample &amp; Holdout Verdict <span class="tag">60 / 20 / 20 CHRONOLOGICAL</span></h2>
-        <div id="walk-forward-wrap"><div class="muted">Loading walk-forward splits...</div></div>
-      </section>
-
-      <section class="card">
-        <h2>Price-Zone &amp; Quiet-Moment Edge Discovery <span class="tag">FEE CURVE + VOLATILITY</span></h2>
-        <div id="zone-diag-wrap"><div class="muted">Loading zone &amp; volatility diagnostics...</div></div>
-      </section>
-    </div>
-
-    <div class="grid">
-      <section class="card">
-        <h2>Historical Import &amp; Storage Audit <span class="tag">PROVENANCE + PARQUET</span></h2>
+        <h2>Saved market history <span class="tag">Data checks</span></h2>
         <div class="kv" id="historical-kv"></div>
       </section>
 
       <section class="card">
-        <h2>Recent Public Trades <span class="tag">DEDUPLICATED TAPE</span></h2>
+        <h2>What others traded <span class="tag">Each trade counted once</span></h2>
         <div id="trades-wrap"></div>
       </section>
     </div>
 
     <div class="grid">
       <section class="card">
-        <h2>Recent Settled KXBTC15M Windows <span class="tag">OFFICIAL OUTCOMES</span></h2>
+        <h2>How recent rounds ended <span class="tag">Kalshi results</span></h2>
         <div id="settled-wrap"></div>
       </section>
 
       <section class="card">
-        <h2>Recent Data-Health &amp; Rotation Events <span class="tag">AUDIT LOG</span></h2>
+        <h2>Connection and price updates <span class="tag">History</span></h2>
         <div id="events-wrap"></div>
       </section>
     </div>
   </div>
 </details>
 
+<script src="/static/practice.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
 </body>
 </html>
@@ -878,6 +903,15 @@ def create_app(
             "timestamp_utc": utc_iso(),
         }
         return jsonify(payload), (200 if healthy else 503)
+
+    @app.get("/api/practice")
+    def practice_results() -> Response:
+        # The companion publishes an atomic, display-only summary. No broker or database access.
+        try:
+            data = (config.data_dir / "quiet" / "results.json").read_bytes()
+        except OSError:
+            return jsonify({"mode": "practice", "accounts": [], "as_of": None})
+        return Response(data, mimetype="application/json")
 
     @app.get("/api/status")
     def api_status() -> Response:

@@ -6,6 +6,11 @@ __pycache__
 .env
 *.env
 secrets
+apex_live/private
+**/connection.json
+**/connection.tmp
+**/*.pem
+**/*.key
 Kalshi_Bitcoin_Research.zip
 research/kalshi_research/data
 var

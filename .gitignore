@@ -4,6 +4,9 @@
 *.pem
 *.key
 secrets/
+apex_live/private/
+connection.json
+connection.tmp
 
 # Raw research archive and bulky imported datasets (tracked via research/PROVENANCE_IMPORT.md)
 Kalshi_Bitcoin_Research.zip
