@@ -156,6 +156,22 @@ DASHBOARD_HTML = (
     <span class="pill-state info" id="quiet-status" role="status">Checking prices…</span>
   </div>
   <p>Each recipe follows the same Bitcoin rounds with its own pretend money. Nothing here can place a real order.</p>
+  <div class="recipe-panel">
+    <label for="quiet-group">What do you want to compare?</label>
+    <select id="quiet-group">
+      <option value="first">First five accounts, including $100</option>
+      <optgroup label="New tests">
+        <option value="size">How long can $100 last?</option>
+        <option value="goals">Profit goals · 1% to 7%</option>
+        <option value="time">When to sell without a profit goal</option>
+        <option value="loss">How much to risk on a trade</option>
+        <option value="lower">Lower buy prices · up to 10%</option>
+        <option value="fills">Slower orders and fewer buyers</option>
+        <option value="all">All 25 new tests</option>
+      </optgroup>
+    </select>
+    <p id="quiet-guide"></p>
+  </div>
   <div id="quiet-results" class="card">Loading the practice accounts…</div>
   <div class="card recipe-panel">
     <label for="quiet-choice">See how a recipe works</label>
@@ -909,6 +925,15 @@ def create_app(
         # The companion publishes an atomic, display-only summary. No broker or database access.
         try:
             data = (config.data_dir / "quiet" / "results.json").read_bytes()
+        except OSError:
+            return jsonify({"mode": "practice", "accounts": [], "as_of": None})
+        return Response(data, mimetype="application/json")
+
+    @app.get("/api/practice/comparisons")
+    def comparison_results() -> Response:
+        # Only the aggregate report directory is mounted in the dashboard.
+        try:
+            data = (config.data_dir / "comparisons" / "results.json").read_bytes()
         except OSError:
             return jsonify({"mode": "practice", "accounts": [], "as_of": None})
         return Response(data, mimetype="application/json")

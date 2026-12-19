@@ -18,15 +18,51 @@ const recipeNames = {
 (() => {
   const el = (id) => document.getElementById(id);
   const cash = (n) => Number(n).toLocaleString("en-US", {style: "currency", currency: "USD"});
-  const local = (utc) => new Date(utc).toLocaleString("en-US", {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
+  const local = (utc) => new Date(utc).toLocaleString("en-US", {month:"short", day:"numeric", hour:"numeric", minute:"2-digit", timeZoneName:"short"});
   const states = {
     waiting: "Waiting for prices", watching: "Watching prices", next_round: "Starts next round",
-    low_cash: "Too little cash for 100 contracts", buying: "Trying to buy", holding: "Bought",
+    low_cash: "Too little cash for this order", buying: "Trying to buy", holding: "Bought",
     selling: "Trying to sell", closed: "Trade finished", cancelled_unfilled: "Order did not fill",
+    no_room: "Waiting for a price that leaves room for the goal",
   };
-  const exits = {market_settlement: "Round ended", target_3pct: "Tried for 3%", loss_stop: "Tried to limit loss", time_deadline: "Time ran out"};
+  const exits = {market_settlement: "Round ended", loss_stop: "Tried to limit loss", time_deadline: "Time ran out"};
+  const guides = {
+    first: "The first five accounts keep their original start dates and balances. Choose a new test above to compare different ways to sell.",
+    goals: "How much should we aim to earn after fees? Each test skips prices where its goal is out of reach. A higher goal can mean fewer trades.",
+    time: "Would it pay to wait? These five tests have no profit goal. The original 3% recipe is shown for comparison.",
+    loss: "Every recipe here aims for 3%. We change when it tries to cut a loss. A fast price drop can cost more than the chosen limit.",
+    lower: "At the usual 90.5–95.8¢ price, fees leave too little room for 10%. These tests buy at 85–89¢ and allow a one-cent gap between buyers and sellers. Compare them with each other.",
+    fills: "What if orders take longer or only half the contracts are available? Each test changes one thing about the original 3% recipe.",
+    size: "Four new $100 accounts wait for the same buying opportunity. They buy different amounts. A smaller order puts less of the account at risk. No account gets a refill.",
+    all: "These tests started together. Several may buy in the same round, so their wins can overlap. Check the biggest drop as well as profit.",
+  };
+  const group = el("quiet-group");
   const choice = el("quiet-choice");
   let accounts = [], pending = false;
+
+  function rules(a) {
+    if (a.hold) return "Wait for Kalshi’s result, even if the price drops.";
+    if (!a.group) return "Try to sell after earning 3% or losing 20%, after five minutes, or with 15 seconds left. The sale price can change.";
+    const triggers = [];
+    if (a.target != null) triggers.push("a " + Number(a.target) + "% gain after fees");
+    if (a.stop != null) triggers.push("a " + Number(a.stop) + "% loss");
+    if (a.minutes) triggers.push(Number(a.minutes) + (a.minutes === 1 ? " minute" : " minutes") + " after buying", "15 seconds left");
+    if (!a.minutes) return "Wait for the result unless the trade loses " + Number(a.stop) + "%. Then try to sell.";
+    return "Try to sell as soon as one of these happens — " + triggers.join(", ") + ".";
+  }
+
+  function comparisonNote(a) {
+    if (!a.group) return "";
+    const benchmark = a.group === "lower" ? "the lower-price 3% recipe" : "the original 3% recipe";
+    const stats = a.trades ? "Worst trade " + cash(a.worst) + ". " +
+      (a.hits == null ? "" : Number(a.hits) + " of " + Number(a.trades) + " finished trades earned at least " + Number(a.target) + "%. ") : "";
+    if (a.group === "size") return "<p>" + stats + "Compare the cash left and how many trades each $100 account can afford.</p>";
+    const match = a.key === a.reference ? "This is the 3% comparison for this price range." :
+      a.matched ? "Across " + Number(a.matched) + " matching purchases, this recipe earned " +
+        (Number(a.difference) === 0 ? "the same as " : cash(Math.abs(Number(a.difference))) + (Number(a.difference) > 0 ? " more than " : " less than ")) + benchmark + "." :
+        "No matching purchases have finished in both this recipe and " + benchmark + " yet.";
+    return "<p>" + stats + match + " Matches use the same round, side, order time, quantity and cost.</p>";
+  }
 
   function labelRows(container) {
     const table = container.querySelector("table");
@@ -53,18 +89,21 @@ const recipeNames = {
   function detail() {
     const a = accounts.find(x => x.key === choice.value);
     if (!a) return;
-    const rule = a.hold ? "Keep the contracts until Kalshi declares the winner." :
-      "Try to sell after earning 3% or losing 20%. Also try to sell after five minutes or with 15 seconds left, whichever comes first. The sale price can change.";
+    const band = a.group === "lower" ? "85–89¢" : "90.5–95.8¢";
+    const extra = a.group === "fills" ? (a.depth === 50 ? " Assume only half the listed contracts are available." :
+      " Wait 1.5 seconds for each order instead of a quarter of a second.") : "";
     const rows = a.recent.map(t => `<tr><td>${escapeHtml(local(t.closed))}</td>
       <td>${t.side === "yes" ? "Up or tied" : "Down"}</td><td>${Number(t.size)}</td><td>${cash(t.cost)}</td>
-      <td>${escapeHtml(exits[t.reason] || "Finished")}</td><td>${cash(t.fees)}</td>
+      <td>${escapeHtml(String(t.reason).startsWith("target_") ? "Tried for " + Number(a.target ?? 3) + "%" : exits[t.reason] || "Finished")}</td><td>${cash(t.fees)}</td>
       <td class="${pnlClass(t.net)}">${cash(t.net)}</td></tr>`).join("");
     el("quiet-detail").innerHTML = `
-      <p>In minutes ${Number(a.start_minute)}–14, look for a calm market and a likely winner priced at 90.5–95.8¢.
-      Try to buy 100 contracts once per round. ${rule}</p>
+      <p>In minutes ${Number(a.start_minute)}–14, look for a calm market and a likely winner priced at ${band}.
+      Try to buy ${Number(a.quantity ?? 100)} contracts once per round. ${rules(a)}${extra}</p>
+      ${comparisonNote(a)}
       <p class="muted">Started ${escapeHtml(local(a.since))} with ${cash(a.start)}. ${cash(a.available)} available now.
       ${Number(a.attempts)} orders to buy · ${Number(a.unfilled)} missed · ${Number(a.open)} still open.
-      Biggest drop from a previous high was ${cash(a.drawdown)}. Fees on finished trades totaled ${cash(a.fees)}.</p>
+      Biggest drop from a previous high was ${cash(a.drawdown)}. Fees on finished trades totaled ${cash(a.fees)}.
+      ${Number(a.days)} days with finished trades.</p>
       ${rows ? `<h3>Last 10 finished trades</h3><table><thead><tr><th>Finished</th><th>Prediction</th><th>Contracts</th>
       <th>Paid</th><th>Why it ended</th><th>Fees</th><th>Profit after fees</th></tr></thead><tbody>${rows}</tbody></table>` :
       "<p>No finished trades yet. Waiting costs nothing.</p>"}`;
@@ -74,12 +113,17 @@ const recipeNames = {
   async function refreshPractice() {
     if (el("recipes").hidden || pending) return;
     pending = true;
+    const selected = group.value;
+    const first = selected === "first";
+    el("quiet-guide").textContent = guides[selected];
     try {
-      const res = await fetch("/api/practice", {cache:"no-store", credentials:"same-origin"});
+      const res = await fetch(first ? "/api/practice" : "/api/practice/comparisons", {cache:"no-store", credentials:"same-origin"});
       if (res.status === 401) return location.assign("/login");
       if (!res.ok) throw new Error();
       const data = await res.json();
-      accounts = data.accounts;
+      if (group.value !== selected) return;
+      accounts = data.accounts.filter(a => first || selected === "all" || a.group === selected ||
+        (["time", "loss", "fills"].includes(selected) && a.key === "goal_3"));
       const healthy = data.as_of && Date.now() - Date.parse(data.as_of) < 30000;
       const fresh = healthy && data.last_quote && Date.now() - Date.parse(data.last_quote) < 10000;
       setPill("quiet-status", fresh ? "Prices are live" : healthy ? "Waiting for fresh prices" : "Results are offline", fresh ? "good" : "warn");
@@ -95,25 +139,39 @@ const recipeNames = {
         if (accounts.some(a => a.key === before)) choice.value = before;
       }
       el("quiet-results").innerHTML = `<table class="practice-table">
-        <thead><tr><th>Recipe</th><th>Buy during</th><th>When to sell</th><th>Cash</th><th>Finished</th>
-        <th>Wins / losses</th><th>Profit after fees</th><th>Days traded</th><th>Now</th></tr></thead>
-        <tbody>${accounts.map(a=>`<tr><td>${escapeHtml(a.name)}</td><td>Minutes ${Number(a.start_minute)}–14</td>
-          <td>${a.hold ? "Wait for the result" : "Aim for 3%"}</td><td>${cash(a.cash)}</td><td>${Number(a.trades)}</td>
+        <thead><tr><th>Recipe</th>${first ? "<th>Buy during</th><th>When to sell</th>" : "<th>Profit goal</th><th>Try to sell if down</th>"}<th>Cash</th><th>Finished</th>
+        <th>Wins / losses</th><th>Profit after fees</th><th>${first ? "Days traded" : "Biggest drop"}</th><th>Now</th></tr></thead>
+        <tbody>${accounts.map(a=>`<tr><td>${escapeHtml(a.name)}</td>
+          ${first ? `<td>Minutes ${Number(a.start_minute)}–14</td><td>${a.hold ? "Wait for the result" : "Aim for 3%"}</td>` :
+            `<td>${a.target == null ? "None" : Number(a.target) + "%"}</td><td>${a.stop == null ? "No limit" : Number(a.stop) + "%"}</td>`}
+          <td>${cash(a.cash)}</td><td>${Number(a.trades)}</td>
           <td>${Number(a.wins)} / ${Number(a.losses)}</td><td class="${pnlClass(a.net)}">${cash(a.net)}</td>
-          <td>${Number(a.days)}</td><td>${fresh ? escapeHtml(states[a.state] || "Waiting") : "Waiting for prices"}</td></tr>`).join("")}</tbody>
-      </table><p class="muted">Four recipes start with $2,000 each. The $100 account tries the original recipe with less money.
+          <td>${first ? Number(a.days) : cash(a.drawdown)}</td><td>${fresh ? escapeHtml(states[a.state] || "Waiting") : "Waiting for prices"}</td></tr>`).join("")}</tbody>
+      </table><p class="muted">${first ? "Four recipes start with $2,000 each. The $100 account tries the original recipe with less money." :
+        "The four size tests start with $100 each. Other new tests start with $2,000. The biggest drop measures how far finished trades fell from their best total."}
       Cash changes as soon as we buy. Profit only counts finished trades. Compare after 30 days of trading.
       Last update ${escapeHtml(local(data.as_of))}.</p>`;
       labelRows(el("quiet-results"));
       detail();
     } catch {
+      if (group.value !== selected) return;
+      accounts = [];
+      choice.replaceChildren();
       setPill("quiet-status", "Cannot update results", "warn");
       el("quiet-results").textContent = "Results could not be loaded. Retrying in five seconds.";
       el("quiet-detail").replaceChildren();
     } finally {
       pending = false;
+      if (group.value !== selected) refreshPractice();
     }
   }
+  group.addEventListener("change", () => {
+    choice.replaceChildren();
+    accounts = [];
+    el("quiet-detail").replaceChildren();
+    el("quiet-results").textContent = "Loading accounts…";
+    refreshPractice();
+  });
   choice.addEventListener("change", detail);
   window.addEventListener("hashchange", navigate);
   window.addEventListener("DOMContentLoaded", navigate);

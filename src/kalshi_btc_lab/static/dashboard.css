@@ -356,13 +356,16 @@ ul { margin: 6px 0 0 18px; padding: 0; }
 [hidden] { display: none !important; }
 a { color: var(--accent); }
 .page-nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
-.page-nav a, #quiet-choice {
+.page-nav a, #quiet-choice, #quiet-group {
   color: var(--text); font: inherit; font-weight: 600; background: var(--panel);
   border: 1px solid var(--border); border-radius: 8px; padding: 11px 15px;
   text-decoration: none; max-width: 100%;
 }
 .page-nav a[aria-current] { background: var(--accent); color: var(--bg); }
-.page-nav a:hover, #quiet-choice:hover { border-color: var(--accent); }
+.page-nav a:hover, #quiet-choice:hover, #quiet-group:hover { border-color: var(--accent); }
+#quiet-group, #quiet-choice { color-scheme: dark; }
+#quiet-guide { margin: 12px 0; line-height: 1.55; }
+#quiet-detail p, #quiet-results p { line-height: 1.55; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
 .recipe-panel { margin-top: 16px; }
 .recipe-panel label { font-weight: 700; margin-right: 12px; }
