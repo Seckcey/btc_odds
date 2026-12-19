@@ -43,11 +43,11 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
 
 ## Upgrading an existing practice installation
 
-Create `/srv/kalshi-btc-lab/data/quiet/prices` as UID 1000 before the upgrade. Both practice services use the same tested image. The networkless `quiet` service reads `raw` and `state` read-only. Its new database, price snapshot and dashboard summary belong in `data/quiet`. Keep the database on future releases. The original collector reads the summary through a read-only mount. Neither service has access to live trading keys.
+Create `/srv/kalshi-btc-lab/data/quiet/prices` and `/srv/kalshi-btc-lab/data/quiet-comparisons/report` as UID 1000 before the upgrade. Both networkless practice services read `raw` and `state` read-only. The first five accounts and original price snapshot belong to `quiet` in `data/quiet`. The 25 new accounts belong to `comparisons` in `data/quiet-comparisons/trials.sqlite3`. Preserve both databases and their journals. The dashboard mounts only the new report folder read-only. The comparison service has no network, trading credentials or path to the original price file.
 
 Check free space on the mounted filesystem and measure daily growth. Full WebSocket capture can exceed 2 GB per day even after compression. Older storage estimates above may cover only a subset of the feeds. Preserve existing archives and allow for uncompressed open rounds and backups.
 
-After loading the tested image, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps collector quiet`. Check service health, recent timestamps in `data/quiet/results.json`, and **Practice recipes**. The first partial round can show prices but will have no new purchases. For rollback, stop any real trading first, stop the quiet service and restore the earlier collector image and matching manifest. Keep both data directories intact.
+When adding the comparisons to an existing five-account installation, choose a window with no open orders or positions. After loading the tested image, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps collector comparisons`. Leave the existing `quiet` service running. Check both health indicators, recent timestamps in `data/quiet/results.json` and `data/quiet-comparisons/report/results.json`, and the groups under **Practice recipes**. An incomplete first round has no new purchases. To roll back the comparisons, stop only `comparisons`, retain its ledger, and restore the previous image and manifest for the collector. Verify the original accounts and prices are current.
 
 ## Day-to-Day Management (`kalshi-lab`)
 

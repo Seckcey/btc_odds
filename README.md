@@ -22,6 +22,27 @@ These are independent balances and order histories in a separate database. They 
 
 The networkless `quiet` service reads the collector's recorded WebSocket snapshots and deltas and opens the collector database read-only. It starts new buys only from the next full round after startup. Practice orders use a 250 ms delay and 4.5 second timeout. The authenticated `GET /api/practice` reads only a published summary. Technical recipe IDs, original strategy code and historical data are unchanged.
 
+## Compare 25 new Quiet Theta recipes
+
+Open **Practice recipes** and choose **What do you want to compare?** The original five accounts keep their history. All 25 new accounts start together. The four size tests get $100 in pretend money each. The other 21 get $2,000 each. A new copy of the original 3% recipe appears in several views for comparison and counts only once. Nothing in this group can start real trading.
+
+| Question | What changes | New accounts |
+| --- | --- | ---: |
+| How long can $100 last? | Wait for the same full-size buying signal, then buy 5, 10, 25 or 100 contracts. No refills or automatic resizing | 4 |
+| Which profit goal works best? | Try to sell after a gain of 1%, 2%, 3%, 4%, 5% or 7% after fees | 6 |
+| What if we drop the profit goal? | Sell after 1, 3 or 5 minutes, wait for the result unless down 20%, or always wait for the result | 5 |
+| Should we sell sooner when losing? | Keep the 3% goal and try to sell at a loss of 5%, 10% or 15%, or remove the loss limit | 4 |
+| Can a lower price leave room for more profit? | Buy at 85–89¢ with a gap of at most 1¢ between buyers and sellers. Try for 3%, 7%, 10% or wait for the result | 4 |
+| Do slower orders or fewer contracts change the result? | Give the original 3% recipe a 1.5-second order delay or let it fill at most half the posted quantity per price | 2 |
+
+Unless a row says otherwise, use the original 3–14 minute entry, 100 contracts, 20% loss trigger, five-minute sale deadline and 15-second closing buffer. Timed sales keep the loss trigger and closing buffer. Waiting for the result has no timer. The two unconditional waits have no loss trigger either. All sales are attempts. Prices, partial fills and costs can change the result.
+
+Each fixed goal must be reachable at an allowed sale price after fees before that recipe tries to buy. For example, at the usual minimum 90.5¢, buying 100 contracts costs about $91.10 with the current fee model. Making 10% would require over $100, even though the maximum payout is $100. The lower-price group has its own 3% comparison because it buys different opportunities.
+
+Check both the total profit after fees and the difference on matching purchases. The latter includes only finished trades with the same round, order time, side, quantity and purchase cost. A missing match is unknown. The detail view counts actual gains at or above the goal separately from attempts to sell. Shared trades provide correlated results. Treat early leaders as exploratory and check them again on fresh rounds before drawing conclusions.
+
+The independent `comparisons` service publishes a summary at authenticated `GET /api/practice/comparisons`. Its account database is separate from the first five accounts. A restart recovers balances and open trades, then waits for the next full round before buying again.
+
 ## Practice dashboard security
 
 - **Hardened HTTP & Auth**: Strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), `scrypt`-verified login, HMAC-SHA256-hashed `HttpOnly` session cookies, per-session CSRF tokens, IP lockout rate limiting, and `DynamicTrustedProxyMiddleware` (`TRUSTED_PROXY` + `TRUSTED_PROXY_COUNT`) for lazy reverse-proxy DNS resolution (e.g. Docker `caddy`).
@@ -59,7 +80,7 @@ python -m kalshi_btc_lab.cli friction-report
 
 ```bash
 # Create directories writable by UID 1000 before first launch
-mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices}
+mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report}
 # Build and run in background
 docker compose -p kalshi-btc-lab build
 docker compose -p kalshi-btc-lab up -d
