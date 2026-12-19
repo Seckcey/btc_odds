@@ -353,7 +353,42 @@ ul { margin: 6px 0 0 18px; padding: 0; }
 .warn-text { color: var(--warn); }
 .bad-text { color: var(--bad); }
 
+[hidden] { display: none !important; }
+a { color: var(--accent); }
+.page-nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+.page-nav a, #quiet-choice {
+  color: var(--text); font: inherit; font-weight: 600; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 8px; padding: 11px 15px;
+  text-decoration: none; max-width: 100%;
+}
+.page-nav a[aria-current] { background: var(--accent); color: var(--bg); }
+.page-nav a:hover, #quiet-choice:hover { border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.recipe-panel { margin-top: 16px; }
+.recipe-panel label { font-weight: 700; margin-right: 12px; }
+.practice-table, #quiet-detail table { font-family: var(--sans); font-size: 14px; }
+.practice-table td { padding-block: 12px; }
+.practice-table td:first-child { color: var(--accent); font-weight: 600; }
+.practice-table td:nth-child(7) { font-weight: 700; }
+.grid, .glance-grid, .card, .brand-identity, .brand-copy { min-width: 0; }
+.kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); overflow-wrap: anywhere; }
+.glance-top, .hero-metric { flex-wrap: wrap; }
+.meter-labels { gap: 12px; }
 @media (max-width: 760px) {
+  .page-nav { display: grid; grid-template-columns: 1fr 1fr; }
+  .page-nav a { text-align: center; padding-inline: 7px; }
+  .glance-grid, .grid { grid-template-columns: minmax(0, 1fr) !important; }
+  .recipe-panel label { display: block; margin-bottom: 10px; }
+  #recipes :is(table, tbody, tr) { display: block; }
+  #recipes thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #recipes tr { border-bottom: 1px solid var(--border); padding: 10px 0; }
+  #recipes td {
+    display: flex; gap: 12px; align-items: baseline; justify-content: space-between;
+    border: 0; padding: 4px 0; text-align: right; font-variant-numeric: tabular-nums;
+  }
+  #recipes td::before { content: attr(data-label); color: var(--muted); font-weight: 400; text-align: left; }
+  #recipes .practice-table td:first-child { text-align: left; font-size: 16px; padding-bottom: 8px; }
+  #recipes .practice-table td:first-child::before { display: none; }
   body { padding: 12px; }
   .header-right { align-items: flex-start; width: 100%; }
   .brand-banner { display: none; }

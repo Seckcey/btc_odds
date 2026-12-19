@@ -1,14 +1,29 @@
-# Apex Odds — Kalshi `KXBTC15M` Research Lab
+# Apex Odds · Bitcoin in 15-minute rounds
 
-Isolated read-only data collector, historical audit store, Phase D `BRTI` `[T-60s, T)` fair-value settlement engine, and **Apex Odds** health/research console for Kalshi `KXBTC15M` 15-minute Bitcoin binary contracts.
+The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules with pretend money. **Current round** shows how the main last-minute check is doing. **Practice recipes** tracks new tests as prices arrive. **Past results** shows what might have happened using recorded prices. **More details** shows prices, rules and connection checks.
 
-## Apex Odds Web Console & Security
+[Apex Live](apex_live/README.md) is a separate, optional app for real orders. It starts disconnected and stopped on first use. The practice dashboard has no access to its account key, funds or order controls. No practice result can automatically switch on real trading.
 
-- **Plain-English "At a Glance" Dashboard**: Branded **Apex Odds — Kalshi KXBTC15M Research Lab** with multi-size favicons and PWA manifest (`/static/site.webmanifest`), presenting a 4-card plain-English overview above a collapsible engineering and audit telemetry drawer:
-  1. **Live Feeds & Current Round** — REST/WebSocket/`BRTI` health, active strike, and round countdown.
-  2. **What the Bot Is Doing & Why** — plain-English decision translator paired with a **Final-Minute Settlement Lock** 60-tick progress meter.
-  3. **Practice Money Scorecard** — simulated cash, realized P&L, and `$0` real-money-at-risk lock.
-  4. **30-Day Proof & Safety Brake** — 30-distinct-UTC-day calendar tracker and 3-loss-in-first-100 harm-stop brake.
+## Quiet market practice recipes
+
+“Quiet market · Original” is the previous “Sub-Penny Quiet Theta (3m–14m Window)”. Each test tries to buy 100 contracts once in a round. It looks for a calm market with a best asking price of 90.5–95.8¢ and enough buyers and sellers. All five use the original price, depth and fee checks.
+
+| Recipe | Starting cash | Minutes to buy | When to sell |
+| --- | ---: | --- | --- |
+| Original | $2,000 | 3–14 | Try to sell early |
+| Start later | $2,000 | 8–14 | Try to sell early |
+| Wait for the result | $2,000 | 3–14 | Wait for settlement |
+| Start later and wait | $2,000 | 8–14 | Wait for settlement |
+| Original with $100 | $100 | 3–14 | Try to sell early |
+
+The early sale rule aims for a 3% gain or tries to exit at a 20% loss. It also tries to sell after five minutes or with 15 seconds left, whichever comes first. Prices can move before a sale. A single loss can leave the small account unable to afford 100 contracts. Cash is never automatically replenished.
+
+These are independent balances and order histories in a separate database. They share the same rounds, so their results can move together. Compare each timing change with the matching exit rule after at least 30 separate trading days. Check profit after fees, missed orders, losses, and the largest drop from a high. The $100 test checks affordability. It supplies no extra independent evidence for the original rule.
+
+The networkless `quiet` service reads the collector's recorded WebSocket snapshots and deltas and opens the collector database read-only. It starts new buys only from the next full round after startup. Practice orders use a 250 ms delay and 4.5 second timeout. The authenticated `GET /api/practice` reads only a published summary. Technical recipe IDs, original strategy code and historical data are unchanged.
+
+## Practice dashboard security
+
 - **Hardened HTTP & Auth**: Strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), `scrypt`-verified login, HMAC-SHA256-hashed `HttpOnly` session cookies, per-session CSRF tokens, IP lockout rate limiting, and `DynamicTrustedProxyMiddleware` (`TRUSTED_PROXY` + `TRUSTED_PROXY_COUNT`) for lazy reverse-proxy DNS resolution (e.g. Docker `caddy`).
 
 ## Empirical Phase A–C Findings & Phase D (`exp_004`) Fair-Value Engine
@@ -21,7 +36,7 @@ Isolated read-only data collector, historical audit store, Phase D `BRTI` `[T-60
   - **Fair-Value Bounds & Hold-by-Default**: Computes conservative dual-horizon Student-$t_3$ / Gaussian fair-value bounds (`p_lo` / `p_hi`) over the remaining `60 - k` unlocked ticks; requires ask inside `$0.5500–$0.9850` (`spread <= $0.0060`) with conservative net edge `p_lo - c >= 0.40%` (`0.0040`), holds toward `$0`-fee settlement by default, and opportunistically exits early via `IOC` only when live net bid proceeds exceed `p_hi + 0.0020`.
   - **Harm-Stop & Anytime-Valid Gate**: Enforces a durable SQLite **3-loss-in-first-100-completions** safety latch (`experiment_safety_latches`) and a **30-distinct-UTC-day** anytime-valid supermartingale / e-process / Ville mixture qualification gate (`<= 20%` single-day episode share, `+1`-loss catastrophe survival), with `auto_promote_live = False` permanently enforced.
 
-## Scope, Storage & Safety Invariants
+## Practice app scope and storage
 
 - **Market scope**: `KXBTC15M` only (hard-enforced in `LabConfig` and `allowed_kalshi_url`).
 - **Feed boundary**: Kalshi public REST + optional authenticated Kalshi WebSockets (`orderbook_delta`, `trade`, `cfbenchmarks_value:BRTI`). Outside exchanges and cross-venue signals are disabled and blocked.
@@ -34,7 +49,7 @@ Isolated read-only data collector, historical audit store, Phase D `BRTI` `[T-60
 
 ```bash
 export PYTHONPATH=src
-python -m pytest -v
+python -m pytest -v tests apex_live/tests
 python -m kalshi_btc_lab.cli friction-report
 ```
 
@@ -43,6 +58,8 @@ python -m kalshi_btc_lab.cli friction-report
 `compose.yaml` parameterizes host paths via `.env` interpolation variables (`KALSHI_DATA_ROOT`, `KALSHI_RESEARCH_ROOT`, `KALSHI_ENV_FILE`, `KALSHI_BIND_ADDR`).
 
 ```bash
+# Create directories writable by UID 1000 before first launch
+mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices}
 # Build and run in background
 docker compose -p kalshi-btc-lab build
 docker compose -p kalshi-btc-lab up -d

@@ -1,0 +1,33 @@
+name: apex-live
+services:
+  desk:
+    build:
+      context: ..
+      dockerfile: apex_live/Dockerfile
+    image: apex-live:1
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:14516:8000"
+    volumes:
+      - /srv/kalshi-btc-lab/apex-live/private:/private
+      - /srv/kalshi-btc-lab/data/quiet/prices:/prices:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 0.50
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request as u; assert u.urlopen(u.Request('http://127.0.0.1:8000/signin', headers={'Host':'127.0.0.1:14516'}),timeout=3).status == 200"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

@@ -35,7 +35,7 @@ jobs:
               re.compile(r"KALSHI_API_KEY_ID=[0-9a-fA-F-]{16,}"),
           ]
           bad = []
-          for base in ["src", "tests", "deploy", ".env.example", "README.md"]:
+          for base in ["src", "tests", "deploy", "apex_live", ".env.example", "README.md"]:
               p = pathlib.Path(base)
               files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file()]
               for f in files:
@@ -52,11 +52,12 @@ jobs:
       - name: Run unit test suite
         env:
           PYTHONPATH: src
-        run: pytest -v
+        run: python -m pytest -v tests apex_live/tests
 
       - name: Validate Docker Compose manifests
         run: |
           docker compose -f compose.yaml config -q
+          docker compose -f apex_live/compose.yaml config -q
           sudo mkdir -p /srv/kalshi-btc-lab/secrets /srv/kalshi-btc-lab/keys
           sudo touch /srv/kalshi-btc-lab/secrets/runtime.env
           KALSHI_PUBLIC_DOMAIN=btc-odds.example.com docker compose -f deploy/proxmox-vm/compose.public.yaml config -q
