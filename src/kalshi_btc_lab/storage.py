@@ -25,6 +25,19 @@ from .time_utils import parse_utc, utc_iso, utc_now
 TRADE_RECEIPT_HOT_RETENTION_HOURS = 12
 BACKFILL_STATE_KV_KEY = "trade_receipt_backfill_v1"
 
+# In the same order as public_trades. Return a bounded history in one SQLite
+# row so a CPU-bound replay thread cannot take the interpreter between each
+# of the 200 rows needed by a price evaluation.
+_TRADE_FIELDS = (
+    "trade_id", "ticker", "created_time", "received_at_utc", "count_fp",
+    "yes_price_dollars", "no_price_dollars", "taker_side", "taker_outcome_side",
+    "taker_book_side", "is_block_trade", "source_mode",
+)
+_RECENT_TRADE_BATCH = f"""
+    SELECT json_group_array(json_array({', '.join(_TRADE_FIELDS)}))
+    FROM (SELECT * FROM public_trades WHERE ticker = ? ORDER BY created_time DESC LIMIT ?)
+"""
+
 STATISTICAL_COUNTERS = (
     "model_evaluations",
     "orders_submitted",
@@ -1662,6 +1675,15 @@ class OperationalStore:
 
     def get_recent_trades(self, ticker: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         with self._lock:
+            if ticker and 0 < limit <= 200:
+                try:
+                    packed = self._conn.execute(_RECENT_TRADE_BATCH, (ticker, limit)).fetchone()[0]
+                except sqlite3.OperationalError as exc:
+                    # Older SQLite builds can omit JSON support.
+                    if "no such function: json_" not in str(exc):
+                        raise
+                else:
+                    return [dict(zip(_TRADE_FIELDS, row, strict=True)) for row in json.loads(packed)]
             if ticker:
                 rows = self._conn.execute(
                     "SELECT * FROM public_trades WHERE ticker = ? ORDER BY created_time DESC LIMIT ?",
