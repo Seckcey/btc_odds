@@ -4,6 +4,14 @@ The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules wit
 
 [Apex Live](apex_live/README.md) is a separate, optional app for real orders. It starts disconnected and stopped on first use. The practice dashboard has no access to its account key, funds or order controls. No practice result can automatically switch on real trading.
 
+## Current Bitcoin round
+
+The **Kalshi · Bitcoin 15m** tile is at the top of **Current round** and below the account table on **Practice recipes**. **Pop out** opens the same tile in its own resizable, signed-in window. It can stay open when you leave the dashboard. The standalone page is `/round`.
+
+The countdown follows the market close time. The chart shows the Bitcoin index (BRTI) since this round opened. The dashed gold line marks the price to beat. The dollar gap compares the latest index price with that line. The 60-second average is a separate rolling figure. Up and Down show the current asking prices in cents per contract. These are read-only quotes.
+
+While visible, the tile requests `GET /api/current-round` once a second. It reads the collector’s in-memory feed, using `since_ms` to include recent updates and late prices after the initial history. Missing seconds break the chart line. The tile clears old quotes and switches to the next market automatically. It never places an order.
+
 ## Quiet market practice recipes
 
 **Practice recipes** opens on **Show all 37 accounts**. The table lists the first five accounts, 25 recipe comparisons and seven current order timing tests. Each account appears once, even when it serves as the reference for several filters. Check starting cash and days traded before comparing profit. The groups began at different times. Use **What do you want to compare?** to focus on any group.
