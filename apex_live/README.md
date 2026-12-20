@@ -9,6 +9,16 @@ Run one to four Bitcoin 15-minute recipes on a single primary Kalshi account. Ea
 3. If already connected, click **Check balance**. Otherwise create a separate API key with read and trading permissions in [Kalshi profile settings](https://kalshi.com/account/profile). Use the key ID and the file containing only the complete private key block. Keep the practice key separate. The server saves this trading key unencrypted in a private folder so the desk can run when your PC is off. Never send keys in chat, save them in the checkout or include them in a build.
 4. Use [Kalshi Transfers](https://kalshi.com/account/banking) if you choose to fund the account. Apex Live cannot initiate a bank transfer, withdrawal or deposit. A connected account alone does not start trading.
 
+## What did each recipe pick?
+
+Look under **Your recipes** in the Bitcoin tile or its pop-out. Each funded slot also shows its pick on the recipe card. Times are Pacific. The chart checks prices every second, and the desk refreshes positions every five seconds while visible.
+
+- **No open trade** means the recipe holds no contracts. A previous trade, when available in recent activity, is labeled **Last trade** with its result after fees.
+- **Waiting for Kalshi** means the desk has sent a request. It may fill completely, partly, or not at all. Wait for confirmation. A pending sale shows the last confirmed count until the receipt arrives.
+- **Up (YES)** or **Down (NO)** shows the contracts still held. **Order sent** is when the desk placed the request. **Confirmed** is when Apex recorded the purchase. The average price is per contract. The total paid includes fees for the original purchase, even if some contracts have since sold.
+- **To win at the end** explains which side of this round’s target the final one-minute average needs to land on. For example, with an “at least $97,000” rule, Up wins at $97,000 or above, and Down wins below $97,000. A price during the round can change before the close. A recipe can also sell early, so check the finished result for the actual profit or loss. See [Kalshi’s 15-minute rules](https://assets.kalshi.com/contract_terms/CRYPTO15M.pdf).
+- If the market or its target changes, Apex checks the market ID and closing time before displaying a winning condition. During a connection problem, check Kalshi directly. The pop-out has no trading controls. Keep it private because it shows your positions.
+
 ## Set up slots
 
 - **Change round limit** optionally sets a combined dollar ceiling for all purchases in one market. It counts buys with fees, including purchases already sold. New buys allow a cent plus up to one more cent for per-fill rounding at the worst order price. A confirmed debit beyond the estimate stays with its slot, including any negative cash, so the desk can still track and sell the position. Lowering a limit cannot undo a purchase. Blank means no extra ceiling beyond available slot cash. The limit never restricts an exit.

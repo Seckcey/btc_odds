@@ -30,15 +30,65 @@ function wire(area) {
 }
 document.querySelectorAll(".slot").forEach(wire);
 const sync = document.getElementById("sync");
+const tile = document.getElementById("round-tile");
+const localTime = new Intl.DateTimeFormat("en-US", {
+  timeZone:tile.dataset.zone, hour:"numeric", minute:"2-digit", second:"2-digit", timeZoneName:"short"
+});
+const comparisons = {
+  greater_or_equal: {yes:"at or above", no:"below"},
+  greater: {yes:"above", no:"at or below"},
+};
+let currentRound = null;
+function updateRules() {
+  if (!currentRound) return;
+  const {market, now, offline} = currentRound;
+  for (const rule of document.querySelectorAll(".pick-rule")) {
+    const side = rule.closest(".pick").dataset.side;
+    const close = Date.parse(rule.dataset.close);
+    let text;
+    if (now >= close) {
+      text = "This round ended. Waiting for Kalshi to confirm the result.";
+    } else if (offline || !market) {
+      text = "Waiting for the round to update. Check Kalshi for the latest price.";
+    } else if (market.ticker !== rule.dataset.ticker || market.close !== close) {
+      text = "This trade belongs to a different round. Its target is not shown here.";
+    } else {
+      const comparison = comparisons[market.strike_type]?.[side];
+      text = comparison && Number.isFinite(market.target) && market.target > 0
+        ? "To win at the end, Bitcoin’s final 60-second average must be " + comparison + " " + cash(market.target) + "."
+        : "Waiting for Kalshi’s price to beat and the rule for a tie.";
+    }
+    if (rule.textContent !== text) rule.textContent = text;
+  }
+}
+tile.addEventListener("round-display", event => {
+  currentRound = event.detail;
+  updateRules();
+});
+function syncStatus(connected) {
+  const stamp = localTime.format(new Date());
+  const label = document.getElementById("picks-sync");
+  const fresh = connected && document.getElementById("round-picks").dataset.worker === "ok";
+  label.textContent = fresh ? "Positions updated " + stamp : "Positions may be out of date · Check Kalshi";
+  document.body.classList.toggle("picks-stale", !fresh);
+  if (sync) {
+    sync.textContent = connected ? "Desk updated " + stamp : "Desk connection lost · Check Kalshi";
+    sync.classList.toggle("negative", !connected);
+  }
+}
 let pending = false;
+let visibilityVersion = 0;
 async function refresh() {
   if (pending || document.hidden) return;
   pending = true;
+  const version = visibilityVersion;
   try {
-    const response = await fetch("/?update=1", {cache:"no-store",signal:AbortSignal.timeout(6000)});
+    const response = await fetch(sync ? "/?update=1" : "/round?update=1",
+      {cache:"no-store",signal:AbortSignal.timeout(6000)});
     if (response.redirected) return location.assign("/signin");
     if (!response.ok) throw new Error();
     const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+    if (version !== visibilityVersion || document.hidden) return;
     for (const old of document.querySelectorAll("[data-refresh]")) {
       const next = doc.getElementById(old.id);
       if (!next) throw new Error();
@@ -54,17 +104,23 @@ async function refresh() {
       old.replaceWith(next);
     }
     const current = document.getElementById("limit-rev");
-    if (!current.closest("details").open) {
+    if (current && !current.closest("details").open) {
       current.value = doc.getElementById("limit-rev").value;
       current.form.elements.cap.value = doc.getElementById("limit-rev").form.elements.cap.value;
     }
-    sync.textContent = "Desk updated " + new Date().toLocaleTimeString();
-    sync.classList.remove("negative");
+    updateRules();
+    syncStatus(true);
   } catch {
-    sync.textContent = "Desk connection lost · Check Kalshi";
-    sync.classList.add("negative");
-  } finally { pending = false; }
+    syncStatus(false);
+  } finally {
+    pending = false;
+    if (version !== visibilityVersion && !document.hidden) refresh();
+  }
 }
 setInterval(refresh, 5000);
-document.addEventListener("visibilitychange", refresh);
+document.addEventListener("visibilitychange", () => {
+  visibilityVersion++;
+  if (document.hidden) document.body.classList.add("picks-stale");
+  else refresh();
+});
 refresh();

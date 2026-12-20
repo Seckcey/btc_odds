@@ -1,0 +1,18 @@
+{% extends "market.html" %}
+{% from "pick.html" import pick %}
+{% block round_details %}
+<div id="round-picks" data-refresh data-worker="{{ 'ok' if worker_ok else 'delayed' }}" aria-labelledby="picks-title">
+  <div class="between">
+    <h3 id="picks-title">Your recipes</h3>
+    <span id="picks-sync" role="status">Updating positions…</span>
+  </div>
+  {% if not worker_ok %}<p class="warn" role="alert">The trading worker isn’t responding. Positions may be out of date. Check your Kalshi portfolio.</p>{% endif %}
+  {% if picks %}
+  <div class="pick-grid">
+    {% for item in picks.values() %}{{ pick(item, tile=true) }}{% endfor %}
+  </div>
+  <div class="pick-help">Kalshi uses Bitcoin’s average price over the final 60 seconds.
+    The 60s average above keeps changing until the round ends. Each winning contract pays $1, each losing contract pays $0.</div>
+  {% else %}<div class="pick-help">No recipes are running. Your picks will appear here when a recipe starts.</div>{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,39 @@
+{% macro side(value) %}{{ "Up (YES)" if value=="yes" else "Down (NO)" if value=="no" else "Side unknown" }}{% endmacro %}
+{% macro count(qty) %}{{ qty }} contract{{ "" if qty=="1" else "s" }}{% endmacro %}
+{% macro pick(p, tile=false) %}
+<div class="pick" data-slot="{{ p.slot }}" data-side="{{ p.side|default('') }}">
+  {% if tile or not p.running %}<div class="pick-name"><b>Slot {{ p.slot }}</b> · {{ p.name }}</div>{% endif %}
+  {% if p.notice %}<div class="pick-caution">{{ p.notice }}</div>{% endif %}
+  {% if p.unavailable %}
+    <div class="pick-caution">This position could not be verified. Check your Kalshi portfolio.</div>
+  {% elif p.side %}
+    <div class="pick-main">
+      <strong>{{ "↗" if p.side=="yes" else "↘" }} {{ side(p.side) }}</strong>
+      <span>{{ count(p.quantity) }} held</span>
+    </div>
+    <div class="pick-detail pick-times"><span>Order sent {{ p.sent }}</span>{% if p.confirmed %} <span>Confirmed {{ p.confirmed }}</span>{% endif %}</div>
+    <div class="pick-detail">
+      {% if p.bought %}Bought {{ p.bought }} at {{ p.price }}¢ each on average · {% endif %}Original cost ${{ "%.2f"|format(p.cost|float) }} with fees
+    </div>
+    {% if p.remaining_risk is defined %}<div class="pick-detail">Part already sold · ${{ "%.2f"|format(p.remaining_risk) }} still at risk</div>{% endif %}
+    {% if p.receipt_error %}<div class="pick-caution">Purchase receipt details unavailable. Check Kalshi.</div>{% endif %}
+    {% if p.order %}
+      <div class="pick-caution">Sale sent {{ p.order.sent }}. Waiting for Kalshi to confirm how many sold. The count above is the last confirmed amount.</div>
+    {% endif %}
+    <div class="pick-rule" data-ticker="{{ p.ticker }}" data-close="{{ p.close }}">Checking this trade’s round…</div>
+    <div class="pick-plan">{{ p.plan }}</div>
+  {% elif p.order %}
+    <div class="pick-main"><strong>Waiting for Kalshi</strong></div>
+    <div class="pick-caution">Asked to buy {{ count(p.order.quantity) }} on {{ side(p.order.side) }} at {{ p.order.sent }}. No purchase confirmed yet.</div>
+  {% else %}
+    <div class="pick-main"><strong>No open trade</strong></div>
+    {% if tile and p.waiting %}<div class="pick-detail">{{ p.waiting }}</div>{% endif %}
+    {% if p.missed %}<div class="pick-detail">No contracts bought at {{ p.missed }}.</div>{% endif %}
+    {% if p.last %}
+      <div class="pick-detail">Last trade · {{ side(p.last.side) }}{% if p.last.bought %} · {{ count(p.last.quantity) }} confirmed {{ p.last.bought }}{% endif %}</div>
+      <div class="pick-detail"><b>{{ p.last.result }}</b> after fees · Finished {{ p.last.finished }}</div>
+    {% endif %}
+  {% endif %}
+  {% if p.ticker and not tile %}<div class="pick-id">{{ p.ticker }}</div>{% endif %}
+</div>
+{% endmacro %}

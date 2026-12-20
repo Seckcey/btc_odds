@@ -4,6 +4,7 @@
   const el = id => document.getElementById("round-" + id);
   const tile = el("tile");
   const pop = el("pop");
+  const hasPicks = !!el("picks");
   const chart = el("chart");
   const dollars = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"});
   const cents = new Intl.NumberFormat("en-US", {maximumFractionDigits:2});
@@ -101,7 +102,8 @@
     if (!active) return;
     const now = frame ? serverTime() : 0;
     if (frame?.market && now >= frame.market.close) {
-      frame = null;
+      // Keep advancing server time while the next market is loading.
+      frame = {now:frame.now, market:null};
       samples.clear();
       draw();
     }
@@ -126,6 +128,10 @@
     const stamp = frame?.latest;
     show("updated", stamp ? "Last BTC price " + precise.format(stamp) : "Waiting for a price update");
     chart.classList.toggle("round-stale", !price);
+    // The private desk uses this same frame and clock for its position labels.
+    if (hasPicks && (frame || offline)) tile.dispatchEvent(new CustomEvent("round-display", {
+      detail: {market: offline ? null : m, now, offline}
+    }));
   }
 
   async function poll() {
@@ -164,7 +170,7 @@
   }
 
   function activate() {
-    // The dedicated window has no tabs and never requests account data.
+    // The dedicated window has no dashboard tabs.
     if (pop) {
       const home = document.getElementById("today");
       if (!home.hidden) home.prepend(tile);
@@ -182,7 +188,8 @@
   }
   pop?.addEventListener("click", event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const windowRef = window.open(pop.href, pop.target, "popup,width=920,height=420,resizable=yes,scrollbars=yes");
+    const height = hasPicks ? 730 : 420;
+    const windowRef = window.open(pop.href, pop.target, "popup,width=920,height=" + height + ",resizable=yes,scrollbars=yes");
     if (windowRef) {
       event.preventDefault();
       windowRef.focus();

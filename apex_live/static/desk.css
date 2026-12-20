@@ -7,3 +7,22 @@ input,select,button{font:inherit;color:var(--text);border:1px solid #3e5570;bord
 .metrics{display:grid;grid-template-columns:repeat(6,1fr);gap:14px 10px;margin:18px 0}.metrics b{display:block;font-size:18px;color:var(--text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.metrics>div{min-width:0}.exposure{padding-block:14px;border-block:1px solid var(--border)}.positive,.metrics .positive{color:#72e5c5}.negative,.metrics .negative{color:#ffa6b0}.warn{background:#32251f;border-left:3px solid #f5b661;color:#ffdbaf;padding:10px 14px}.slots,.inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.slot{margin:0;min-width:0}.slot .metrics{grid-template-columns:repeat(3,1fr);padding:14px 0;border-block:1px solid var(--border)}.slot .metrics b{font-size:16px}.slot p{font-size:14px}.slot .practice{color:#a2caff}.estimate{min-height:42px}.scroll{overflow:auto;max-height:460px}table{width:100%;white-space:nowrap;font-size:13px;font-variant-numeric:tabular-nums;border-collapse:collapse;margin-top:10px}td,th{padding:9px;text-align:left;border-bottom:1px solid var(--border)}th{color:var(--muted);background:#101c2d;position:sticky;top:0}
 @media(max-width:880px){.slots{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(3,1fr)}.metrics b{font-size:16px}main,nav{padding-inline:14px}section{padding:15px}}
 @media(max-width:470px){.metrics,.slot .metrics{grid-template-columns:repeat(2,1fr)}nav{margin-bottom:16px}#round-tile{padding-inline:12px}.row{gap:8px}.slot select{font-size:13px}}
+#round-picks{margin-top:14px;border-top:1px solid #30445c;padding-top:14px}
+#picks-sync,.pick-detail,.pick-plan,.pick-help,.pick-id{color:var(--muted);font-size:13px}
+.pick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+.pick-grid>.pick:only-child{grid-column:1/-1}
+.pick{--accent:#aac1d8;background:#0a1626;border:1px solid #293f58;border-left:3px solid var(--accent);border-radius:10px;padding:12px 14px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.pick[data-side=yes]{--accent:#73e7c1}.pick[data-side=no]{--accent:#ff9cad}
+.slot .pick{margin:12px 0}
+.pick-name{font-size:14px;color:#cfdef2;margin-bottom:5px}
+.pick-main{display:flex;align-items:baseline;gap:3px 12px;flex-wrap:wrap;margin-bottom:4px}
+.pick-main strong{font-size:19px;color:var(--accent);line-height:1.3}
+.pick-main span{font-size:14px;color:#d6e3f1}
+.pick-times{display:flex;gap:0 14px;flex-wrap:wrap}
+.pick-detail b{color:#e3edfa}.pick-rule,.pick-caution{margin:8px 0 3px;font-size:15px;font-weight:600}
+.pick-caution,.picks-stale #picks-sync{color:#ffd08b}
+.pick-id{font:12px var(--mono);margin-top:8px}
+.pick-help{margin-top:10px}
+.picks-stale .pick::before{content:"Last known position · Check Kalshi";display:block;color:#ffd08b;font-size:14px;font-weight:600;margin-bottom:4px}
+.picks-stale .pick-rule{display:none}
+@container (max-width: 700px){.pick-grid{grid-template-columns:minmax(0,1fr)}}
