@@ -2,11 +2,12 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Apex Odds · {{ "Bitcoin 15m" if standalone else "Real money" }}</title>
+<title>Apex Odds · {{ "Astra simulation" if astra_demo else "Bitcoin 15m" if standalone else "Real money" }}</title>
 <link rel="stylesheet" href="/static/desk.css">
 {% if s or standalone %}<link rel="stylesheet" href="/assets/round.css">
 <script src="/assets/round.js" defer></script>
 <script src="/static/desk.js" defer></script>{% endif %}
+{% if astra_demo and s %}<link rel="stylesheet" href="/static/astra.css"><script src="/static/astra.js" defer></script>{% endif %}
 </head>
 <body>
 {% from "pick.html" import pick %}
@@ -19,20 +20,24 @@
 {% if reference %}<input type="hidden" name="reference" value="{{ reference }}">{% endif %}
 <button name="action" value="{{ code }}" class="{{ style }}">{{ label }}</button></form>
 {% endmacro %}
-{% if standalone %}<main class="pop">{% include 'tile.html' %}</main>
+{% if standalone %}<main class="pop">{% if astra_demo %}<strong>Simulation · Sample prices and trades</strong>{% endif %}{% include 'tile.html' %}</main>
 {% else %}
-<nav><div class="row"><span class="mark" aria-hidden="true">▲</span><strong>Apex Odds</strong><span class="real">Real money</span></div>
-{% if s %}<div class="row">{{ action("stop_all","Stop all trading","stop") }}{{ action("logout","Sign out","text") }}</div>{% endif %}</nav>
+<nav><div class="row"><span class="mark" aria-hidden="true">▲</span><strong>Apex Odds</strong><span class="real">{{ "Simulation" if astra_demo else "Real money" }}</span></div>
+{% if s %}<div class="row">{% if not astra_demo %}{{ action("stop_all","Stop all trading","stop") }}{% endif %}{{ action("logout","Sign out","text") }}</div>{% endif %}</nav>
 <main>
 {% if error %}<p class="warn" role="alert">{{ error }}</p>{% endif %}
 {% if not s %}
-<section class="login"><small>Private access</small><h1>Sign in to trade</h1>
-<p>Enter the five-minute code from Open Apex Live only at <b>127.0.0.1:14516</b>.</p>
+<section class="login"><small>Private access</small>
+{% if astra_demo %}<h1>Open the Astra simulation</h1>
+<p>Use the lab code. All trades and chat replies here are simulated.</p>
+{% else %}<h1>Sign in to trade</h1>
+<p>Enter the five-minute code from Open Apex Live only at <b>127.0.0.1:14516</b>.</p>{% endif %}
 <form method="post">{{ csrf() }}<label>One-time code<input name="code" type="password" autocomplete="one-time-code" required autofocus></label>
 <button class="start">Sign in</button></form></section>
 {% else %}
 <div class="between"><h1>Bitcoin trading desk</h1><span id="sync" role="status">Checking connection</span></div>
 <div id="today">{% include 'tile.html' %}</div>
+{% if astra_demo %}{% include "astra.html" %}{% else %}
 <section>
 <div class="between"><h2>Primary account</h2><div class="row">
 <a href="https://kalshi.com/portfolio" target="_blank" rel="noreferrer">Kalshi portfolio ↗</a>
@@ -134,4 +139,4 @@
 {% if s.history %}<div class="scroll"><table><thead><tr><th>Time</th><th>Slot</th><th>Recipe</th><th>Activity</th><th>Round</th><th>Contracts</th><th>Gross</th><th>Fees</th><th>Net</th></tr></thead><tbody>
 {% for h in s.history %}<tr><td>{{ h.time[:19]|replace("T"," ") }}</td><td>{{ h.slot|default(1) }}</td><td>{{ "All" if h.slot=="All" else recipes[h.recipe|default("original")].name }}</td><td>{{ h.action }}{% if h.code is defined %} ({{ h.code }}){% endif %}{% if h.amount is defined %} · {{ money(h.amount) }}{% endif %}{% if h.reason %} · {{ h.reason }}{% endif %}{% if h.limit is defined %} · {{ money(h.limit) if h.limit else "Off" }}{% endif %} {{ h.side|default("")|upper }}</td><td>{{ h.ticker|default("—") }}</td><td>{{ h.qty|default("—") }}</td><td>{{ money(h.gross) if h.gross is defined else "—" }}</td><td>{{ money(h.fees) if h.fees is defined else "—" }}</td><td>{{ money(h.net) if h.net is defined else "—" }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p>No orders or settings recorded yet.</p>{% endif %}</section>
-{% endif %}</main>{% endif %}</body></html>
+{% endif %}{% endif %}</main>{% endif %}</body></html>

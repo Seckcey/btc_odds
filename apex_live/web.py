@@ -27,8 +27,10 @@ from .login import HOME, PORT
 from .picks import recipe_picks
 
 
-def create_app(desk):
+def create_app(desk, *, astra_demo=None):
     app = Flask(__name__)
+    if astra_demo is not None:
+        app.jinja_env.globals["astra_demo"] = True
     app.config.update(
         SECRET_KEY=secrets.token_hex(32),
         MAX_CONTENT_LENGTH=32768,
@@ -38,6 +40,9 @@ def create_app(desk):
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     )
     origin = f"http://127.0.0.1:{PORT}"
+    if astra_demo is not None:
+        from .astra_panel import register_demo
+        register_demo(app, astra_demo)
 
     @app.before_request
     def protect():
@@ -147,6 +152,8 @@ def create_app(desk):
             if action == "logout":
                 session.clear()
                 return redirect("/signin")
+            if astra_demo is not None:
+                abort(403)
             try:
                 if action == "connect":
                     key_id = request.form.get("key_id", "").strip()

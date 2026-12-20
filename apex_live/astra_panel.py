@@ -1,0 +1,85 @@
+"""Private simulation endpoints. No access to the desk object or its trading client."""
+
+from pathlib import Path
+import time
+
+from flask import abort, request
+
+from .astra_ask import UNAVAILABLE, context, money, query, when
+from .astra_rounds import compare, format_value
+from .astra_watch import WEEK, FROM_DESK, latest, read, same_side
+
+
+def panel(report, now=None):
+    if not report:
+        return dict(checked=None, issues=["Watch is offline. The last position data may be old."], notices=[], summary=None)
+    f = report["frame"]
+    now = report["checked"] if now is None else now
+    issues = list(report["active"].values())
+    summary = None
+    if f and f["worker"] and not any(k.startswith("missing-") for k in report["active"]):
+        held = [s["held"] for s in f["slots"] if s["held"]]
+        together = same_side(f["slots"], now)
+        summary = dict(
+            cash=money(f["cash"]), net=money(f["net"]), risk=money(f["risk"]),
+            reserved=money(f["reserved"]), wins=f["wins"], trades=f["trades"],
+            running=sum(s["running"] for s in f["slots"]), pending=sum(s["pending"] for s in f["slots"]),
+            count=len(held), together=together, review=when(f["started"] + WEEK),
+            feeds=report["prices_ok"], due=now >= f["started"] + WEEK,
+        )
+        opening = f.get("rounds",{}).get("desk")
+        if opening and now < f["market_ends"]:
+            summary.update(previous=format_value("money",opening["previous"]),
+                           gain=format_value("profit",opening["gain"]), opening=format_value("money",opening["start"]))
+    return dict(checked=report["checked"], issues=issues, notices=report["notices"][:8], summary=summary)
+
+
+def register_demo(app, directory):
+    root = Path(directory)
+
+    @app.get("/api/astra/rounds")
+    def round_comparison():
+        now = int(time.time())
+        try:
+            report = latest(root / "watch/report.json", now)
+            data = read(root / "in/rounds.json")
+            f = report and report.get("frame")
+            if not (f and f["worker"] and not any(k.startswith("missing-") for k in report["active"])
+                    and data and 0 <= now - data["at"] <= FROM_DESK
+                    and data["history"][-1]["close"] == f["market_ends"] and now < f["market_ends"]):
+                return {"comparison": None}
+            end = int(request.args.get("end",0))
+            scope = request.args.get("scope","desk")
+            if scope not in ("desk","market","1","2","3","4"):
+                abort(400)
+            current = data["history"][-1]
+            if scope == "market" and end in (0,current["close"]) and (
+                    not report["prices_ok"] or now-current["sampled"] > 3):
+                for name in ("Bitcoin price","60s average","Above / below","Up ask","Down ask","Last BTC update"):
+                    current["scopes"]["market"]["values"][name][1] = None
+            return {"comparison": compare(data["history"],end,scope)}
+        except (ValueError,KeyError,IndexError,TypeError,ArithmeticError):
+            return {"comparison": None}
+
+    @app.get("/api/astra/watch")
+    def watch_status():
+        try:
+            now = int(time.time())
+            return panel(latest(root / "watch/report.json", now),now)
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            return panel(None)
+
+    @app.post("/api/astra/ask")
+    def ask_astra():
+        text = request.form.get("question", "").strip()
+        if not 1 <= len(text) <= 320:
+            abort(400)
+        try:
+            prior = context(request.form.get("topic", "help"), int(request.form.get("slot", 0)))
+        except (TypeError, ValueError):
+            abort(400)
+        try:
+            reply = query(root / "ask/astra.sock", text, prior)
+            return {k: reply[k] for k in ("text", "context", "checked") if k in reply}
+        except (OSError, ValueError, TypeError):
+            return {"text": UNAVAILABLE}, 503

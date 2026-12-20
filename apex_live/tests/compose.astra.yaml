@@ -1,0 +1,37 @@
+# Synthetic lab only. Use a unique -p name and a fresh ASTRA_LAB directory.
+x-sim: &sim
+  image: ${ASTRA_IMAGE:?Select the lab image}
+  user: "1000:1000"
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  init: true
+  mem_limit: 384m
+  cpus: 0.5
+  pids_limit: 48
+services:
+  watch:
+    <<: *sim
+    command: ["python","-m","apex_live.astra_watch","/demo/in/desk.json","/demo/watch/report.json","--slots","1","2","--cap","10.00"]
+    volumes:
+      - ${ASTRA_LAB:?}/in:/demo/in:ro
+      - ${ASTRA_LAB:?}/watch:/demo/watch
+  ask:
+    <<: *sim
+    command: ["python","-m","apex_live.tests.astra_demo","ask"]
+    volumes:
+      - ./:/app/apex_live/tests:ro
+      - ${ASTRA_LAB:?}/watch:/demo/watch:ro
+      - ${ASTRA_LAB:?}/ask:/demo/ask
+      - ${ASTRA_LAB:?}/scenarios:/demo/scenarios:ro
+  desk:
+    <<: *sim
+    command: ["python","-m","apex_live.tests.astra_demo","desk"]
+    volumes:
+      - ./:/app/apex_live/tests:ro
+      - ${ASTRA_LAB:?}/in:/demo/in
+      - ${ASTRA_LAB:?}/watch:/demo/watch:ro
+      - ${ASTRA_LAB:?}/ask:/demo/ask:ro
+      - ${ASTRA_LAB:?}/scenarios:/demo/scenarios:ro

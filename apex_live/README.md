@@ -40,6 +40,10 @@ All 37 practice accounts are shown. The artificial slowdown and half-depth tests
 - A pending order prevents another order for that market until verified, including other exits. Never resend it. **Check this order again** optionally takes a Kalshi order ID. A matching receipt is retained until all fills and fees agree. A missing receipt alone cannot clear an order. An unacknowledged exit can be retired after close only when all orders, fills, flat account and full remaining binary settlement prove it sold nothing. For an unacknowledged purchase, the market must be finalized with a binary outcome, every terminal order and fill must agree, the account must be flat and any remaining position must have an exact settlement. Only then can the missing purchase be retired without resending. A connection setup failure or an explicit rate-limit rejection stops that slot. Timeouts after sending and server errors require reconciliation. Contact Kalshi with the reference for unresolved orders.
 - If you manually sold the **entire** position, stop all affected slots and choose **Verify full manual sale**. Full reconciliation credits remaining contracts proportionally in a single transaction. Partial or conflicting outside sales need investigation. Do not clear the ledger or start another copy.
 
+## Astra lab preview
+
+The [Astra Watch, Ask Astra and round comparison lab](tests/ASTRA.md) uses a separate simulated desk and mock replies. It does not run on the real-money desk. It cannot place orders, email alerts or spend OpenAI credits.
+
 ## Operation
 
 Use a separate Compose project. The default root is `/srv/kalshi-btc-lab`. Keep `apex-live/private` and `apex-live/market` outside the checkout, owned by UID 1000 with mode 0700. Keep `connection.json` (0600) and `ledger.sqlite3` together. A funded ledger remains bound to the original key. Stop trading and revoke a compromised key at Kalshi. Reconcile before any key replacement.
