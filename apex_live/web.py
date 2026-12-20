@@ -27,8 +27,12 @@ from .login import HOME, PORT
 from .picks import recipe_picks
 
 
-def create_app(desk):
+def create_app(desk, *, astra_demo=None, astra_root=None):
     app = Flask(__name__)
+    if astra_demo is not None and astra_root is not None:
+        raise ValueError("Choose one desk mode")
+    directory = astra_demo if astra_demo is not None else astra_root
+    app.jinja_env.globals.update(astra_demo=astra_demo is not None, astra_enabled=directory is not None)
     app.config.update(
         SECRET_KEY=secrets.token_hex(32),
         MAX_CONTENT_LENGTH=32768,
@@ -38,6 +42,9 @@ def create_app(desk):
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     )
     origin = f"http://127.0.0.1:{PORT}"
+    if directory is not None:
+        from .astra_panel import register_panel
+        register_panel(app, directory)
 
     @app.before_request
     def protect():
@@ -147,6 +154,8 @@ def create_app(desk):
             if action == "logout":
                 session.clear()
                 return redirect("/signin")
+            if astra_demo is not None:
+                abort(403)
             try:
                 if action == "connect":
                     key_id = request.form.get("key_id", "").strip()
@@ -238,7 +247,11 @@ def main():
         desk = Desk(HOME, Path("/prices/quote.json"))
         desk.worker = threading.Thread(target=run_worker, args=(desk,), daemon=True)
         desk.worker.start()
-        serve(create_app(desk), host="0.0.0.0", port=8000, max_request_body_size=32768)
+        root = Path("/astra") if os.environ.get("APEX_ASTRA") == "1" else None
+        if root is not None:
+            from .astra_publisher import publish
+            threading.Thread(target=publish, args=(desk,root), name="astra-publisher",daemon=True).start()
+        serve(create_app(desk,astra_root=root), host="0.0.0.0", port=8000, max_request_body_size=32768)
 
 
 if __name__ == "__main__":

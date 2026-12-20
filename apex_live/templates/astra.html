@@ -1,0 +1,69 @@
+<section id="astra" aria-labelledby="astra-title">
+  <div class="aw-header">
+    <div class="aw-brand">
+      <svg viewBox="0 0 40 40" width="39" height="39" aria-hidden="true">
+        <circle cx="20" cy="20" r="18" stroke="currentColor" stroke-opacity=".35" fill="none"/>
+        <path d="M20 5Q21.8 18 34 20Q22 22 20 35Q18 22 6 20Q18 18 20 5Z" fill="currentColor"/>
+        <circle cx="30" cy="10" r="2" fill="#f6c66b"/>
+      </svg>
+      <div><h2 id="astra-title">Astra Watch</h2><span>Read-only · {{ "Simulated trades" if astra_demo else "Live desk" }}</span></div>
+    </div>
+    <div class="aw-stamp"><b id="aw-health" role="status">Checking desk</b><span id="aw-time">Waiting for Watch</span></div>
+  </div>
+  <div id="aw-rounds">
+    <div class="aw-balance">
+      <div><span>Last round ended at</span><b id="aw-previous">—</b></div>
+      <div><span>Last round after fees</span><b id="aw-change">—</b></div>
+      <div><span>This round started at</span><b id="aw-opening">—</b></div>
+      <button type="button" id="aw-compare" aria-expanded="false" aria-controls="aw-comparison">Compare rounds</button>
+    </div>
+    <div id="aw-comparison" hidden>
+      <div class="aw-selectors">
+        <label>Compare<select id="aw-scope"><option value="desk">All recipes</option></select></label>
+        <label>Round ending<select id="aw-end"><option value="0">Current round</option></select></label>
+      </div>
+      <p id="aw-window"></p>
+      <div id="aw-compare-wrap" tabindex="0" role="region" aria-label="Round comparison">
+        <table><thead><tr><th scope="col">Field</th><th scope="col">Previous</th><th scope="col" id="aw-which">Current</th><th scope="col">Change</th></tr></thead>
+        <tbody id="aw-rows"></tbody></table>
+      </div>
+      <p id="aw-guide">Start and end show your recipe money. The gain or loss includes fees and appears after settlement. Cash, picks and prices are snapshots from just before close or now. Account cash is the last checked balance, including unassigned money. A dash means a number is missing or unconfirmed. History starts when Watch first sees a round. Win rates change in percentage points.</p>
+    </div>
+  </div>
+  <div class="aw-columns">
+    <div class="aw-overview">
+      <h3>Desk check</h3>
+      <div id="aw-issues" role="status"></div>
+      <div id="aw-totals">
+        <div><span>Free cash</span><b id="aw-cash">—</b></div>
+        <div><span>At risk</span><b id="aw-risk">—</b></div>
+        <div><span>Net after fees</span><b id="aw-net">—</b></div>
+      </div>
+      <p id="aw-trades"></p>
+      <p id="aw-note"></p>
+      <p id="aw-review"></p>
+      <details id="aw-alerts">
+        <summary>Recent alerts <span id="aw-count"></span></summary>
+        <ol id="aw-events"></ol>
+        <small>Alerts appear here. Email is off.</small>
+      </details>
+    </div>
+    <div class="aw-chat">
+      <div class="between"><h3>Ask Astra</h3><button type="button" id="aw-clear">Clear chat</button></div>
+      <div id="aw-log" role="log" aria-label="Conversation with Astra" aria-live="polite" tabindex="0"></div>
+      <div class="aw-shortcuts">
+        <button type="button" data-ask="Does anything need me?">Check for problems</button>
+        <button type="button" data-ask="What needs to happen for my picks to win?">What needs to happen?</button>
+        <button type="button" data-ask="Why is my cash lower?">Explain cash</button>
+        <button type="button" data-ask="How are my recipes doing after fees?">Show results</button>
+        <button type="button" data-ask="What happened last round?">Last round</button>
+      </div>
+      <form id="aw-ask" method="post" action="/api/astra/ask">
+        <input type="hidden" name="csrf" value="{{ session.csrf }}">
+        <input id="aw-question" name="question" aria-label="Ask about your recipes" maxlength="320" placeholder="Ask about a slot, fees or the next review…" autocomplete="off" required>
+        <button type="submit">Ask <span aria-hidden="true">↑</span></button>
+      </form>
+      <small>{{ "Simulated AI" if astra_demo else "Local answers" }} · No credits used · Can’t place orders</small>
+    </div>
+  </div>
+</section>
