@@ -1,4 +1,5 @@
 """Isolated forward tests. Writes only new test data, never the source accounts."""
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from datetime import timedelta
 import fcntl
@@ -153,8 +154,21 @@ class Session:
                 changed = True
         finished = (now >= end or end <= self.start) and not self.pending and not self.recover and not self.current
         if changed or finished or self.through != through or getattr(self, "scheduled_end", None) != end:
-            self.publish(through, finished, now, end)
+            self.publish_while_reading(root, through, finished, now, end)
             self.scheduled_end = end
+
+    def publish_while_reading(self, root, through, finished, now, end):
+        if not self.current:
+            self.publish(through, finished, now, end)
+            return
+        # Only the main thread touches brokers, SQLite and the price tape.
+        # Published rows contain detached values from completed rounds. Wait
+        # before the next collect/status so a failed write cannot look complete.
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            job = writer.submit(self.publish, through, finished, now, end)
+            while not wait([job], timeout=.035).done:
+                self.drain(root)
+            job.result()
 
     def drain(self, root):
         if self.current:

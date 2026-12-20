@@ -106,6 +106,28 @@ def test_budget_limit_entry_exit_and_restart(lab):
         assert restarted.accounts[-2].broker.available_cash_usd == a["slot1"].broker.available_cash_usd
 
 
+def test_slow_report_still_reads_prices(lab, monkeypatch):
+    from threading import Event, get_ident
+    s, _, s_round = lab
+    s.current = s_round
+    main = get_ident()
+    drained = Event()
+
+    def slow_publish(*args):
+        assert drained.wait(3)
+        raise OSError("write failed")
+
+    def drain(root):
+        assert get_ident() == main
+        drained.set()
+
+    monkeypatch.setattr(s, "publish", slow_publish)
+    monkeypatch.setattr(s, "drain", drain)
+    with pytest.raises(OSError, match="write failed"):
+        s.publish_while_reading(s.home, END, False, END, END)
+    assert drained.is_set()
+
+
 def test_missing_episode_and_incremental_publication(lab, monkeypatch):
     from kalshi_btc_lab import lab_worker
     s, accounts, r = lab
