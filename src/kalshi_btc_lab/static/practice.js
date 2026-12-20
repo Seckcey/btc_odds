@@ -169,17 +169,43 @@ const recipeNames = {
       (h.partial ? "Only part of this round was recorded. " : "") + "Tracking since " + local(h.since) + ".";
   }
 
+  const sort = el("quiet-sort");
+  function orderRows(mode, recent) {
+    const note = el("quiet-sort-note");
+    const hours = Number(mode);
+    const valid = recent && Date.now() - Date.parse(recent.at) < 150000 && Date.now() >= Date.parse(recent.at) - 5000;
+    const value = a => {
+      if (hours) {
+        const r = valid && recent.rows?.[a.key]?.[mode];
+        return r && r.count ? Number(r.net) : -Infinity;
+      }
+      if (!Number(a.trades)) return -Infinity;
+      return {net:Number(a.net), drop:-Number(a.drawdown), fee:-Number(a.fees) / a.trades, trades:Number(a.trades)}[mode];
+    };
+    if (mode !== "original") accounts.sort((a,b) => (mode === "name" ? 0 : value(b)-value(a)) || a.name.localeCompare(b.name));
+    note.textContent = hours && !valid ? "Recent results are unavailable. Showing all-time figures in name order." :
+      (hours ? "Finished trades in rounds ending through " + local(recent.through) + ". Other columns cover each account’s lifetime. " : "") +
+      "These accounts have different budgets, order sizes and start dates. Open Fair tests to compare equal starts.";
+    if (!hours || !valid) return null;
+    return a => {
+      const row = recent.rows?.[a.key]?.[mode];
+      return row?.count ? cash(row.net) + " · " + Number(row.count) + (row.count === 1 ? " trade" : " trades") : "No finished trades";
+    };
+  }
   async function refreshPractice() {
     if (el("recipes").hidden || pending) return;
     pending = true;
     const selected = group.value;
+    const mode = sort.value;
     const first = selected === "first";
     const combined = selected === "combined";
     el("quiet-guide").textContent = guides[selected];
     try {
-      const [original, tests] = await Promise.all([
+      const [original, tests, recentNet] = await Promise.all([
         first || combined ? readReport("/api/practice") : null,
         first ? null : readReport("/api/practice/comparisons"),
+        Number(mode) ? fetch("/api/practice/lab/recent", {cache:"no-store", signal:AbortSignal.timeout?.(8000)})
+          .then(r => r.ok ? r.json() : null).catch(() => null) : null,
       ]);
       if (original?.signedOut || tests?.signedOut) return location.assign("/login");
       if (group.value !== selected) return;
@@ -223,6 +249,8 @@ const recipeNames = {
         choice.replaceChildren();
         return;
       }
+      if (mode !== sort.value) return;
+      const period = orderRows(mode, recentNet);
       if (accounts.map(a => a.key).join() !== [...choice.options].map(o => o.value).join()) {
         const before = choice.value;
         choice.replaceChildren(...accounts.map(a => new Option(a.name, a.key)));
@@ -231,9 +259,10 @@ const recipeNames = {
       const columns = combined ? "<th>Started with</th><th>Days traded</th>" :
         first ? "<th>Buy during</th><th>When to sell</th>" : "<th>Profit goal</th><th>Try to sell if down</th>";
       el("quiet-results").innerHTML = `<table class="practice-table">
-        <thead><tr><th>Recipe</th>${columns}<th>Cash</th><th>At risk</th><th>Missed buys</th><th>Finished</th>
+        <thead><tr><th>Recipe</th>${period ? "<th>After fees · " + Number(mode) + "h</th>" : ""}${columns}<th>Cash</th><th>At risk</th><th>Missed buys</th><th>Finished</th>
         <th>Wins / losses</th><th>Profit after fees</th><th>${first ? "Days traded" : "Biggest drop"}</th><th>Now</th></tr></thead>
         <tbody>${accounts.map(a=>`<tr><td>${escapeHtml(a.name)}</td>
+          ${period ? "<td>" + escapeHtml(period(a)) + "</td>" : ""}
           ${combined ? `<td>${cash(a.start)}</td><td>${Number(a.days)}</td>` :
             first ? `<td>Minutes ${Number(a.start_minute)}–14</td><td>${a.hold ? "Wait for the result" : "Aim for 3%"}</td>` :
             `<td>${a.target == null ? "None" : Number(a.target) + "%"}</td><td>${a.stop == null ? "No limit" : Number(a.stop) + "%"}</td>`}
@@ -259,9 +288,10 @@ const recipeNames = {
       el("quiet-detail").replaceChildren();
     } finally {
       pending = false;
-      if (group.value !== selected) refreshPractice();
+      if (group.value !== selected || mode !== sort.value) refreshPractice();
     }
   }
+  sort.addEventListener("change", refreshPractice);
   group.addEventListener("change", () => {
     el("quiet-health").textContent = "";
     choice.replaceChildren();

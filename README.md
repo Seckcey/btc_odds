@@ -12,6 +12,21 @@ The countdown follows the market close time. The chart shows the Bitcoin index (
 
 While visible, the tile requests `GET /api/current-round` once a second. It reads the collector’s in-memory feed, using `since_ms` to include recent updates and late prices after the initial history. Missing seconds break the chart line. The tile clears old quotes and switches to the next market automatically. It never places an order.
 
+## Fair tests and shared practice wallet
+
+Open **Practice recipes** to sort the existing accounts by recent dollars, total profit, drop, fees per completed trade, activity or name. The time filters use market closes through the last 15-minute boundary. The new column covers the selected period. The other columns still show lifetime results. A short history can look better than a longer one.
+
+1. Open **Fair tests → New test**. Type the practice amount you want to test once. Each of the 37 solo copies starts with that much. Each keeps its own gains, losses and remaining cash.
+2. Set a common order size, choose a duration and pick a current recipe and challenger. The question is whether the challenger earns more after fees across mutually observed new rounds. Matching rules may give identical results.
+3. Choose one to four slots. Type their allocations or use **Split budget evenly**. Pick a size per slot. These slots share one budget. Unassigned money stays unused. The optional round limit includes earlier purchases even if sold.
+4. Select **Start a practice test**. The new tests begin at the next 15-minute boundary with at least ten seconds to prepare. They continue while the browser is closed. You can finish early after a round or cancel a scheduled run. Wait for settlement before starting another run. An unconfirmed result after 24 hours is recorded as unknown. Previous runs remain in **Saved tests**.
+5. Check **All recipes**, **Shared wallet** and **Compare two**. Select a recipe name to see its round history. Known skips count as zero. Missing prices and pending results stay out of head-to-head comparisons. Actual simulated debits remain in the account, including debits on interrupted rounds. The time filter applies to the table. Other panels use the full run.
+6. In **Check a real trade**, select a matching slot and round. Enter the real result after fees, or select no purchase. This calculation stays in the browser. Never enter account credentials. No settings or orders travel between the two apps.
+
+The networkless lab estimates a 1.25-second entry check and a quarter-second immediate-or-cancel order. It reuses the practice full-size eligibility screen, prices the configured size, accounts for partial fills and delays settlement. The slower and half-depth simulations are marked separately. Orders check in slot order and compete for the round limit. A confirmed purchase blocks the opposite side for the round. The model cannot know the actual exchange latency, placement in line, or effects of other participants.
+
+**Fee test** also compares three and ten seconds at three estimated places in line. Only new signals with the same complete evidence enter this breakdown. The original two-arm history remains intact. All waiting estimates use the original simulated fee terms.
+
 ## Fee test
 
 Open **Fee test** from the practice dashboard (`/#maker-test`). It updates every five seconds while visible. The first full round after setup starts the test. Nothing needs to be switched on. A recipe can go several rounds without trying to buy.
@@ -130,7 +145,7 @@ python -m kalshi_btc_lab.cli friction-report
 
 ```bash
 # Create directories writable by UID 1000 before first launch
-mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report}
+mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox}
 # Build and run in background
 docker compose -p kalshi-btc-lab build
 docker compose -p kalshi-btc-lab up -d

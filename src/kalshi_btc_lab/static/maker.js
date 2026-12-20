@@ -84,6 +84,10 @@
     put(details, "p", "maker-muted", "Buys include partial fills. Winning buys earned money after fees. Each total includes trading fees and balance rounding. A missed buy contributes $0. Feed gaps and other unknowns are excluded from finished comparisons.");
     return {card, title, caption, difference, size, cells, counts, tradeoffs, latest, orders, reason};
   }
+  const ranges = put(root, "details", "maker-details maker-method");
+  put(ranges, "summary", "", "Does a shorter wait or a different place in line change the result?");
+  put(ranges, "p", "maker-muted", "All six estimates use the same new signals with complete prices. Front means nobody ahead. Visible uses the changing line. Fixed keeps everyone originally ahead until trades or crossing sellers clear the line. These are possibilities, not guaranteed fills.");
+  const rangesBody = put(ranges, "div", "lab-range");
   const method = put(root, "details", "maker-details maker-method");
   method.id = "maker-method";
   put(method, "summary", "", "How this test works · assumptions and limits");
@@ -122,6 +126,7 @@
     const reasons = total.exclusions && typeof total.exclusions === "object" && !Array.isArray(total.exclusions) ? Object.entries(total.exclusions) : [];
     exclusions.textContent = reasons.length ? "Why observations were left out: " + reasons.map(([reason, value]) => reason + " (" + count(value) + ")").join(" · ") : Number(total.excluded) > 0 ? "Some observations were left out. Reasons are not available yet." : data.totals ? "No excluded reasons reported." : "Exclusion details are unavailable.";
     const seen = new Set();
+    rangesBody.replaceChildren();
     for (const row of data.rows || []) {
       if (!["settle", "lower_settle"].includes(row.key) || seen.has(row.key)) continue;
       seen.add(row.key);
@@ -141,6 +146,25 @@
       }
       ui.counts.textContent = counted(row.signals, "signal") + " · " + count(row.pending) + " pending · " + count(row.excluded) + " excluded/unknown";
       ui.tradeoffs.textContent = tradeoffsText(row);
+      const estimates = row.sensitivity;
+      const box = put(rangesBody, "div", "");
+      put(box, "h3", "", ui.title.textContent);
+      const pairs = estimates?.["3_visible"]?.compared;
+      if (!pairs) {
+        put(box, "p", "maker-muted", "Waiting for the first complete comparison under all six estimates.");
+      } else {
+        put(box, "p", "maker-muted", pairs + " matched signals · Earlier tests without queue estimates are excluded. Each difference is after fees versus buying now.");
+        for (const seconds of [3, 10]) for (const [kind, label] of [["front","Front"],["visible","Visible"],["keep","Fixed"]]) {
+          const item = estimates[seconds + "_" + kind];
+          if (!item?.wait) continue;
+          const line = put(box, "div", "lab-fee-line");
+          put(line, "b", "", seconds + "s · " + label);
+          const delta = put(line, "strong", "", signed(item.delta));
+          tone(delta, item.delta);
+          put(line, "span", "maker-muted", count(item.wait.filled) + " buys · " + count(item.wait.partial) +
+            " partial · " + money(item.wait.fees) + " in costs · " + tradeoffsText(item));
+        }
+      }
       const last = row.latest;
       const states = {watching: "Watching for a fill", retrying: "Waiting to retry", settling: "Waiting for the round result", excluded: "Excluded: result unknown", settled: "Round finished"};
       ui.latest.textContent = last ? [last.ticker || "Unknown round", last.side === "yes" ? "Up (YES)" : last.side === "no" ? "Down (NO)" : "Unknown side", date(last.at), states[last.state] || "Unknown state"].join(" · ") : "No observation yet. This recipe is waiting for an eligible signal.";

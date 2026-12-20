@@ -46,13 +46,15 @@ def buy_now(book, side, size, limit):
     return result
 
 
-def buy_wait(book, side, size, price, trades, arrival, deadline, changes=()):
+def buy_wait(book, side, size, price, trades, arrival, deadline, changes=(), *, queue="visible"):
     """Post only on arrival. Model the queue and opposing volume once resting."""
     result, fees = Purchase(), OrderFeeAccumulator()
     asks = book.asks_ascending(side)
     if asks and asks[0][0] <= price:
         return result, "The offer would have bought immediately, so the waiting order was rejected."
     ahead = dict(book.bids_descending(side)).get(price, D(0))
+    if queue == "front":
+        ahead = D(0)
     initial = ahead
     opposite = "no" if side == "yes" else "yes"
     # Process prints before displayed depth updates at the same exchange
@@ -66,7 +68,8 @@ def buy_wait(book, side, size, price, trades, arrival, deadline, changes=()):
         if not arrival < stamp <= deadline:
             continue
         if quote:
-            ahead = min(ahead, value)
+            if queue != "keep":
+                ahead = min(ahead, value)
             ask, available = detail
             if ask is None or ask > price or available <= result.qty:
                 continue
@@ -124,23 +127,30 @@ def compare(root, signal):
     if not 0 < bid <= original_limit:
         raise TapeUnavailable("Invalid bid for this signal.")
     waiting, reason = buy_wait(standing, side, size, bid, trades, arrival, deadline, changes)
+    # Compare on the same complete evidence; never score the short wait on a
+    # different set of signals just because the longer tape was unavailable.
+    scenarios = {}
+    for seconds in (3, 10):
+        until = min(deadline, start + timedelta(seconds=seconds))
+        for queue in ("front", "visible", "keep"):
+            entry, _ = buy_wait(standing, side, size, bid, trades, arrival, until, changes, queue=queue)
+            scenarios[f"{seconds}_{queue}"] = entry.recorded()
     if deadline < start + WINDOW:
         reason += " The wait ended early before the final minute."
-    return dict(now=immediate.recorded(), wait=waiting.recorded(), reason=reason,
+    return dict(now=immediate.recorded(), wait=waiting.recorded(), reason=reason, scenarios=scenarios,
                 arrival=utc_iso(arrival), deadline=utc_iso(deadline), bid=str(bid), limit=str(original_limit))
 
 
 def settled(pair, side, winner):
     if winner not in ("yes", "no") or side not in ("yes", "no"):
         raise ValueError("Missing round outcome")
-    for arm in ("now", "wait"):
-        entry = pair[arm]
+    for entry in (pair["now"], pair["wait"], *pair.get("scenarios", {}).values()):
         payout = D(entry["qty"]) if winner == side else D(0)
         entry["net"] = str(payout - D(entry["gross"]) - D(entry["fee"]))
     return pair
 
 
-def summary(records):
+def summary(records, *, scenarios=True):
     done = [r for r in records if r["state"] == "settled"]
     excluded = sum(r["state"] == "excluded" for r in records)
     result = dict(signals=len(records), compared=len(done), excluded=excluded,
@@ -164,6 +174,14 @@ def summary(records):
             result["avoided_losses"] += baseline < 0
     result["delta"] = str(D(result["wait"]["net"]) - D(result["now"]["net"]))
     result["mean"] = str(D(result["delta"]) / len(done)) if done else None
+    if scenarios:
+        matched = [p for p in done if p.get("scenarios")]
+        result["sensitivity"] = {}
+        for seconds in (3, 10):
+            for queue in ("front", "visible", "keep"):
+                key = f"{seconds}_{queue}"
+                pairs = [dict(p, wait=p["scenarios"][key]) for p in matched]
+                result["sensitivity"][key] = summary(pairs, scenarios=False)
     return result
 
 

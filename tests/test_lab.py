@@ -1,0 +1,311 @@
+"""Synthetic forward tests, no exchange and no running ledgers."""
+from contextlib import closing
+from datetime import timedelta
+from decimal import Decimal as D
+import re
+import secrets
+import sqlite3
+
+import pytest
+
+from kalshi_btc_lab.analytics import ParquetAnalytics
+from kalshi_btc_lab.auth import hash_password
+from kalshi_btc_lab.config import LabConfig
+from kalshi_btc_lab.lab_plan import RULES, atomic, catalog, freeze, settings, request_test, read
+from kalshi_btc_lab.lab_worker import Session
+from kalshi_btc_lab.lab_results import compare, measure, old_totals
+from kalshi_btc_lab import maker
+from kalshi_btc_lab.quiet_trial_worker import TrialRound
+from kalshi_btc_lab.storage import OperationalStore
+from kalshi_btc_lab.time_utils import utc_iso
+from kalshi_btc_lab.web import create_app
+
+from test_quiet_trials import OPEN, MARKET, send, warm
+
+T = MARKET["ticker"]
+END = OPEN + timedelta(minutes=15)
+PLAN = dict(budget="80", size=5, cap="7", days=7, baseline="settle", challenger="lower_settle",
+            slots=[dict(key=k, cash="40", size=5) for k in ("settle", "goal_3")])
+
+
+@pytest.mark.parametrize("change", [dict(budget="79.99"), dict(size=True), dict(size=0), dict(days=2),
+    dict(budget="NaN"), dict(cap="-3"), dict(slots=[]), dict(slots=PLAN["slots"] * 3),
+    dict(slots=[dict(key="half", cash="1", size=1)]), dict(baseline="slow"), dict(foo=1),
+    dict(slots=[dict(key="hold", cash="0.001", size=1)]), dict(baseline="lower_settle"),
+    dict(baseline="original",challenger="hundred"), dict(baseline="exec_check",challenger="size_25")])
+def test_validate(change):
+    with pytest.raises(ValueError):
+        settings({**PLAN, **change})
+
+
+def test_locked_plan_and_early_finish(tmp_path):
+    now = OPEN - timedelta(seconds=15)
+    def submit(data):
+        return request_test(tmp_path, tmp_path, data, now)
+    def status(id=None, finished=False):
+        atomic(tmp_path / "status.json", dict(at=utc_iso(now+timedelta(milliseconds=50)), rules=RULES, id=id, finished=finished))
+    with pytest.raises(RuntimeError):
+        submit(PLAN)
+    status()
+    plan = submit(PLAN)
+    assert plan["start"] == utc_iso(OPEN)
+    assert plan["end"] == utc_iso(OPEN + timedelta(days=7))
+    with pytest.raises(RuntimeError):
+        submit(PLAN)
+    status(plan["id"])
+    early = submit(dict(finish=plan["id"]))
+    assert early["end"] == utc_iso(OPEN)
+    assert submit(dict(finish=plan["id"])) == early
+    assert read(tmp_path / "plan.json") == plan
+    status(plan["id"], True)
+    assert submit(PLAN)["id"] != plan["id"]
+
+
+@pytest.fixture
+def lab(tmp_path):
+    (tmp_path / "report").mkdir()
+    (tmp_path / "inbox").mkdir()
+    plan = freeze(PLAN, OPEN - timedelta(minutes=1))
+    with closing(Session(tmp_path, plan, OPEN)) as s:
+        yield s, {a.key: a for a in s.accounts}, TrialRound(MARKET, s.accounts, started_at=OPEN)
+
+
+def test_budget_limit_entry_exit_and_restart(lab):
+    s, a, r = lab
+    assert len(a) == 39
+    assert len({x.id for x in a.values()}) == len(a)
+    assert sum(x.recipe.start for x in a.values() if x.desk) == 80
+    assert all(x.recipe.start == 80 and x.recipe.entry.contracts == 5 for x in a.values() if not x.desk)
+    warm(r)
+    send(r, 181.25)
+    assert a["slot1"].event(T)["state"] == "pending"
+    assert a["slot2"].event(T)["state"] == "busy"
+    send(r, 181.50)
+    send(r, 182)
+    assert a["slot1"].event(T)["state"] == "held"
+    assert a["slot2"].event(T)["state"] == "cap"
+    assert a["slot1"].event(T)["qty"] == "5"
+    assert D(a["settle"].event(T)["price"]) == D(".92")
+    assert not r.failed
+    assert a["slot1"].broker.available_cash_usd < 40
+    send(r, 183, bid=".97", ask=".971")
+    send(r, 183.25, bid=".97", ask=".971")
+    assert a["goal_3"].event(T)["state"] == "closed"
+    assert D(a["goal_3"].event(T)["net"]) > 0
+    assert a["slot1"].event(T)["state"] == "held"
+    assert a["slot1"]._checked(OPEN, ("no", D(".92"))) is False
+    assert a["slot1"].block == "opposite"
+    s.collect(T, END, r)
+    s.publish(END, False, END, END)
+    with closing(Session(s.home, s.plan, END)) as restarted:
+        assert T in restarted.pending
+        assert restarted.accounts[-2].event(T)["qty"] == "5"
+        assert restarted.accounts[-2].broker.available_cash_usd == a["slot1"].broker.available_cash_usd
+
+
+def test_partial_fill_then_gap_and_unknown(lab):
+    s, a, r = lab
+    warm(r)
+    send(r, 181.25)
+    send(r, 181.50, size="2")
+    assert D(a["slot1"].event(T)["qty"]) == 2
+    assert not a["slot1"].broker.has_active_orders
+    r.gap(OPEN + timedelta(seconds=181.6))
+    s.collect(T, END, r)
+    assert s.events["slot1"][T]["gap"]
+
+
+def test_unknown_arrival_is_not_no_trade(lab):
+    s, a, r = lab
+    warm(r)
+    send(r, 181.25)
+    r.gap(OPEN + timedelta(seconds=181.35))
+    e = a["settle"].event(T)
+    assert e["state"] == "unknown" and measure([e], 1)["missing"] == 1
+    assert a["settle"].broker.available_cash_usd == 80
+
+
+def test_no_double_count_or_missing_profit():
+    rows = [dict(state="closed", net=str(n), qty="1", cost="1", fee=".01", side="yes") for n in (2, 2, 2, -5)]
+    rows += [dict(state="skip"), dict(state="cash"), dict(state="unknown"), dict(state="held")]
+    s = measure(rows, 10)
+    assert (s["net"], s["drop"], s["minus_three"], s["penny"]) == ("1", "5", "-5", "0.96")
+    assert s["known"] == 6 and s["missing"] == 3 and s["pending"] == 1
+    pairs = compare(dict(enumerate(rows)), dict(enumerate(reversed(rows))))
+    assert pairs["known"] == 4 and not pairs.get("both")
+    assert pairs["delta"] == "0" and pairs["left"] == pairs["right"] == 2
+
+
+@pytest.mark.parametrize("auth", [True, False])
+def test_lab_api(tmp_path, auth):
+    password = secrets.token_hex(20)
+    cfg = LabConfig(data_dir=tmp_path, research_dir=None, auth_enabled=auth,
+                    dashboard_username="tester", dashboard_password_hash=hash_password(password),
+                    cookie_secure=False,
+                    dashboard_session_secret=secrets.token_hex(32))
+    cfg.ensure_directories()
+    with closing(OperationalStore(cfg.db_path)) as store:
+        api = create_app(config=cfg, store=store, parquet_analytics=ParquetAnalytics(cfg.parquet_dir)).test_client()
+        path = "/api/practice/lab"
+        token = "dev"
+        if auth:
+            assert api.get(path + "/status").status_code == api.post(path, json=PLAN).status_code == 401
+            from test_auth_and_security import _extract_csrf
+            login = _extract_csrf(api.get("/login").data)
+            assert api.post("/login",data=dict(username="tester",password=password,csrf_token=login)).status_code == 302
+            token = re.search(r'data-token="([a-f0-9]+)"', api.get("/").get_data(as_text=True)).group(1)
+            assert api.post(path, headers={"X-Practice-CSRF":"wrong"}, json=PLAN).status_code == 403
+        assert api.post(path, json=PLAN).status_code == 403
+        assert api.get(path + "/status").status_code == 503
+        assert api.get(path + "/invalid/foo").status_code == 404
+        (tmp_path / "lab").mkdir()
+        (tmp_path / "lab-inbox").mkdir()
+        atomic(tmp_path / "lab/status.json", dict(at=utc_iso(), rules=RULES, id=None, finished=True))
+        headers = {"X-Practice-CSRF": token}
+        assert api.post(path, headers=headers, json=PLAN).status_code == 202
+        assert api.post(path, headers=headers, json=PLAN).status_code == 409
+        assert api.get(path + "/status").cache_control.no_store
+        assert "Fair tests" in api.get("/").get_data(as_text=True)
+
+
+def test_pending_settlement_and_early_finish_publish_once(lab):
+    s, a, r = lab
+    warm(r)
+    send(r, 181.25)
+    send(r, 181.50)
+    s.current = r
+    atomic(s.home / "inbox/finish.json", {"id": s.plan["id"], "end": utc_iso(END)})
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE markets(ticker,status,close_time,settlement_ts,result)")
+        db.execute("INSERT INTO markets VALUES(?,?,?,?,?)", (T, "active", MARKET["close_time"], None, None))
+        s.step(db, s.home, END + timedelta(seconds=5))
+        assert not s.finish and s.pending == {T}
+        assert read(s.output)["scores"]["slot1"]["all"]["pending"] == 1
+        db.execute("UPDATE markets SET status='finalized',result='yes',settlement_ts=?", (utc_iso(END + timedelta(seconds=20)),))
+        s.step(db, s.home, END + timedelta(seconds=16))
+        assert not s.finish
+        s.step(db, s.home, END + timedelta(seconds=21))
+        assert s.finish and not s.pending
+        board = read(s.output)
+        assert board["rounds"] == 1 and board["scores"]["slot1"]["all"]["trades"] == 1
+        assert board["scores"]["slot1"]["all"]["missing"] == 1  # missing last minutes of tape
+        assert board["scores"]["slot2"]["all"]["states"]["cap"] == 1
+        assert board["groups"]["size_5"] == board["groups"]["size_100"]
+        assert a["slot1"].broker.cash_balance_usd > 40
+        s.step(db, s.home, END + timedelta(seconds=60))
+        assert read(s.output) == board
+
+
+def test_old_views_use_market_close_and_never_charge_fees_twice(tmp_path):
+    from kalshi_btc_lab.quiet import RECIPES
+    key = RECIPES[0]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE markets(ticker,close_time)")
+        for t, offset in [(T, 0), ("past", -7), ("future", 1)]:
+            db.execute("INSERT INTO markets VALUES(?,?)", (t, utc_iso(END+timedelta(days=offset))))
+        for path in ["quiet/practice", "trials/trials", "trials/execution_v2"]:
+            f = tmp_path / (path + ".sqlite3")
+            f.parent.mkdir(exist_ok=True)
+            with closing(sqlite3.connect(f)) as ledger:
+                ledger.execute("CREATE TABLE paper_episodes(experiment_id,ticker,committed_cash_usd,"
+                               "realized_net_proceeds_usd,state,closed_at_utc)")
+                if path == "quiet/practice":
+                    for t in [T, "past", "future"]:
+                        ledger.execute("INSERT INTO paper_episodes VALUES(?,?,?,?,?,?)",
+                                       (key.experiment_id,t,"2.9","3","closed",utc_iso(END)))
+                ledger.commit()
+        result = old_totals(tmp_path,db,END)
+        assert len(result["rows"]) == 37
+        assert result["rows"][key.key]["168"] == {"net":"0.1","count":1}
+
+
+def test_fee_wait_windows_share_same_denominator(monkeypatch,tmp_path):
+    from test_maker import book, print_at, signal, NOW
+    def observe(*args,**kw):
+        return (book(),book(),[print_at(seconds=2,qty="1"),print_at(seconds=6,qty="5")],
+                [(NOW+timedelta(seconds=1),D(0),None,D(0))])
+    monkeypatch.setattr(maker,"observe",observe)
+    fresh = dict(signal(), **maker.compare(tmp_path,signal()), state="settled")
+    maker.settled(fresh,"yes","yes")
+    old = {k:v for k,v in fresh.items() if k!="scenarios"}
+    report = maker.summary([old,fresh])
+    assert report["compared"] == 2
+    assert {r["compared"] for r in report["sensitivity"].values()} == {1}
+    assert report["sensitivity"]["3_visible"]["wait"]["partial"] == 1
+    assert report["sensitivity"]["3_keep"]["missed_wins"] == 1
+    assert fresh["scenarios"]["10_visible"] == fresh["wait"]
+    assert D(fresh["scenarios"]["10_visible"]["qty"]) > D(fresh["scenarios"]["3_visible"]["qty"])
+
+
+def test_near_boundary_and_cancellation(lab):
+    assert freeze(PLAN, OPEN - timedelta(seconds=1))["start"] == utc_iso(END)
+    assert settings(dict(PLAN,cap=".50"))["cap"] == "0.50"
+    s, _, _ = lab
+    atomic(s.home / "inbox/finish.json", dict(id=s.plan["id"],end=utc_iso(OPEN)))
+    s.step(None,s.home,OPEN-timedelta(seconds=10))
+    assert read(s.output)["finished"]
+    assert read(s.output)["rounds"] == 0
+
+
+@pytest.mark.parametrize("closed", [True,False])
+def test_rule_change_never_reopens_old_broker(lab,closed):
+    s,_,_=lab
+    s.publish(END,closed,END,END)
+    original = read(s.output)
+    obsolete = dict(s.plan,rules="old")
+    with closing(Session(s.home,obsolete,END)) as old:
+        assert old.status()["finished"] and not old.store
+        if closed:
+            assert read(s.output) == original
+        else:
+            assert read(s.output)["interrupted"]
+        atomic(s.home/"inbox/plan.json",obsolete)
+        atomic(s.home/"report/status.json",dict(old.status(),at=utc_iso(END),rules=RULES))
+        assert request_test(s.home/"inbox",s.home/"report",PLAN,END)["id"] != s.plan["id"]
+
+
+@pytest.mark.parametrize("lost_market", [True,False])
+def test_no_result_never_becomes_a_loss_or_locks_lab(lab, lost_market):
+    s,a,r=lab
+    warm(r)
+    send(r,181.25)
+    send(r,181.50)
+    s.current=r
+    atomic(s.home / "inbox/finish.json",dict(id=s.plan["id"],end=utc_iso(END)))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory=sqlite3.Row
+        db.execute("CREATE TABLE markets(ticker,status,close_time,settlement_ts,result)")
+        if not lost_market:
+            db.execute("INSERT INTO markets VALUES(?,?,?,?,?)",(T,"active",utc_iso(END),None,None))
+        s.step(db,s.home,END+timedelta(seconds=30))
+        assert not s.finish
+        s.step(db,s.home,END+timedelta(days=1))
+        assert s.finish and s.events["slot1"][T]["state"] == "unknown"
+        assert read(s.output)["scores"]["slot1"]["all"]["trades"] == 0
+        assert a["slot1"].broker.cash_balance_usd < 40
+
+
+def test_busy_is_not_a_false_signal_and_goal_survives(lab):
+    from kalshi_btc_lab.quiet_worker import rotate_accounts
+    s,a,r=lab
+    a["slot2"].screen = a["later"].screen
+    warm(r,bid=".957",ask=".958")
+    send(r,181.25,bid=".957",ask=".958")
+    assert a["slot1"].event(T)["state"] == "pending"
+    assert a["slot2"].event(T)["state"] == "skip"
+    rotate_accounts(s.accounts,END,None)
+    assert a["goal_7"].event(T)["state"] == "goal"
+    info = next(r for r in catalog() if r["key"]=="hold")
+    assert info["entry_room"] and info["goal"] is info["loss"] is info["minutes"] is None
+
+
+def test_restart_timestamp_does_not_predate_buys(lab):
+    s,a,r=lab
+    warm(r)
+    send(r,181.25)
+    restart = OPEN+timedelta(minutes=4)
+    with closing(Session(s.home,s.plan,restart)) as reopened:
+        m = reopened.accounts[-2].event(T)
+        assert m["state"] == "unknown" and m["closed"] == utc_iso(restart)
+        assert reopened.accounts[-2].start == OPEN
