@@ -1,4 +1,4 @@
-"""Private simulation endpoints. No access to the desk object or its trading client."""
+"""Private read-only endpoints. No access to the desk object or its trading client."""
 
 from pathlib import Path
 import time
@@ -34,7 +34,7 @@ def panel(report, now=None):
     return dict(checked=report["checked"], issues=issues, notices=report["notices"][:8], summary=summary)
 
 
-def register_demo(app, directory):
+def register_panel(app, directory):
     root = Path(directory)
 
     @app.get("/api/astra/rounds")
@@ -57,7 +57,13 @@ def register_demo(app, directory):
                     not report["prices_ok"] or now-current["sampled"] > 3):
                 for name in ("Bitcoin price","60s average","Above / below","Up ask","Down ask","Last BTC update"):
                     current["scopes"]["market"]["values"][name][1] = None
-            return {"comparison": compare(data["history"],end,scope)}
+            # Only the current row is rewritten on each live tick. Completed
+            # snapshots belong to the separate, bounded archive.
+            history = data["history"]
+            if data.get("archived"):
+                saved = read(root / "in/archive.json") or {}
+                history = [r for r in saved.get("history",[]) if r["close"] < current["close"]] + [current]
+            return {"comparison": compare(history,end,scope)}
         except (ValueError,KeyError,IndexError,TypeError,ArithmeticError):
             return {"comparison": None}
 

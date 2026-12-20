@@ -1,4 +1,20 @@
 name: apex-live
+x-observer: &observer
+  image: ${APEX_IMAGE:-apex-live:2}
+  network_mode: none
+  restart: unless-stopped
+  init: true
+  user: "1000:1000"
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 192m
+  cpus: 0.25
+  pids_limit: 32
+  logging:
+    driver: json-file
+    options: {max-size: "2m", max-file: "2"}
 services:
   desk:
     build:
@@ -10,9 +26,15 @@ services:
     user: "1000:1000"
     ports:
       - "127.0.0.1:14516:8000"
+    environment:
+      APEX_ASTRA: "1"
     volumes:
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/private:/private
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/market:/prices:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/config:/astra/config:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/in:/astra/in
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/watch:/astra/watch:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/ask:/astra/ask:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=32m
@@ -31,6 +53,29 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
+  watch:
+    <<: *observer
+    command: ["python","-m","apex_live.astra_watch","/astra/in/desk.json","/astra/watch/report.json","--policy","/astra/config/watch.json"]
+    volumes:
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/config:/astra/config:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/in:/astra/in:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/watch:/astra/watch
+    healthcheck:
+      test: ["CMD","python","-c","import os,time; assert 0 <= time.time()-os.stat('/astra/watch/report.json').st_mtime < 12"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  ask:
+    <<: *observer
+    command: ["python","-m","apex_live.astra_ask","/astra/ask/astra.sock","/astra/watch/report.json"]
+    volumes:
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/watch:/astra/watch:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/ask:/astra/ask
+    healthcheck:
+      test: ["CMD","python","-c","from apex_live.astra_ask import query; assert query('/astra/ask/astra.sock', 'help', dict(topic='help',slot=0))['context']['topic']=='help'"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
   reader:
     image: ${APEX_IMAGE:-apex-live:2}
     command: ["python","-m","apex_live.reader"]

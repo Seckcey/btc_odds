@@ -7,7 +7,7 @@
 {% if s or standalone %}<link rel="stylesheet" href="/assets/round.css">
 <script src="/assets/round.js" defer></script>
 <script src="/static/desk.js" defer></script>{% endif %}
-{% if astra_demo and s %}<link rel="stylesheet" href="/static/astra.css"><script src="/static/astra.js" defer></script>{% endif %}
+{% if astra_enabled and s %}<link rel="stylesheet" href="/static/astra.css"><script src="/static/astra.js" defer></script>{% endif %}
 </head>
 <body>
 {% from "pick.html" import pick %}
@@ -37,7 +37,8 @@
 {% else %}
 <div class="between"><h1>Bitcoin trading desk</h1><span id="sync" role="status">Checking connection</span></div>
 <div id="today">{% include 'tile.html' %}</div>
-{% if astra_demo %}{% include "astra.html" %}{% else %}
+{% if astra_enabled %}{% include "astra.html" %}{% endif %}
+{% if not astra_demo %}
 <section>
 <div class="between"><h2>Primary account</h2><div class="row">
 <a href="https://kalshi.com/portfolio" target="_blank" rel="noreferrer">Kalshi portfolio ↗</a>

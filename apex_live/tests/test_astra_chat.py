@@ -119,3 +119,75 @@ def test_stale_health_is_not_all_clear(report, tmp_path):
         result = ask.answer({"question": "Slot 1 status?"}, path, client,
                             "fixture", lambda: True, lambda: NOW + watch.STALE_WATCH + 1)
     assert result["text"] == ask.STALE
+
+
+@pytest.mark.parametrize("question,topic,slot", [
+    ("Is slot 1 okay?", "health", 1),
+    ("How much did fees cost?", "fees", 0),
+    ("How are my recipes doing after fees?", "results", 0),
+    ("What did slot 2 pay in fees last round?", "rounds", 2),
+    ("What was my previous round balance?", "rounds", 0),
+    ("How much money is left?", "cash", 0),
+    ("What did my recipes choose?", "positions", 0),
+    ("Please stop slot 1", "action", 1),
+    ("Could you buy more?", "action", 0),
+    ("And slot 2?", "fees", 2),
+    ("And that one?", "fees", 1),
+    ("Slot 8 status", "help", 0),
+    ("Tell me a joke", "help", 0),
+])
+def test_local_and_simulated_routing_are_identical(question, topic, slot, monkeypatch):
+    from apex_live.tests.astra_demo import simulate_model
+    monkeypatch.setattr("apex_live.tests.astra_demo.scenario", lambda name: "")
+    previous = ask.context("fees", 1)
+    expected = ask.context(topic, slot)
+    assert ask.classify_local(question, previous) == expected
+    with httpx.Client(base_url="https://fixture.invalid", trust_env=False,
+                      transport=httpx.MockTransport(simulate_model)) as client:
+        assert ask.classify(client, "fixture", question, previous) == expected
+
+
+def test_local_answer_never_uses_model_or_credit_allowance(report, tmp_path, monkeypatch):
+    path = tmp_path / "report.json"
+    watch.atomic_json(path, report)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local answers must not contact a model or check model credits")
+    monkeypatch.setattr(ask, "classify", unexpected)
+    result = ask.answer({"question": "Slot 1 status"}, path, allowed=unexpected, clock=lambda: NOW)
+    assert result["context"] == ask.context("health", 1)
+    assert "Slot 1 is running" in result["text"] and result["checked"] == NOW
+    ended = ask.answer({"question": "Slot 1 last round"}, path, clock=lambda: NOW + 10)
+    assert "recorded round has ended" in ended["text"]
+    stale = ask.answer({"question": "Slot 1 status"}, path, clock=lambda: NOW + 30)
+    assert stale["text"] == ask.STALE and stale["checked"] is None
+
+
+def test_network_transport_is_rejected_before_request(tmp_path, monkeypatch):
+    with httpx.Client(base_url="https://fixture.invalid", trust_env=False) as client:
+        def unexpected(*args, **kwargs):
+            pytest.fail("Real HTTP transport must never be called")
+        monkeypatch.setattr(client, "post", unexpected)
+        with pytest.raises(ValueError, match="lab-only"):
+            ask.classify(client, "fixture", "status", ask.context("help", 0))
+        result = ask.answer({"question": "status"}, tmp_path / "report", client,
+                            "fixture", lambda: True)
+        assert result == {"text": ask.UNAVAILABLE}
+
+
+def test_cli_uses_local_mode_and_private_umask(tmp_path, monkeypatch):
+    masks, served = [], []
+    monkeypatch.setattr(ask.os, "umask", lambda mask: masks.append(mask))
+    monkeypatch.setattr(ask, "serve", lambda path, respond: served.append((path, respond)))
+    path = tmp_path / "ask" / "astra.sock"
+    ask.main([str(path), str(tmp_path / "watch" / "report.json")])
+    assert masks == [0o007] and path.parent.is_dir()
+    assert served[0][0] == path
+    assert served[0][1]({"question": "status"})["text"] == ask.STALE
+
+
+def test_socket_will_not_replace_regular_file(tmp_path):
+    path = tmp_path / "astra.sock"
+    path.write_text("keep")
+    with pytest.raises(FileExistsError):
+        ask.serve(path, lambda request: {})
+    assert path.read_text() == "keep"

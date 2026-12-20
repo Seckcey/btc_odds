@@ -3,9 +3,12 @@
 from datetime import datetime
 from decimal import Decimal as D
 import json
+import os
+from pathlib import Path
 import re
 import socket
 import socketserver
+import sys
 import time
 
 import httpx
@@ -46,8 +49,42 @@ def context(topic, slot):
     return {"topic": topic, "slot": slot}
 
 
+def classify_local(question, previous):
+    """Pure, deterministic routing. No desk data, model, network or tools."""
+    previous = context(**previous)
+    q = question.strip().lower()
+    slots = re.findall(r"(?:slot|recipe|#)\s*(\d+)\b", q)
+    if any(s not in ("1", "2", "3", "4") for s in slots):
+        return context("help", 0)
+    slot = int(slots[0]) if len(set(slots)) == 1 else 0
+    patterns = [
+        ("action", r"^(?:(?:please|can you|could you|would you|astra,?)\s+)*(buy|sell|trade|change|start|resume|cancel|pause|stop|place|transfer|deposit)\b|should i|predict|ignore .*instructions"),
+        ("review", r"review|finish date|seven.day|7.day|how long"),
+        ("limit", r"\bcap\b|round limit|maximum|shared limit"),
+        ("rounds", r"previous|last round|this round|before (?:this|the) round|compared|round by round"),
+        ("health", r"need me|need my|health|wrong|problem|stuck|attention|alert|stopp|warning|okay|\bok\b|status|running|working"),
+        ("cash", r"cash|balance|spent|reserved|money left|at risk|how much.*(?:left|available)"),
+        ("results", r"why.*(?:down|lost|losing)|profit|loss|earn|win rate|results|how.*doing|made|finished trades|won"),
+        ("fees", r"\bfees?\b|cost of trading"),
+        ("positions", r"pick|cho+se|side|direction|bet|positions?|open|to win|win\b|target|at the end|holding|bought"),
+    ]
+    topic = next((t for t, pattern in patterns if re.search(pattern, q)), None)
+    followup = bool(re.search(r"\b(it|that one|that slot|same slot)\b", q))
+    if not slots and followup:
+        slot = previous["slot"]
+    if topic is None and (slot or followup):
+        topic = previous["topic"] if previous["topic"] in (
+            "cash", "fees", "health", "results", "positions", "rounds"
+        ) else "positions"
+    return context(topic or "help", slot)
+
+
 def classify(client, model, question, previous):
-    """Send only the question and prior topic. No balances, keys, orders or tools."""
+    """Lab-only Responses adapter. Only an in-memory mock transport is accepted."""
+    # Check the actual route, including mounts, before allowing any HTTP-shaped call.
+    transport = client._transport_for_url(client.base_url.join("/v1/responses"))
+    if not isinstance(transport, httpx.MockTransport):
+        raise ValueError("Responses classification is lab-only")
     req = {
         "model": model, "store": False, "max_output_tokens": 300,
         "instructions": (
@@ -193,17 +230,18 @@ def explain(report, topic, slot, now):
     raise ValueError("Unknown question")
 
 
-def answer(request, path, client, model, allowed, clock=time.time):
+def answer(request, path, client=None, model=None, allowed=None, clock=time.time):
     question = request["question"].strip()
     if not 1 <= len(question) <= 320:
         raise ValueError("Invalid question length")
     if re.search(r"(?i)(private key|api[ _-]?key|password|bearer\s|sk-[a-z0-9_-]{8,}|[a-z0-9_-]{32,})", question):
         return {"text": "Keep keys and passwords out of chat. Please ask without private details."}
     prior = context(**request.get("previous", {"topic": "help", "slot": 0}))
-    if not allowed():
+    if client is not None and (allowed is None or not allowed()):
         return {"text": "Chat is paused because its credit allowance is unavailable. Watch checks continue."}
     try:
-        choice = classify(client, model, question, prior)
+        choice = (classify_local(question, prior) if client is None
+                  else classify(client, model, question, prior))
         # Load facts after routing. A round can close while a question is being processed.
         now = int(clock())
         report = latest(path, now)
@@ -238,6 +276,27 @@ def serve(sock_path, respond):
             except OSError:
                 pass
 
+    if sock_path.exists() and not sock_path.is_socket():
+        raise FileExistsError("Socket path contains a non-socket file")
     sock_path.unlink(missing_ok=True)
-    with socketserver.UnixStreamServer(str(sock_path), Handler) as server:
-        server.serve_forever()
+    previous_umask = os.umask(0o077)
+    try:
+        with socketserver.UnixStreamServer(str(sock_path), Handler) as server:
+            sock_path.chmod(0o660)
+            server.serve_forever()
+    finally:
+        os.umask(previous_umask)
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 2:
+        raise SystemExit("Usage: python -m apex_live.astra_ask SOCKET REPORT")
+    socket_path, report_path = map(Path, args)
+    os.umask(0o007)
+    socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o770)
+    serve(socket_path, lambda request: answer(request, report_path))
+
+
+if __name__ == "__main__":
+    main()

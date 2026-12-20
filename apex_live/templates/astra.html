@@ -6,7 +6,7 @@
         <path d="M20 5Q21.8 18 34 20Q22 22 20 35Q18 22 6 20Q18 18 20 5Z" fill="currentColor"/>
         <circle cx="30" cy="10" r="2" fill="#f6c66b"/>
       </svg>
-      <div><h2 id="astra-title">Astra Watch</h2><span>Read-only · Simulated trades</span></div>
+      <div><h2 id="astra-title">Astra Watch</h2><span>Read-only · {{ "Simulated trades" if astra_demo else "Live desk" }}</span></div>
     </div>
     <div class="aw-stamp"><b id="aw-health" role="status">Checking desk</b><span id="aw-time">Waiting for Watch</span></div>
   </div>
@@ -27,7 +27,7 @@
         <table><thead><tr><th scope="col">Field</th><th scope="col">Previous</th><th scope="col" id="aw-which">Current</th><th scope="col">Change</th></tr></thead>
         <tbody id="aw-rows"></tbody></table>
       </div>
-      <p id="aw-guide">Start and end show your recipe money. The gain or loss includes fees and appears after settlement. Cash, picks and prices are snapshots from just before close or now. Account cash includes unassigned money. A dash means there’s no confirmed number to compare. Win rates change in percentage points.</p>
+      <p id="aw-guide">Start and end show your recipe money. The gain or loss includes fees and appears after settlement. Cash, picks and prices are snapshots from just before close or now. Account cash is the last checked balance, including unassigned money. A dash means a number is missing or unconfirmed. History starts when Watch first sees a round. Win rates change in percentage points.</p>
     </div>
   </div>
   <div class="aw-columns">
@@ -45,7 +45,7 @@
       <details id="aw-alerts">
         <summary>Recent alerts <span id="aw-count"></span></summary>
         <ol id="aw-events"></ol>
-        <small>Local preview only. No emails sent.</small>
+        <small>Alerts appear here. Email is off.</small>
       </details>
     </div>
     <div class="aw-chat">
@@ -63,7 +63,7 @@
         <input id="aw-question" name="question" aria-label="Ask about your recipes" maxlength="320" placeholder="Ask about a slot, fees or the next review…" autocomplete="off" required>
         <button type="submit">Ask <span aria-hidden="true">↑</span></button>
       </form>
-      <small>Simulated AI · No credits used · Can’t place orders</small>
+      <small>{{ "Simulated AI" if astra_demo else "Local answers" }} · No credits used · Can’t place orders</small>
     </div>
   </div>
 </section>

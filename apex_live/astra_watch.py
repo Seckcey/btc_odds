@@ -194,9 +194,23 @@ def latest(path, now):
     return report
 
 
-def check_source(frame, watched, expected_cap):
-    """Keep the lab's expected slots and limit independent of what the publisher says."""
+def read_policy(path):
+    data = read(path)
+    if (not data or type(data.get("started")) is not int or data["started"] <= 0
+            or not isinstance(data.get("slots"),list) or not data["slots"]
+            or any(type(n) is not int or not 1 <= n <= 4 for n in data["slots"])
+            or len(set(data["slots"])) != len(data["slots"])
+            or not isinstance(data.get("cap"),str) or not D(data["cap"]).is_finite()
+            or D(data["cap"]) <= 0):
+        raise ValueError("Invalid Astra expectations")
+    return {k:data[k] for k in ("started","slots","cap")}
+
+
+def check_source(frame, watched, expected_cap, started=None):
+    """Keep expected slots and limit independent of what the publisher says."""
     if frame:
+        if started is not None:
+            frame["started"] = started
         frame["watched"] = watched
         frame["expected_cap"] = expected_cap
         for slot in frame["slots"]:
@@ -204,13 +218,13 @@ def check_source(frame, watched, expected_cap):
     return frame
 
 
-def run(source, output, watched, expected_cap):
+def run(source, output, watched, expected_cap, started=None):
     os.umask(0o077)
     previous = read(output)
     while True:
         now = int(time.time())
         try:
-            frame = check_source(read(source),watched,expected_cap)
+            frame = check_source(read(source),watched,expected_cap,started)
             report = update(frame, now, previous)
         except (KeyError, ValueError, TypeError, ArithmeticError):
             report = update(None, now, previous)
@@ -223,7 +237,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source",type=Path)
     parser.add_argument("output",type=Path)
-    parser.add_argument("--slots",nargs="+",type=int,required=True)
-    parser.add_argument("--cap",required=True)
+    parser.add_argument("--slots",nargs="+",type=int)
+    parser.add_argument("--cap")
+    parser.add_argument("--policy",type=Path)
     args=parser.parse_args()
-    run(args.source,args.output,args.slots,args.cap)
+    if args.policy:
+        config = read_policy(args.policy)
+        run(args.source,args.output,config["slots"],config["cap"],config["started"])
+    elif args.slots and args.cap:
+        run(args.source,args.output,args.slots,args.cap)
+    else:
+        parser.error("Supply a policy file or simulation slots and limit.")

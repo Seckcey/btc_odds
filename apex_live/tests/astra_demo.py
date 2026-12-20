@@ -5,7 +5,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import sys
 from tempfile import TemporaryDirectory
 import threading
@@ -13,7 +12,7 @@ import time
 
 import httpx
 
-from apex_live.astra_ask import answer, serve
+from apex_live.astra_ask import answer, classify_local, serve
 from apex_live.astra_rounds import round_summary
 from apex_live.astra_watch import atomic_json, project
 
@@ -37,27 +36,7 @@ def simulate_model(req):
     if scenario("chat") == "unavailable":
         return httpx.Response(503)
     message = json.loads(data["input"])
-    q = message["question"].strip().lower()
-    previous = message["previous"]
-    slots = re.findall(r"(?:slot|recipe|#)\s*([1-4])\b", q)
-    slot = int(slots[0]) if len(slots) == 1 else 0
-    patterns = [
-        ("action", r"^(?:(?:please|can you|could you|would you|astra,?)\s+)*(buy|sell|trade|change|start|resume|cancel|pause|stop|place|transfer|deposit)\b|should i|predict|ignore .*instructions"),
-        ("review", r"review|finish date|seven.day|7.day|how long"),
-        ("limit", r"cap\b|round limit|maximum|shared limit"),
-        ("rounds", r"previous|last round|this round|before (?:this|the) round|compared|round by round"),
-        ("health", r"need me|need my|health|wrong|problem|stuck|attention|alert|stopp|warning|okay|status|running|working"),
-        ("cash", r"cash|balance|spent|reserved|money left|at risk"),
-        ("results", r"why.*(?:down|lost|losing)|profit|loss|earn|win rate|results|how.*doing|made|finished trades|won"),
-        ("fees", r"fee|cost of trading"),
-        ("positions", r"pick|cho+se|side|direction|bet|positions?|open|to win|win\b|target|at the end|holding|bought"),
-    ]
-    topic = next((t for t, pattern in patterns if re.search(pattern, q)), None)
-    if topic is None and slot:
-        topic = previous["topic"] if previous["topic"] in ("cash","fees","health","results","positions","rounds") else "positions"
-    if not slot and not slots and re.search(r"\b(it|that one|that slot|same slot)\b", q):
-        slot = previous["slot"]
-    choice = dict(topic=topic or "help", slot=slot)
+    choice = classify_local(message["question"], message["previous"])
     return httpx.Response(200, json=dict(status="completed", output=[
         dict(type="message", role="assistant", content=[dict(type="output_text", text=json.dumps(choice))])
     ]))
