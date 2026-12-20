@@ -93,7 +93,7 @@ class Copy(TrialAccount):
                 self.checking = None
                 if row and f"{self.id}:{book.ticker}" not in self.broker.episodes:
                     signal = self.busy_signal(row, market, book, fee)
-                    if signal and not self.block:
+                    if signal:
                         self.block = "busy"
                         self.signal = dict(at=utc_iso(ts), side=signal[0], limit=str(signal[1]))
                 return
