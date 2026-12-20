@@ -134,6 +134,25 @@ def test_new_round_purchase_is_not_used_as_previous_final_cash(sim, tmp_path):
     assert recorder.waiting
 
 
+def test_expired_buy_releases_reserve_without_a_loss_or_stuck_round(sim, tmp_path):
+    sim.close(True)
+    sim.open(sim.end, [(2,4,".87",".03")], waiting=True)
+    recorder = Recorder(tmp_path)
+    before = begin(recorder, sim)
+    assert D(value(before, "Pending buys")) > 0
+    sim.open(sim.end, [])
+    previous, current = observe(recorder, sim, sim.start)
+    assert previous["scopes"]["desk"]["state"] == "Waiting"
+    assert value(current, "Started with") is None
+    # A confirmed no-fill releases the reserve without changing ledger cash.
+    sim.desk.save(dict(sim.desk.slots[2], pending=None), None)
+    previous, current = observe(Recorder(tmp_path), sim, sim.start + 4)
+    assert previous["scopes"]["desk"]["state"] == "No trades"
+    assert D(value(previous, "Round gain / loss")) == 0
+    assert D(value(previous, "Ended with")) == D(value(current, "Started with")) == D("99.35")
+    assert value(previous, "Free cash") == value(before, "Free cash")
+
+
 def test_no_trade_round_has_verified_zero_change(sim, tmp_path):
     sim.close(True)
     sim.open(sim.end, [])
@@ -143,6 +162,31 @@ def test_no_trade_round_has_verified_zero_change(sim, tmp_path):
     row = recorder.history[-1]
     assert row["scopes"]["desk"]["state"] == "No trades"
     assert D(value(row, "Round gain / loss")) == D(value(row, "Round fees")) == 0
+
+
+def test_unresolved_order_cannot_grow_the_checkpoint_forever(sim, tmp_path):
+    sim.close(True)
+    sim.open(sim.end, [(2,4,".87",".03")], waiting=True)
+    recorder = Recorder(tmp_path)
+    begin(recorder, sim)
+    for _ in range(8):
+        sim.open(sim.end, [])
+        observe(recorder, sim, sim.start)
+        assert 1 <= len(recorder.waiting) <= 4
+        recorder = Recorder(tmp_path)
+    old = recorder.history[0]
+    assert old["scopes"]["desk"]["state"] == "Not comparable"
+    assert value(old, "Ended with") is None
+    assert len(recorder.waiting) == 4
+
+
+def test_unfunded_desk_never_waits_for_a_settlement(sim, tmp_path):
+    recorder = Recorder(tmp_path)
+    empty = dict(sim.initial, slots=[])
+    observe(recorder, sim, sim.start, empty)
+    observe(recorder, sim, sim.end, empty)
+    assert not recorder.waiting
+    assert recorder.history[-1]["scopes"]["desk"]["state"] == "Not comparable"
 
 
 def test_archive_written_only_on_change_and_history_bounded(sim, tmp_path, monkeypatch):

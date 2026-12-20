@@ -98,7 +98,28 @@ def test_publish_uses_only_frame_and_preserves_watch_if_comparison_fails(desk,tm
     assert not desk.client.sent
 
 
+def test_archive_cache_tracks_atomic_replacement_and_removal(tmp_path, monkeypatch):
+    path = tmp_path / "archive.json"
+    counts = []
+
+    def count_reads(file):
+        counts.append(file)
+        return read(file)
+
+    monkeypatch.setattr(astra_panel, "read", count_reads)
+    load = astra_panel.archive_reader(path)
+    assert not load()
+    for close in (100, 200):
+        atomic_json(path, {"history":[{"close":close}]})
+        assert load() == ({"close":close},)
+        assert load() is load()
+    assert counts == [path, path]
+    path.unlink()
+    assert not load()
+
+
 @pytest.mark.parametrize("override",[{"slots":[]},{"slots":[1,1]},{"slots":[5]},{"slots":[True]},
+                                    {"started":1800000000000},
                                     {"cap":"0"},{"cap":"Infinity"},{"started":None}])
 def test_invalid_expectations(tmp_path,override):
     path=tmp_path/"watch.json"

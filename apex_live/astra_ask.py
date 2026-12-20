@@ -14,7 +14,7 @@ import time
 import httpx
 
 from kalshi_btc_lab.time_utils import resolve_timezone
-from .astra_watch import WEEK, latest, same_side
+from .astra_watch import WEEK, read_latest, same_side
 
 TOPICS = ("health", "results", "rounds", "cash", "fees", "positions", "limit", "review", "help", "action")
 PACIFIC = resolve_timezone("America/Los_Angeles")
@@ -243,8 +243,7 @@ def answer(request, path, client=None, model=None, allowed=None, clock=time.time
         choice = (classify_local(question, prior) if client is None
                   else classify(client, model, question, prior))
         # Load facts after routing. A round can close while a question is being processed.
-        now = int(clock())
-        report = latest(path, now)
+        report, now = read_latest(path, clock)
         used_frame = report and report.get("frame") and choice["topic"] not in ("help","action")
         return {"text": explain(report, **choice, now=now), "context": choice,
                 "checked": report["checked"] if used_frame else None}

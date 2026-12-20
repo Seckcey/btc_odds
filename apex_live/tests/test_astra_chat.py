@@ -147,6 +147,23 @@ def test_local_and_simulated_routing_are_identical(question, topic, slot, monkey
         assert ask.classify(client, "fixture", question, previous) == expected
 
 
+def test_answer_checks_time_after_reading_a_new_report(report, tmp_path, monkeypatch):
+    path = tmp_path / "report.json"
+    watch.atomic_json(path, report)
+    tick = [NOW - 1]
+    original = type(path).read_text
+
+    def read_then_tick(source, *args, **kwargs):
+        result = original(source, *args, **kwargs)
+        if source == path:
+            tick[0] = NOW
+        return result
+
+    monkeypatch.setattr(type(path), "read_text", read_then_tick)
+    result = ask.answer({"question":"Slot 1 status"}, path, clock=lambda: tick[0])
+    assert result["checked"] == NOW
+
+
 def test_local_answer_never_uses_model_or_credit_allowance(report, tmp_path, monkeypatch):
     path = tmp_path / "report.json"
     watch.atomic_json(path, report)

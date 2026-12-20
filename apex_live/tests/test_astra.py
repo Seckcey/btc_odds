@@ -19,6 +19,30 @@ T = int(NOW.timestamp())
 END = T + 600
 
 
+def test_watch_samples_clock_after_read_no_phantom_outage(holding, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    frame = snapshot(holding)
+    source, target = tmp_path / "source.json", tmp_path / "report.json"
+    tick = [T - 1]
+
+    def read(path):
+        if path == source:
+            tick[0] = T
+            return frame
+
+    def finish(_):
+        raise StopIteration
+
+    monkeypatch.setattr(watch, "time", SimpleNamespace(time=lambda:tick[0], sleep=finish))
+    monkeypatch.setattr(watch, "read", read)
+    monkeypatch.setattr(watch.os, "umask", lambda _: None)
+    with pytest.raises(StopIteration):
+        watch.run(source, target, [1], "10")
+    result = json.loads(target.read_text())
+    assert result["checked"] == T and result["frame"]["at"] == T
+    assert not result["active"]
+
+
 def market():
     return dict(market=dict(ticker=TICKER, close=END*1000, target=97000, strike_type="greater_or_equal"),
                 price=dict(at=T*1000, value=97100), asks=dict(at=T*1000, yes=92, no=9))

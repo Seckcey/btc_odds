@@ -1,13 +1,13 @@
 """Private read-only endpoints. No access to the desk object or its trading client."""
 
 from pathlib import Path
-import time
+from threading import Lock
 
 from flask import abort, request
 
 from .astra_ask import UNAVAILABLE, context, money, query, when
 from .astra_rounds import compare, format_value
-from .astra_watch import WEEK, FROM_DESK, latest, read, same_side
+from .astra_watch import WEEK, FROM_DESK, read_latest, read, same_side
 
 
 def panel(report, now=None):
@@ -34,15 +34,40 @@ def panel(report, now=None):
     return dict(checked=report["checked"], issues=issues, notices=report["notices"][:8], summary=summary)
 
 
+def archive_reader(path):
+    """Share a single read-only version across comparison requests for this desk."""
+    lock = Lock()
+    stamp, rows = None, ()
+
+    def load():
+        nonlocal stamp, rows
+        with lock:
+            try:
+                info = path.stat()
+            except OSError:
+                stamp, rows = None, ()
+                return rows
+            version = (info.st_ino, info.st_mtime_ns, info.st_size)
+            if version != stamp:
+                saved = read(path)
+                if not saved or not isinstance(saved.get("history"), list):
+                    return ()
+                rows = tuple(saved["history"])
+                stamp = version
+            return rows
+
+    return load
+
+
 def register_panel(app, directory):
     root = Path(directory)
+    archive = archive_reader(root / "in/archive.json")
 
     @app.get("/api/astra/rounds")
     def round_comparison():
-        now = int(time.time())
         try:
-            report = latest(root / "watch/report.json", now)
             data = read(root / "in/rounds.json")
+            report, now = read_latest(root / "watch/report.json")
             f = report and report.get("frame")
             if not (f and f["worker"] and not any(k.startswith("missing-") for k in report["active"])
                     and data and 0 <= now - data["at"] <= FROM_DESK
@@ -61,8 +86,7 @@ def register_panel(app, directory):
             # snapshots belong to the separate, bounded archive.
             history = data["history"]
             if data.get("archived"):
-                saved = read(root / "in/archive.json") or {}
-                history = [r for r in saved.get("history",[]) if r["close"] < current["close"]] + [current]
+                history = [r for r in archive() if r["close"] < current["close"]] + [current]
             return {"comparison": compare(history,end,scope)}
         except (ValueError,KeyError,IndexError,TypeError,ArithmeticError):
             return {"comparison": None}
@@ -70,8 +94,8 @@ def register_panel(app, directory):
     @app.get("/api/astra/watch")
     def watch_status():
         try:
-            now = int(time.time())
-            return panel(latest(root / "watch/report.json", now),now)
+            report, now = read_latest(root / "watch/report.json")
+            return panel(report,now)
         except (KeyError, ValueError, TypeError, ArithmeticError):
             return panel(None)
 

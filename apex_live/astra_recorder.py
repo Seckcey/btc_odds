@@ -17,14 +17,18 @@ from .astra_rounds import book, capture
 from .astra_watch import atomic_json, seconds
 
 LIMIT = 673
+MAX_WAIT = 4 * 900  # A late settlement has up to four more rounds to arrive.
 
 
 def _facts(view):
     result = {}
     for key, slot in book(view).items():
         pos = slot["position"]
+        # An unfilled buy reserves available money without changing ledger
+        # cash. Keep the full cash for settlement checks and show the reserve
+        # separately in the recorded pre-close display.
         result[key] = dict(recipe=slot["recipe"], basis=str(slot["basis"]),
-                           cash=str(slot["available"]), net=str(slot["net"]),
+                           cash=str(slot["cash"]), net=str(slot["net"]),
                            fees=str(slot["fees"]), trades=slot["trades"], wins=slot["wins"],
                            held=(seconds(pos["close"]) or -1) if pos else None,
                            pending=bool(slot["pending"]))
@@ -71,7 +75,7 @@ class Recorder:
                 self.boundary = boundary
         self.last_seen = max([0, *[r.get("settled_at", r.get("sampled", 0)) for r in self.history],
                               self.active["seen"] if self.active else 0])
-        self._archive_written = deepcopy(self.history)
+        self._archive_dirty = False
         self._checkpoint_written = None
 
     @staticmethod
@@ -92,9 +96,9 @@ class Recorder:
         return state if state["close"] - state["open"] == 900 else None
 
     def _save(self):
-        if self.history != self._archive_written:
+        if self._archive_dirty:
             atomic_json(self.directory / "archive.json", dict(history=self.history))
-            self._archive_written = deepcopy(self.history)
+            self._archive_dirty = False
         saved = dict(version=1, active=self.active, waiting=self.waiting[-LIMIT:], boundary=self.boundary)
         if saved != self._checkpoint_written:
             atomic_json(self.directory / "checkpoint.json", saved)
@@ -104,6 +108,7 @@ class Recorder:
         records = {r["close"]: r for r in self.history}
         records[row["close"]] = deepcopy(row)
         self.history = [records[k] for k in sorted(records)[-LIMIT:]]
+        self._archive_dirty = True
 
     @staticmethod
     def _finish(state, facts, now):
@@ -176,7 +181,7 @@ class Recorder:
                 self.waiting.remove(state)
                 if self.boundary is None or state["close"] > self.boundary["close"]:
                     self.boundary = dict(close=state["close"], facts=deepcopy(facts))
-            elif self._impossible(state, facts):
+            elif not state["last"] or now - state["close"] >= MAX_WAIT or self._impossible(state, facts):
                 for scope in state["row"]["scopes"].values():
                     scope["state"] = "Not comparable"
                 self._archive(state["row"])

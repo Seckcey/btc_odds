@@ -179,7 +179,17 @@ def read(path):
 
 
 def latest(path, now):
+    return fresh_report(read(path), now)
+
+
+def read_latest(path, clock=time.time):
+    # An atomic rename can publish the next second's report during a read.
     report = read(path)
+    now = int(clock())
+    return fresh_report(report, now), now
+
+
+def fresh_report(report, now):
     if not report or type(report.get("checked")) is not int or not 0 <= now - report["checked"] <= STALE_WATCH:
         return None
     frame = report.get("frame")
@@ -196,7 +206,7 @@ def latest(path, now):
 
 def read_policy(path):
     data = read(path)
-    if (not data or type(data.get("started")) is not int or data["started"] <= 0
+    if (not data or type(data.get("started")) is not int or not 0 < data["started"] <= 4102444800
             or not isinstance(data.get("slots"),list) or not data["slots"]
             or any(type(n) is not int or not 1 <= n <= 4 for n in data["slots"])
             or len(set(data["slots"])) != len(data["slots"])
@@ -222,12 +232,11 @@ def run(source, output, watched, expected_cap, started=None):
     os.umask(0o077)
     previous = read(output)
     while True:
-        now = int(time.time())
         try:
             frame = check_source(read(source),watched,expected_cap,started)
-            report = update(frame, now, previous)
+            report = update(frame, int(time.time()), previous)
         except (KeyError, ValueError, TypeError, ArithmeticError):
-            report = update(None, now, previous)
+            report = update(None, int(time.time()), previous)
         atomic_json(output, report)
         previous = report
         time.sleep(1)

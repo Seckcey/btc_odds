@@ -46,11 +46,10 @@ def publish(desk, root):
                 policy = read_policy(root / "config/watch.json")
             if recorder is None:
                 recorder = Recorder(directory)
-            now = int(time.time())
+            market = read(desk.feed.parent / "round.json")
             view = snapshot(desk)
             if view is not None:
-                market = read(desk.feed.parent / "round.json")
-                write_update(directory,recorder,policy,view,market,desk.worker_ok(),now)
+                write_update(directory,recorder,policy,view,market,desk.worker_ok(),int(time.time()))
                 warned = False
         except Exception:
             # Never propagate a monitor failure to the order worker, nor log
