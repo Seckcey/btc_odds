@@ -49,6 +49,16 @@ Check free space on the mounted filesystem and measure daily growth. Full WebSoc
 
 When adding the comparisons to an existing five-account installation, choose a window with no open orders or positions. After loading the tested image, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps collector comparisons`. Leave the existing `quiet` service running. Check both health indicators, recent timestamps in `data/quiet/results.json` and `data/quiet-comparisons/report/results.json`, and the groups under **Practice recipes**. An incomplete first round has no new purchases. To roll back the comparisons, stop only `comparisons`, retain its ledger, and restore the previous image and manifest for the collector. Verify the original accounts and prices are current.
 
+### Add the practice Fee test
+
+For an existing 37-account installation, use the application release lock and check the collector, practice accounts and private desk for open orders and positions. Use an empty window near the start of a round. Save the previous collector image, public manifest and source revision for rollback. Preserve all existing databases and journals.
+
+Create `/srv/kalshi-btc-lab/data/maker` and its `report` subdirectory as UID 1000. Keep the original `raw`, `state` and `quiet-comparisons` directories readable by UID 1000. With the tested practice image loaded and tagged, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps --wait collector maker`. Leave the other services running. The new networkless process only writes its own ledger and summary. It starts with the next full round and can recover saved practice signals across restarts.
+
+Verify both services are healthy, the original accounts are intact, prices are fresh and `data/maker/report/results.json` shows two recipes. Check the signed-in **Fee test** tab. The first pair may take several rounds. A stale source, missing trade history or unconfirmed result is never a win. Unverifiable observations are excluded after a retry period and missing official results after 24 hours.
+
+To roll back, stop only `maker`, keep its directory, restore the previous collector image tag and manifest, and recreate only `collector` with `--no-deps --no-build --wait`. Check the original dashboard, quotes and service health again.
+
 ### Price recovery and execution trials
 
 Use the app release lock for the full change. Check for pending orders or open positions across the collector, practice accounts and private desk. Prefer the beginning of a round before new purchases can start. Save each running image ID and tag it for rollback, including an older `quiet` image if different. Retain both Compose files, all ledgers, journals and cohort starts. Never copy account credentials into a test or a release bundle.

@@ -12,6 +12,21 @@ The countdown follows the market close time. The chart shows the Bitcoin index (
 
 While visible, the tile requests `GET /api/current-round` once a second. It reads the collector’s in-memory feed, using `since_ms` to include recent updates and late prices after the initial history. Missing seconds break the chart line. The tile clears old quotes and switches to the next market automatically. It never places an order.
 
+## Fee test
+
+Open **Fee test** from the practice dashboard (`/#maker-test`). It updates every five seconds while visible. The first full round after setup starts the test. Nothing needs to be switched on. A recipe can go several rounds without trying to buy.
+
+For each new buying signal, the test compares two ways to buy the same side and hold it until the official result. It uses seven contracts for **Wait for the result** and three for the lower-price version. It uses the first saved buy attempt from each of these practice recipes per round, including orders that failed to buy. The two recipes can both signal in the same round. The comparisons have no shared cash, no real orders and no effect on the existing 37 accounts.
+
+* **Buy now** tries to buy at the prices available after a quarter of a second. It keeps the original recipe’s maximum buy price.
+* **Wait up to 10 seconds** offers the highest current buying price on that side. The same travel time applies. An offer that would buy immediately on arrival is rejected. Otherwise, the test counts the orders ahead of us, then looks for sales from the other side that could reach us. The line shrinks when buyers leave. A seller who reaches our price after the offer is resting can also fill it. We count only observed volume and avoid counting the same sale twice. The offer ends ten seconds after the signal or at the start of the last minute, whichever comes first. There is no second try.
+
+Read **Net difference after fees** first. A positive value means waiting came out ahead in the finished comparisons. A missed purchase contributes $0, so the total includes both winners we missed and losses we avoided. A partial purchase counts only the amount that filled. Unknown prices, missing evidence and unconfirmed results do not count as zero. Check the number of finished comparisons, exclusions and missed wins alongside the fees.
+
+This is a simulation. The test assumes the standard taker calculation, $0 maker trading fees and the practice engine's balance rounding. Public trades cannot establish exact queue priority, cancellations or what other participants would have done. Actual fees and results can differ. The result measures independent opportunities and does not represent an account balance.
+
+The networkless `maker` service reads existing practice decisions, prices and results read-only. It keeps its start and pairs in `maker/maker.sqlite3` under the data root. Only its summary directory is mounted into the dashboard. The signed-in dashboard reads `GET /api/practice/maker`. Preserve the maker directory across restarts. See the [practice upgrade guide](deploy/proxmox-vm/README.md) for setup and rollback.
+
 ## Quiet market practice recipes
 
 **Practice recipes** opens on **Show all 37 accounts**. The table lists the first five accounts, 25 recipe comparisons and seven current order timing tests. Each account appears once, even when it serves as the reference for several filters. Check starting cash and days traded before comparing profit. The groups began at different times. Use **What do you want to compare?** to focus on any group.

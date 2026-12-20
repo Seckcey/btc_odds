@@ -176,6 +176,7 @@ DASHBOARD_HTML = (
     + """
 <link rel="stylesheet" href="/static/dashboard.css">
 <link rel="stylesheet" href="/static/round.css">
+<link rel="stylesheet" href="/static/maker.css">
 </head>
 <body>
 <header class="hero-header">
@@ -207,6 +208,7 @@ DASHBOARD_HTML = (
 <nav class="page-nav" aria-label="Main menu">
   <a href="#today">Current round</a>
   <a href="#recipes">Practice recipes</a>
+  <a href="#maker-test">Fee test</a>
   <a href="#history">Past results</a>
   <a href="#details">More details</a>
 </nav>
@@ -217,6 +219,7 @@ DASHBOARD_HTML = (
     <span class="pill-state info" id="quiet-status" role="status">Checking prices…</span>
   </div>
   <p>Each recipe follows the same Bitcoin rounds with its own pretend money. Nothing here can place a real order.</p>
+  <p><a href="#maker-test">Compare buying now with waiting up to 10 seconds to save on fees</a></p>
   <div class="recipe-panel">
     <label for="quiet-group">What do you want to compare?</label>
     <select id="quiet-group" autocomplete="off">
@@ -246,6 +249,8 @@ DASHBOARD_HTML = (
     <div id="quiet-detail"></div>
   </div>
 </section>
+
+<section id="maker-test" class="glance-section card" aria-labelledby="maker-title" hidden></section>
 
 <section id="history" class="glance-section" aria-labelledby="past-title" hidden>
   <div class="section-heading"><h2 id="past-title">What would have happened?</h2></div>
@@ -404,6 +409,7 @@ DASHBOARD_HTML = (
 </details>
 
 <script src="/static/practice.js" defer></script>
+<script src="/static/maker.js" defer></script>
 <script src="/static/round.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
 </body>
@@ -1016,6 +1022,16 @@ def create_app(
         except OSError:
             return jsonify({"mode": "practice", "accounts": [], "as_of": None})
         return Response(data, mimetype="application/json")
+
+    @app.get("/api/practice/maker")
+    def maker_results() -> Response:
+        try:
+            data = (config.data_dir / "maker" / "results.json").read_bytes()
+            response = Response(data, mimetype="application/json")
+        except OSError:
+            response = jsonify(mode="practice", rows=[], state="offline", as_of=None)
+        response.cache_control.no_store = True
+        return response
 
     @app.get("/api/status")
     def api_status() -> Response:
