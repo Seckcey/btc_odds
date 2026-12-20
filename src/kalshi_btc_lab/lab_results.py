@@ -94,7 +94,7 @@ def old_totals(root, markets, now):
     known = {}
     observations = {}
     for group in ("quiet","trials"):
-        # A zero is meaningful only when that group really saw a round.
+        # A no-trade zero needs observations across the selected window.
         path = (root / group / "observations.sqlite3").as_uri() + "?mode=ro"
         try:
             with closing(sqlite3.connect(path, uri=True, timeout=.2)) as db:
@@ -116,8 +116,8 @@ def old_totals(root, markets, now):
                     if eid not in keys or not parse_utc(stamp):
                         continue
                     since = parse_utc(stamp) + PERIOD
-                    known[keys[eid]] = max((v for t, v in records.items()
-                                            if since <= v and (eid,t) not in blocked), default=start)
+                    known[keys[eid]] = {v for t, v in records.items()
+                                        if since <= v and (eid, t) not in blocked}
             for eid, ticker, spent, back in db.execute(
                 "SELECT experiment_id,ticker,committed_cash_usd,realized_net_proceeds_usd "
                 "FROM paper_episodes WHERE state='closed' AND closed_at_utc >= ?", (start.date().isoformat(),)
@@ -127,8 +127,9 @@ def old_totals(root, markets, now):
                     collected[keys[eid]].append((stamp, D(back) - D(spent)))
     def recent(key, rows, hours):
         values = [value for at, value in rows if end - timedelta(hours=hours) < at]
+        observed = sum(at > end - timedelta(hours=hours) for at in known.get(key, ()))
         return dict(count=len(values), net=str(sum(values, D(0))),
-                    known=bool(values) or known.get(key,start) > end - timedelta(hours=hours))
+                    known=bool(values) or observed >= .9 * hours * 4)
     return dict(at=utc_iso(now), through=utc_iso(end), rows={
         k: {str(h): recent(k, rows, h) for h in (6, 24, 168)} for k, rows in collected.items()
     })

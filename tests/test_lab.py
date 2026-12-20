@@ -83,6 +83,7 @@ def test_budget_limit_entry_exit_and_restart(lab):
     assert a["slot1"].event(T)["state"] == "pending"
     assert a["slot2"].event(T)["state"] == "busy"
     send(r, 181.50)
+    a["slot2"].state = "no_room"
     send(r, 182)
     assert a["slot1"].event(T)["state"] == "held"
     assert a["slot2"].event(T)["state"] == "cap"
@@ -103,6 +104,19 @@ def test_budget_limit_entry_exit_and_restart(lab):
         assert T in restarted.pending
         assert restarted.accounts[-2].event(T)["qty"] == "5"
         assert restarted.accounts[-2].broker.available_cash_usd == a["slot1"].broker.available_cash_usd
+
+
+def test_missing_episode_and_incremental_publication(lab, monkeypatch):
+    from kalshi_btc_lab import lab_worker
+    s, accounts, r = lab
+    s.events["slot1"][T] = dict(state="held", end=utc_iso(END), gap=False)
+    s.publish(END, False, END, END)
+    writes = []
+    monkeypatch.setattr(lab_worker, "atomic", lambda path, data: writes.append(path.name))
+    s.collect(T, END)
+    assert s.events["slot1"][T]["state"] == "unknown"
+    s.publish(END, False, END, END)
+    assert writes == ["slot1.json", "scores.json"]
 
 
 def test_partial_fill_then_gap_and_unknown(lab):
@@ -358,10 +372,18 @@ def test_original_zero_requires_actual_observations(tmp_path):
         for filename in ["quiet/practice","trials/trials","trials/execution_v2"]:
             with closing(OperationalStore(tmp_path/(filename+".sqlite3"))) as ledger:
                 if filename=="quiet/practice":
-                    ledger.get_or_init_cohort_forward_start(key.experiment_id,key.digest,utc_iso(OPEN))
+                    ledger.get_or_init_cohort_forward_start(key.experiment_id,key.digest,utc_iso(END-timedelta(hours=6)))
         with closing(sqlite3.connect(tmp_path/"quiet/observations.sqlite3")) as counts:
             counts.execute("CREATE TABLE rounds(ticker,samples,partial,gaps,pause)")
             counts.execute("INSERT INTO rounds VALUES(?,250,0,0,1)",(T,))
             counts.commit()
         result=old_totals(tmp_path,db,END)
-        assert result["rows"][key.key]["24"] == dict(net="0",known=True,count=0)
+        assert not result["rows"][key.key]["24"]["known"]
+        with closing(sqlite3.connect(tmp_path/"quiet/observations.sqlite3")) as counts:
+            for i in range(1, 24):
+                db.execute("INSERT INTO markets VALUES(?,?)", (str(i), utc_iso(END-timedelta(minutes=15*i))))
+                counts.execute("INSERT INTO rounds VALUES(?,250,0,0,1)", (str(i),))
+            counts.commit()
+        rows = old_totals(tmp_path, db, END)["rows"][key.key]
+        assert rows["6"] == dict(net="0", known=True, count=0)
+        assert not rows["24"]["known"] and not rows["168"]["known"]

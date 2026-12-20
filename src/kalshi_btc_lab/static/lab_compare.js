@@ -20,7 +20,7 @@ const PracticeCompare = (() => {
     if (e.at) chunks.push("Tried " + direction(e.side) + " at up to " + (+e.limit*100).toFixed(2) + "¢ on " + stamp(e.at) + ".");
     if (e.filled) chunks.push("Bought " + Number(e.qty) + " at an average of " + (+e.price*100).toFixed(3) +
       "¢ on " + stamp(e.filled) + ". Paid " + dollars(e.cost) + " including purchase fees.");
-    chunks.push(e.reason === "unconfirmed_result" ? "Still unsettled after 24 hours. Result unknown." : (states[e.state] || "Awaiting details") + ".");
+    chunks.push(e.reason === "missing_episode" ? "Trade record unavailable. Result unknown." : e.reason === "unconfirmed_result" ? "Still unsettled after 24 hours. Result unknown." : (states[e.state] || "Awaiting details") + ".");
     if (e.net != null) chunks.push(reason(e.reason) + " on " + stamp(e.closed) + ". Received " + dollars(e.received) +
       ". Total fees " + dollars(e.fee) + ". Result after fees " + sign(e.net) + ".");
     if (e.gap || e.unknown) chunks.push("Some prices were unavailable. This round stays out of matched comparisons.");
@@ -90,6 +90,8 @@ const PracticeCompare = (() => {
       el("side").value = "skip";
       liveFields();
     }
+    window.addEventListener("pagehide", clear);
+    window.addEventListener("pageshow", event => { if (event.persisted) clear(); });
     function liveFields() {
       const show = el("side").value !== "skip";
       el("live-fields").hidden = !show;

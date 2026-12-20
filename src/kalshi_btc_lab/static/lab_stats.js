@@ -44,6 +44,10 @@ const PracticeResults = (() => {
     return "Comparable";
   }
   function table(b) {
+    const windows = b.finished ?
+      {week:"Final 7 days", day:"Final 24 hours", preview:"Final 6 hours · preview", cool:"Final day vs prior day"} :
+      {week:"Best this week · 7 days", day:"Hot · last 24 hours", preview:"Last 6 hours · preview", cool:"Cooling off · day vs prior day"};
+    for (const [key, title] of Object.entries(windows)) el("sort").querySelector('[value="'+key+'"]').textContent = title;
     const mode = el("sort").value, group = el("group").value, filter = el("filter").value;
     const period = mode === "cool" ? "day" : ["day","week","preview"].includes(mode) ? mode : "all";
     const rules = new Set();
@@ -68,7 +72,7 @@ const PracticeResults = (() => {
     const tier = x => x.status === "Comparable" ? 0 : x.r.desk ? 1 : 2;
     rows.sort((x,y) => (mode === "name" ? 0 : tier(x)-tier(y) || score(y)-score(x) || x.s.drop-y.s.drop) || label(x.r).localeCompare(label(y.r)));
     el("explain").textContent = rows.length + " shown · " + rows.filter(x => !tier(x)).length + " comparable. " +
-      ({week:"Last 7 days",day:"Last 24 hours",preview:"6-hour preview",all:"Whole test"}[period]) +
+      (windows[period] || "Whole test") + " through " + stamp(b.through) +
       ". Same starting cash and order size. Open a name for the reason behind each trade. Early results are descriptive.";
     const heads = ["Recipe", "After fees", "Trades", "Biggest drop", "Without best 3", "1¢ worse", "Fees / $100 spent",
       ...(mode === "cool" ? ["Change vs prior day"] : []), "Evidence"];
@@ -87,7 +91,7 @@ const PracticeResults = (() => {
   function summary(b, current) {
     const p = b.plan, c = b.challenge, slots = p.slots.map((_,i) => b.scores["slot"+(i+1)].all);
     const result = sum(slots,"net"), early = Date.parse(b.actual_end) < Date.parse(p.end);
-    const progress = b.interrupted ? "Rules changed · interrupted" : b.finished ? early ? "Ended early" : "Test finished" : "Test in progress";
+    const progress = b.interrupted ? "Rules changed · interrupted" : b.finished ? b.actual_end === p.start ? "Cancelled before start" : early ? "Ended early" : "Test finished" : "Test in progress";
     const enough = b.finished && !b.interrupted && !early && c.known >= b.rounds * .9 && c.known && p.days >= 7 &&
       (c.both || 0) + (c.left || 0) >= 50 && (c.both || 0) + (c.right || 0) >= 50;
     const verdict = b.groups[p.baseline] === b.groups[p.challenger] ? "Same normalized rules" :

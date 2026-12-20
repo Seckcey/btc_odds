@@ -51,6 +51,7 @@ class Session:
         self.accounts = copies(plan, self.store, now)
         self.through = None
         self.events = {a.key: read(self.path / (a.key + ".json")) or {} for a in self.accounts}
+        self.dirty = {a.key for a in self.accounts if not (self.path / (a.key + ".json")).exists()}
         for a in self.accounts:
             a.unconfirmed.update(t for t, e in self.events[a.key].items() if e.get("reason") == "unconfirmed_result")
         self.pending = {t for rows in self.events.values() for t, e in rows.items() if e["state"] in PENDING}
@@ -74,6 +75,10 @@ class Session:
                 continue
             if not previous and not saved and f"{account.id}:{ticker}" not in account.broker.episodes:
                 continue
+            if saved and f"{account.id}:{ticker}" not in account.broker.episodes:
+                rows[ticker] = dict(saved, state="unknown", unknown=True, gap=True, reason="missing_episode", net=None)
+                self.dirty.add(account.key)
+                continue
             event = account.event(ticker)
             if saved:
                 gap = saved["gap"]
@@ -86,11 +91,15 @@ class Session:
                 event.update(state="unknown", unknown=True, reason="unconfirmed_result", net=None)
             if event["state"] in PENDING:
                 self.pending.add(ticker)
-            rows[ticker] = dict(event, end=utc_iso(close), gap=gap)
+            result = dict(event, end=utc_iso(close), gap=gap)
+            if result != saved:
+                rows[ticker] = result
+                self.dirty.add(account.key)
 
     def publish(self, through, finished, now, end):
-        for key, history in self.events.items():
-            atomic(self.path / (key + ".json"), history)
+        for key in self.dirty:
+            atomic(self.path / (key + ".json"), self.events[key])
+        self.dirty.clear()
         board = scores(self.events, self.plan, through)
         by_rule = {}
         groups = {}

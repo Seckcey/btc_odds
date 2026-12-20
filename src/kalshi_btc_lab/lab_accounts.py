@@ -99,6 +99,8 @@ class Copy(TrialAccount):
                 return
         if self.block == "settling":
             self.block = None
+        if self.state in ("no_room", "low_cash") and f"{self.id}:{book.ticker}" not in self.broker.episodes:
+            self.state = "watching"
         super().on_quote(market, book, ts, fee, row)
         self.goal_skip |= self.state == "no_room"
         if self.state == "no_room":
@@ -134,7 +136,7 @@ class Copy(TrialAccount):
         if block:
             self.block, self.checking = block, None
             return False
-        self.block = None
+        self.block = "recheck"
         return super()._checked(ts, signal)
 
     def event(self, ticker):

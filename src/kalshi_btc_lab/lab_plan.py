@@ -17,7 +17,21 @@ from .time_utils import parse_utc, utc_iso
 
 ALL = {r.key: r for r in (*RECIPES, *TRIALS, *EXECUTION_TRIALS)}
 STRESS = {"half", "slow"}
-RULES = hashlib.sha256(("ioc-lab-v1:" + ",".join(r.experiment_id for r in ALL.values())).encode()).hexdigest()[:16]
+
+
+# Freeze the simulator as well as the source recipes. A restart must never
+# reopen a different wallet or score one challenge under two sets of rules.
+def rules_digest():
+    digest = hashlib.sha256(b"ioc-lab-v2")
+    for recipe in ALL.values():
+        digest.update(recipe.experiment_id.encode())
+    for module in ("lab_plan", "lab_accounts", "lab_worker", "lab_results", "quiet", "quiet_trials",
+                   "quiet_worker", "quiet_trial_worker", "walk_forward", "paper_broker", "economics"):
+        digest.update(Path(__file__).with_name(module + ".py").read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()
+
+
+RULES = rules_digest()
 RUN_ID = re.compile(r"[a-f0-9]{24}")
 PERIOD = timedelta(minutes=15)
 
@@ -103,7 +117,7 @@ def freeze(data, now):
 def atomic(path: Path, data):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as tmp:
         try:
-            json.dump(data, tmp, default=str, allow_nan=False, separators=(",", ":"))
+            tmp.write(json.dumps(data, default=str, allow_nan=False, separators=(",", ":")))
             tmp.flush()
             os.fsync(tmp.fileno())
         except Exception:

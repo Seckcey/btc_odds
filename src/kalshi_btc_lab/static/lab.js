@@ -84,7 +84,8 @@
       waiting = data.finish ? null : plan.id;
       if (data.finish) el("message").dataset.finishing="yes";
       el("new").disabled = true;
-      el("message").textContent = data.finish ? "Ending after this round. Waiting for open trades to settle." :
+      el("message").textContent = data.finish ?
+        (plan.end === board.plan.start ? "Scheduled test cancelled." : "Ending after this round. Waiting for open trades to settle.") :
         "Practice test saved. First round starts "+stamp(plan.start)+".";
       await refresh();
     } catch (err) {
@@ -138,11 +139,18 @@
       el("empty").hidden = !!status.runs.length;
       const id = el("archive").value, live = id === status.id && !status.finished;
       el("finish").hidden = !live || !fresh || status.stopping || !status.can_finish;
-      if (el("finish").hidden) el("confirm").hidden = true;
+      const scheduled = live && status.serverTime < Date.parse(status.runs.find(r => r.id === id)?.start);
+      const action = scheduled ? "Cancel scheduled test" : "Finish after this round";
+      if (el("finish").hidden || el("finish").textContent !== action) el("confirm").hidden = true;
+      el("finish").textContent = action;
+      el("end-note").textContent = scheduled ? "Cancel before the first round? The saved test will have no trades." :
+        "This ends the practice test early. All history stays saved and open trades still settle.";
+      el("end").textContent = scheduled ? "Cancel scheduled test" : "End this practice test";
+      el("continue").textContent = scheduled ? "Keep scheduled test" : "Keep testing";
       const priceAge = status.serverTime-Date.parse(status.quote);
       el("status").textContent = !fresh ? "Lab delayed. Last report "+stamp(status.at)+". Results may be old." :
         !status.id ? "Ready for your first test." : status.finished ? "Test saved. You can start a new one." :
-        status.stopping ? "Finishing early. Open positions still settle." :
+        status.stopping ? (scheduled ? "Cancelling scheduled test." : "Finishing early. Open positions still settle.") :
         !live ? "Viewing an older test. Your latest test is still running." :
         status.serverTime < Date.parse(status.runs[0].start) ? "Starts "+stamp(status.runs[0].start)+"." :
         status.serverTime >= Date.parse(status.runs[0].end) ? "Waiting for remaining trades to settle." :

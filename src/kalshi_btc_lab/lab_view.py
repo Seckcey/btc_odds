@@ -49,7 +49,7 @@ LAB_PAGE = """
       <button type="button" id="lab-finish" hidden>Finish after this round</button>
     </div>
     <div id="lab-confirm" class="lab-callout" hidden>
-      <p>This ends the practice test early. All history stays saved and open trades still settle.</p>
+      <p id="lab-end-note">This ends the practice test early. All history stays saved and open trades still settle.</p>
       <button id="lab-end" type="button">End this practice test</button>
       <button id="lab-continue" type="button">Keep testing</button>
     </div>
@@ -105,7 +105,7 @@ LAB_PAGE = """
     <section id="lab-real" class="card lab-pane" hidden>
       <h3>Where did practice and real life differ?</h3>
       <p>Choose a completed round and the matching practice slot. Enter the numbers from your real desk for this round. These figures stay in this page until you leave or clear them. No login, key or account connection is needed.</p>
-      <form id="lab-actual">
+      <form id="lab-actual" autocomplete="off">
         <div class="lab-fields">
           <label>Matching slot<select id="lab-match"></select></label>
           <label>Practice round<select id="lab-round"></select></label>
