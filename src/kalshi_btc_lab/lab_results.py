@@ -31,12 +31,14 @@ def measure(rows, count):
     cost = sum((D(t["cost"]) for t in trades), D(0))
     fees = sum((D(t["fee"]) for t in trades), D(0))
     qty = sum((D(t["qty"]) for t in trades), D(0))
+    locked = sum((max(D(0), D(t["cost"]) - D(t["received"])) for t in rows
+                  if t.get("reason") == "unconfirmed_result"), D(0))
     return dict(net=str(total), trades=len(trades), wins=sum(n > 0 for n in gains), drop=str(drop),
                 worst=str(min(gains)) if gains else None, cost=str(cost), fees=str(fees), qty=str(qty),
                 minus_three=str(total - sum(top)) if len(top) == 3 and len(trades) > 3 else None,
                 penny=str(total - qty / 100), known=good, rounds=count,
                 missing=max(0, count - good - pending), pending=pending, states=dict(states),
-                clean_trades=sum(map(reliable, trades)),
+                clean_trades=sum(map(reliable, trades)), locked=str(locked),
                 clean_net=str(sum((D(e["net"]) for e in trades if reliable(e)), D(0))))
 
 
@@ -89,10 +91,33 @@ def old_totals(root, markets, now):
         "SELECT ticker,close_time FROM markets WHERE close_time >= ?", (start.date().isoformat(),))}
     keys = {r.experiment_id: k for k, r in ALL.items()}
     collected = {k: [] for k in keys.values()}
+    known = {}
+    observations = {}
+    for group in ("quiet","trials"):
+        # A zero is meaningful only when that group really saw a round.
+        path = (root / group / "observations.sqlite3").as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(path, uri=True, timeout=.2)) as db:
+                observations[group] = {t:closes[t] for t, in db.execute(
+                    "SELECT ticker FROM rounds WHERE partial=0 AND samples>0 AND gaps=0 AND pause<5"
+                ) if t in closes and closes[t] and start < closes[t] <= end}
+        except sqlite3.Error:
+            observations[group] = {}
     for filename in ("quiet/practice", "trials/trials", "trials/execution_v2"):
         path = (root / (filename + ".sqlite3")).as_uri() + "?mode=ro"
         with closing(sqlite3.connect(path, uri=True, timeout=.2)) as db:
             db.execute("PRAGMA query_only=ON")
+            records = observations[filename.split("/")[0]]
+            if records:
+                starts = dict(db.execute("SELECT experiment_id,forward_start_utc FROM experiment_cohort_starts"))
+                blocked = set(db.execute("SELECT experiment_id,ticker FROM paper_episodes WHERE state='open' "
+                                         "OR exit_reason='unobserved_entry'"))
+                for eid, stamp in starts.items():
+                    if eid not in keys or not parse_utc(stamp):
+                        continue
+                    since = parse_utc(stamp) + PERIOD
+                    known[keys[eid]] = max((v for t, v in records.items()
+                                            if since <= v and (eid,t) not in blocked), default=start)
             for eid, ticker, spent, back in db.execute(
                 "SELECT experiment_id,ticker,committed_cash_usd,realized_net_proceeds_usd "
                 "FROM paper_episodes WHERE state='closed' AND closed_at_utc >= ?", (start.date().isoformat(),)
@@ -100,9 +125,10 @@ def old_totals(root, markets, now):
                 stamp = closes.get(ticker)
                 if stamp and start < stamp <= end and eid in keys:
                     collected[keys[eid]].append((stamp, D(back) - D(spent)))
-    def recent(rows, hours):
+    def recent(key, rows, hours):
         values = [value for at, value in rows if end - timedelta(hours=hours) < at]
-        return dict(count=len(values), net=str(sum(values, D(0))))
+        return dict(count=len(values), net=str(sum(values, D(0))),
+                    known=bool(values) or known.get(key,start) > end - timedelta(hours=hours))
     return dict(at=utc_iso(now), through=utc_iso(end), rows={
-        k: {str(h): recent(rows, h) for h in (6, 24, 168)} for k, rows in collected.items()
+        k: {str(h): recent(k, rows, h) for h in (6, 24, 168)} for k, rows in collected.items()
     })

@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from .lab_accounts import copies
-from .lab_plan import RULES, RUN_ID, atomic, boundary, catalog, effective_end, read
+from .lab_plan import PERIOD, RULES, RUN_ID, atomic, boundary, catalog, effective_end, read
 from .lab_results import PENDING, old_totals, scores
 from .quiet_trial_worker import TrialRound
 from .quiet_worker import INPUT, Tape, current_market, open_reader, rotate_accounts, settle_open
@@ -51,6 +51,8 @@ class Session:
         self.accounts = copies(plan, self.store, now)
         self.through = None
         self.events = {a.key: read(self.path / (a.key + ".json")) or {} for a in self.accounts}
+        for a in self.accounts:
+            a.unconfirmed.update(t for t, e in self.events[a.key].items() if e.get("reason") == "unconfirmed_result")
         self.pending = {t for rows in self.events.values() for t, e in rows.items() if e["state"] in PENDING}
         # An interrupted publication must not turn a missing decision into a skip.
         self.recover = {ep.ticker for a in self.accounts for ep in a.broker.episodes.values()
@@ -80,6 +82,7 @@ class Session:
                        or id(account) in previous.failed or previous.longest_pause >= 5
                        or not previous.last_sample or (close - previous.last_sample).total_seconds() >= 5)
             if expired and event["state"] in PENDING:
+                account.expire(ticker)
                 event.update(state="unknown", unknown=True, reason="unconfirmed_result", net=None)
             if event["state"] in PENDING:
                 self.pending.add(ticker)
@@ -151,11 +154,13 @@ class Session:
     def status(self):
         ticker = self.current.book.ticker if self.current else None
         return dict(id=self.plan["id"], finished=self.finish, ticker=ticker, updated=self.updated,
+                    can_finish=not self.finish and boundary(utc_now()) + PERIOD < parse_utc(self.plan["end"]),
                     quote=utc_iso(self.current.last) if self.current and self.current.last else None,
                     stopping=effective_end(self.plan, read(self.home / "inbox/finish.json")) < parse_utc(self.plan["end"]),
                     current={a.key: dict(cash=str(a.broker.available_cash_usd), reserve=str(a.broker.reserved_cash_usd),
                                          event=a.event(ticker) if ticker else None,
-                                         state=a.state, open=sum(m["state"] == "open" for m in a.broker.episode_meta.values()))
+                                         state=a.state, open=sum(m["state"] == "open" for m in a.broker.episode_meta.values())
+                                         - len(a.unconfirmed))
                              for a in self.accounts})
 
 

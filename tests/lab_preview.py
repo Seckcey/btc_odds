@@ -25,7 +25,7 @@ def fake(home, plan):
                     filled=utc_iso(stamp-timedelta(minutes=5)), received="3", reason="market_settlement",
                     at=utc_iso(stamp-timedelta(minutes=5)), closed=utc_iso(stamp), net=".19",gap=False)
         run.publish(end, False, end, end)
-        return dict(run.status(), runs=[plan])
+        return dict(run.status(), runs=[plan], can_finish=True)
 
 
 def main():

@@ -130,7 +130,7 @@ def compare(root, signal):
     # Compare on the same complete evidence; never score the short wait on a
     # different set of signals just because the longer tape was unavailable.
     scenarios = {}
-    for seconds in (3, 10):
+    for seconds in (3, 10) if deadline >= start + WINDOW else ():
         until = min(deadline, start + timedelta(seconds=seconds))
         for queue in ("front", "visible", "keep"):
             entry, _ = buy_wait(standing, side, size, bid, trades, arrival, until, changes, queue=queue)
@@ -175,7 +175,12 @@ def summary(records, *, scenarios=True):
     result["delta"] = str(D(result["wait"]["net"]) - D(result["now"]["net"]))
     result["mean"] = str(D(result["delta"]) / len(done)) if done else None
     if scenarios:
-        matched = [p for p in done if p.get("scenarios")]
+        # An older worker can settle the original pair during rollback without
+        # settling the extra estimates. Do not mix those records into any arm.
+        required = [f"{s}_{q}" for s in (3, 10) for q in ("front", "visible", "keep")]
+        matched = [p for p in done if p.get("scenarios") and
+                   all(p["scenarios"].get(k, {}).get("net") is not None for k in required)
+                   and parse_utc(p["deadline"]) >= parse_utc(p["at"]) + WINDOW]
         result["sensitivity"] = {}
         for seconds in (3, 10):
             for queue in ("front", "visible", "keep"):

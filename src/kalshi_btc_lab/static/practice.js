@@ -154,6 +154,7 @@ const recipeNames = {
       if (res.status === 401) return {signedOut:true};
       if (!res.ok) return null;
       const data = await res.json();
+      data.serverTime = Date.parse(res.headers.get("Date")) || Date.now();
       return Array.isArray(data.accounts) ? data : null;
     } catch {
       // The other report can still be shown while this one is unavailable.
@@ -173,13 +174,13 @@ const recipeNames = {
   function orderRows(mode, recent) {
     const note = el("quiet-sort-note");
     const hours = Number(mode);
-    const valid = recent && Date.now() - Date.parse(recent.at) < 150000 && Date.now() >= Date.parse(recent.at) - 5000;
+    const valid = recent && recent.serverTime - Date.parse(recent.at) < 150000 && recent.serverTime >= Date.parse(recent.at) - 5000;
     const value = a => {
       if (hours) {
         const r = valid && recent.rows?.[a.key]?.[mode];
-        return r && r.count ? Number(r.net) : -Infinity;
+        return r?.known ? Number(r.net) : -Infinity;
       }
-      if (!Number(a.trades)) return -Infinity;
+      if (!Number(a.trades)) return mode === "fee" ? -Infinity : 0;
       return {net:Number(a.net), drop:-Number(a.drawdown), fee:-Number(a.fees) / a.trades, trades:Number(a.trades)}[mode];
     };
     if (mode !== "original") accounts.sort((a,b) => (mode === "name" ? 0 : value(b)-value(a)) || a.name.localeCompare(b.name));
@@ -189,7 +190,7 @@ const recipeNames = {
     if (!hours || !valid) return null;
     return a => {
       const row = recent.rows?.[a.key]?.[mode];
-      return row?.count ? cash(row.net) + " · " + Number(row.count) + (row.count === 1 ? " trade" : " trades") : "No finished trades";
+      return row?.known ? cash(row.net) + " · " + Number(row.count) + (row.count === 1 ? " trade" : " trades") : "No confirmed result";
     };
   }
   async function refreshPractice() {
@@ -205,7 +206,7 @@ const recipeNames = {
         first || combined ? readReport("/api/practice") : null,
         first ? null : readReport("/api/practice/comparisons"),
         Number(mode) ? fetch("/api/practice/lab/recent", {cache:"no-store", signal:AbortSignal.timeout?.(8000)})
-          .then(r => r.ok ? r.json() : null).catch(() => null) : null,
+          .then(async r => r.ok ? {...await r.json(), serverTime:Date.parse(r.headers.get("Date")) || Date.now()} : null).catch(() => null) : null,
       ]);
       if (original?.signedOut || tests?.signedOut) return location.assign("/login");
       if (group.value !== selected) return;
@@ -221,9 +222,8 @@ const recipeNames = {
         setPill("quiet-status", "Waiting for updated results", "warn");
         return;
       }
-      const now = Date.now();
-      const recent = report => now - Date.parse(report?.as_of) < 30000;
-      const fresh = report => recent(report) && now - Date.parse(report.last_quote) < 4000;
+      const recent = report => report?.serverTime - Date.parse(report?.as_of) < 30000;
+      const fresh = report => recent(report) && report.serverTime - Date.parse(report.last_quote) < 4000;
       if (combined) {
         // Use the full lists once. Individual filters can include the same reference recipe.
         const originals = original?.accounts || [];

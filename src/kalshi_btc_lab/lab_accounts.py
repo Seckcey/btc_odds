@@ -2,12 +2,12 @@
 from dataclasses import replace
 from decimal import Decimal as D
 
-from .economics import ZERO, net_buy_cost
+from .economics import ZERO, minimum_exit_grid_bid, net_buy_cost
 from .lab_plan import ALL, family
 from .quiet import RECIPES, ORIGINAL
 from .quiet_trials import ImmediateTrial, TrialAccount
 from .time_utils import parse_utc, utc_iso
-from .walk_forward import _evaluate_spec_entry
+from .walk_forward import _evaluate_spec_entry, _side_entry_audit
 
 
 def copies(plan, store, now):
@@ -42,6 +42,38 @@ class Copy(TrialAccount):
         self.goal_skip = False
         self.last_seen = None
         self.prior_held = False
+        self.unconfirmed = set()
+
+    def previous_position(self):
+        return any(ep.ticker != self.last_seen and ep.ticker not in self.unconfirmed and ep.open_quantity > 0
+                   for ep in self.broker.episodes.values())
+
+    def expire(self, ticker):
+        # Keep the debit in the paper wallet. Do not let unknown proceeds
+        # finance another purchase or put the whole slot on hold forever.
+        self.unconfirmed.add(ticker)
+        self.prior_held = self.previous_position()
+
+    def busy_signal(self, row, market, book, fee):
+        """Match TrialAccount's full-size screen, chosen-size repricing and goal checks."""
+        chosen = _evaluate_spec_entry(self.screen, row)
+        if not chosen:
+            return None
+        side, limit, audit = chosen
+        spec = self.recipe.entry
+        if spec.contracts != ORIGINAL.contracts:
+            audit = _side_entry_audit(book, side, spec.contracts, market["price_ranges"],
+                                      fee_multiplier=fee, require_3pct_interior_bid=False)
+            if not audit["eligible"]:
+                return None
+            limit = audit["worst_fill_ask"]
+        if spec.target_roi is not None and minimum_exit_grid_bid(
+            audit["committed_c"], spec.contracts, target_roi=spec.target_roi,
+            price_ranges=market["price_ranges"], multiplier=fee,
+        ) is None:
+            self.goal_skip = True
+            return None
+        return side, limit
 
     def on_quote(self, market, book, ts, fee, row):
         if book.ticker != self.last_seen:
@@ -49,8 +81,7 @@ class Copy(TrialAccount):
             self.goal_skip = self.prior_held = False
             self.block = self.signal = None
             if self.desk is not None:
-                self.prior_held = any(ep.ticker != book.ticker and ep.open_quantity > 0
-                                      for ep in self.broker.episodes.values())
+                self.prior_held = self.previous_position()
         if ts >= self.end:
             return
         if self.desk is not None:
@@ -61,7 +92,7 @@ class Copy(TrialAccount):
             if any(a is not self and a.broker.has_active_orders for a in self.desk):
                 self.checking = None
                 if row and f"{self.id}:{book.ticker}" not in self.broker.episodes:
-                    signal = _evaluate_spec_entry(self.screen, row)
+                    signal = self.busy_signal(row, market, book, fee)
                     if signal and not self.block:
                         self.block = "busy"
                         self.signal = dict(at=utc_iso(ts), side=signal[0], limit=str(signal[1]))
@@ -76,10 +107,11 @@ class Copy(TrialAccount):
             self.block = "cash"
 
     def settle(self, market, now):
+        if market["ticker"] in self.unconfirmed:
+            return
         super().settle(market, now)
         if self.prior_held:
-            self.prior_held = any(ep.ticker != self.last_seen and ep.open_quantity > 0
-                                  for ep in self.broker.episodes.values())
+            self.prior_held = self.previous_position()
 
     def _checked(self, ts, signal):
         side, limit = signal

@@ -11,6 +11,11 @@ const assert = require("node:assert/strict");
     page.on("console",m=>{ if(m.type()==="error" && !m.text().includes("Failed to load resource")) console.log(m.text().slice(0,200)); });
     page.setDefaultTimeout(8500);
     const q = id => page.locator("#lab-" + id);
+    const offset = kind === "chromium" ? 60000 : -10000;
+    await page.addInitScript(ms => {
+      const actual = Date.now.bind(Date);
+      Date.now = () => actual() + ms;
+    }, offset);
     await page.goto("http://127.0.0.1:8107/#lab");
     await q("new").click();
     await q("budget").fill("80.01");
@@ -37,6 +42,17 @@ const assert = require("node:assert/strict");
     await q("filter").selectOption("one");
     assert(await q("table").locator("tbody tr").count()<35);
     await q("filter").selectOption("");
+    await page.evaluate(() => {
+      const b = {groups:{a:"a",b:"b"},plan:{budget:"50"},catalog:[],scores:{}};
+      for(const key of ["a","b"]) {
+        b.catalog.push({key,name:key,desk:true});
+        b.scores[key]={prior:{rounds:0},day:{trades:key==="a"?5:0,net:key==="a"?"-3":"0",rounds:96,
+          known:96,states:{},pending:0,drop:0,clean_trades:0,wins:0}};
+      }
+      PracticeResults.table(b);
+    });
+    assert.equal(await q("table").locator("button").first().textContent(),"b");
+    await q("sort").selectOption("week");
     for (const width of [320,390,768,1024,1440]) {
       await page.setViewportSize({width,height:900});
       const overflow = await page.evaluate(()=>document.documentElement.scrollWidth > innerWidth ?
@@ -63,7 +79,10 @@ const assert = require("node:assert/strict");
     await q("actual").locator("[type=submit]").click();
     assert((await q("diff").textContent()).includes("-$0.02"));
     await page.locator('[data-pane="pair"]').click();
+    await page.route("**/api/practice/lab/*/goal_3", route=>route.fulfill({status:503,json:{error:"Test outage"}}),{times:1});
     await q("left").selectOption("goal_3");
+    await page.waitForFunction(()=>document.querySelector("#lab-pair-text").textContent.includes("unavailable"));
+    assert.equal(await q("net").inputValue(),"0.17");
     await page.waitForFunction(()=>document.querySelector("#lab-pair-text").textContent.includes("3% goal"));
     await page.locator('[data-pane="real"]').click();
     assert((await q("diff").textContent()).includes("-$0.02"));

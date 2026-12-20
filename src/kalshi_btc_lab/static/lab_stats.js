@@ -52,9 +52,9 @@ const PracticeResults = (() => {
       const status = rowStatus(s, mode, r, prior);
       const f = +s.cost ? 100 * s.fees / s.cost : null;
       const change = s.rounds === 96 && prior.rounds === 96 ? s.net - prior.net : null;
-      const value = {drop:s.trades ? -s.drop : null, fees:f === null ? null : -f, trades:s.trades,
+      const value = {drop:s.trades || s.known ? -s.drop : null, fees:f === null ? null : -f, trades:s.trades,
         robust:s.minus_three, cool:change === null ? null : -change, name:0};
-      return {r,s,f,status,change,score:Object.hasOwn(value,mode) ? value[mode] : s.trades ? s.net / b.plan.budget : null};
+      return {r,s,f,status,change,score:Object.hasOwn(value,mode) ? value[mode] : s.trades || s.known ? s.net / b.plan.budget : null};
     }).filter(({r,status,s}) => {
       if (filter === "one") {
         const groupKey = b.groups[r.key];
@@ -78,7 +78,7 @@ const PracticeResults = (() => {
         const twin = b.groups[r.key] !== r.key ? '<small>Same rules as ' + esc(names.get(b.groups[r.key])) + '</small>' : "";
         const extra = (s.states.cash || 0) + " cash skips · " + s.pending + " open";
         return '<tr><th scope="row"><button type="button" data-key="'+esc(r.key)+'">'+esc(label(r))+'</button>'+twin+'</th>' +
-          [s.trades ? gain(s.net) : "—", s.trades + "<small>" + s.wins + " wins</small>", s.trades ? dollars(s.drop) : "—",
+          [s.trades || s.known ? gain(s.net) : "—", s.trades + "<small>" + s.wins + " wins</small>", s.trades || s.known ? dollars(s.drop) : "—",
            gain(s.minus_three), s.trades ? gain(s.penny) : "—", dollars(f), ...(mode === "cool" ? [gain(change)] : []),
            status + "<small>" + s.known + "/" + s.rounds + " known · " + extra + "</small>"]
             .map((x,i) => '<td data-label="'+heads[i+1]+'">'+x+'</td>').join("") + "</tr>";
@@ -109,6 +109,7 @@ const PracticeResults = (() => {
         return '<div class="lab-line"><div><b>Slot ' + (i+1) + " · " + esc(name(s.key)) + "</b><small>" + dollars(s.cash) +
           " initial · " + s.size + " per buy · " + t.trades + " finished · " + (t.states.cap||0) + " limit skips · " +
           (t.states.opposite||0) + " conflicts · " + (t.states.cash||0) + " cash skips</small>" +
+          (+t.locked > 0 ? "<small>" + dollars(t.locked) + " still tied up in unknown results. No proceeds credited.</small>" : "") +
           (m ? "<small>" + dollars(m.cash) + " available · " + dollars(m.reserve) + " pending · " + m.open + " open · " +
             esc(reason && reason !== "skip" ? states[reason] : "Watching") + "</small>" : "") +
           "<small>Solo test at " + p.size + " per buy earned " + sign(b.scores[s.key].all.net) + " with the full budget.</small></div>" +

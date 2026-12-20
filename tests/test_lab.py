@@ -58,6 +58,8 @@ def test_locked_plan_and_early_finish(tmp_path):
     assert submit(dict(finish=plan["id"])) == early
     assert read(tmp_path / "plan.json") == plan
     status(plan["id"], True)
+    with pytest.raises(RuntimeError, match="already finished"):
+        submit(dict(finish=plan["id"]))
     assert submit(PLAN)["id"] != plan["id"]
 
 
@@ -217,7 +219,8 @@ def test_old_views_use_market_close_and_never_charge_fees_twice(tmp_path):
                 ledger.commit()
         result = old_totals(tmp_path,db,END)
         assert len(result["rows"]) == 37
-        assert result["rows"][key.key]["168"] == {"net":"0.1","count":1}
+        assert result["rows"][key.key]["168"] == {"net":"0.1","count":1,"known":True}
+        assert not result["rows"]["hundred"]["24"]["known"]
 
 
 def test_fee_wait_windows_share_same_denominator(monkeypatch,tmp_path):
@@ -236,6 +239,13 @@ def test_fee_wait_windows_share_same_denominator(monkeypatch,tmp_path):
     assert report["sensitivity"]["3_keep"]["missed_wins"] == 1
     assert fresh["scenarios"]["10_visible"] == fresh["wait"]
     assert D(fresh["scenarios"]["10_visible"]["qty"]) > D(fresh["scenarios"]["3_visible"]["qty"])
+    # Older code may have settled only the original pair during a rollback.
+    fresh["scenarios"]["3_keep"]["net"] = None
+    assert {r["compared"] for r in maker.summary([fresh])["sensitivity"].values()} == {0}
+    short = signal(close=NOW+timedelta(seconds=65))
+    replay = dict(short, **maker.compare(tmp_path,short), state="settled")
+    maker.settled(replay,"yes","yes")
+    assert not replay["scenarios"] and maker.summary([replay])["compared"] == 1
 
 
 def test_near_boundary_and_cancellation(lab):
@@ -284,6 +294,12 @@ def test_no_result_never_becomes_a_loss_or_locks_lab(lab, lost_market):
         assert s.finish and s.events["slot1"][T]["state"] == "unknown"
         assert read(s.output)["scores"]["slot1"]["all"]["trades"] == 0
         assert a["slot1"].broker.cash_balance_usd < 40
+        assert D(read(s.output)["scores"]["slot1"]["all"]["locked"]) > 0
+        assert not a["slot1"].previous_position()
+        a["slot1"].last_seen = "new-round"
+        assert not a["slot1"].previous_position()
+        a["slot1"].settle(dict(MARKET,status="finalized",result="yes"),END+timedelta(days=2))
+        assert a["slot1"].broker.cash_balance_usd < 40
 
 
 def test_busy_is_not_a_false_signal_and_goal_survives(lab):
@@ -309,3 +325,43 @@ def test_restart_timestamp_does_not_predate_buys(lab):
         m = reopened.accounts[-2].event(T)
         assert m["state"] == "unknown" and m["closed"] == utc_iso(restart)
         assert reopened.accounts[-2].start == OPEN
+
+
+def test_last_round_finish_is_a_clear_conflict(tmp_path):
+    plan = freeze(PLAN,OPEN-timedelta(seconds=30))
+    now = OPEN + timedelta(days=7,minutes=-6)
+    atomic(tmp_path / "status.json",dict(id=plan["id"],at=utc_iso(now),rules=RULES,finished=False))
+    atomic(tmp_path / "plan.json",plan)
+    with pytest.raises(RuntimeError,match="last round"):
+        request_test(tmp_path,tmp_path,dict(finish=plan["id"]),now)
+    assert not (tmp_path/"finish.json").exists()
+
+
+def test_busy_requires_reachable_target(tmp_path):
+    (tmp_path / "report").mkdir()
+    plan = freeze(dict(PLAN,slots=[dict(key=k,cash="40",size=5) for k in ("settle","goal_7")]),OPEN-timedelta(seconds=30))
+    with closing(Session(tmp_path,plan,OPEN)) as s:
+        r=TrialRound(MARKET,s.accounts,started_at=OPEN)
+        warm(r,bid=".957",ask=".958")
+        send(r,181.25,bid=".957",ask=".958")
+        assert not r.failed
+        assert s.accounts[-2].event(T)["state"] == "pending"
+        assert s.accounts[-1].event(T)["state"] == "goal"
+
+
+def test_original_zero_requires_actual_observations(tmp_path):
+    from kalshi_btc_lab.quiet import RECIPES
+    key = RECIPES[0]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE markets(ticker,close_time)")
+        db.execute("INSERT INTO markets VALUES(?,?)",(T,utc_iso(END)))
+        for filename in ["quiet/practice","trials/trials","trials/execution_v2"]:
+            with closing(OperationalStore(tmp_path/(filename+".sqlite3"))) as ledger:
+                if filename=="quiet/practice":
+                    ledger.get_or_init_cohort_forward_start(key.experiment_id,key.digest,utc_iso(OPEN))
+        with closing(sqlite3.connect(tmp_path/"quiet/observations.sqlite3")) as counts:
+            counts.execute("CREATE TABLE rounds(ticker,samples,partial,gaps,pause)")
+            counts.execute("INSERT INTO rounds VALUES(?,250,0,0,1)",(T,))
+            counts.commit()
+        result=old_totals(tmp_path,db,END)
+        assert result["rows"][key.key]["24"] == dict(net="0",known=True,count=0)

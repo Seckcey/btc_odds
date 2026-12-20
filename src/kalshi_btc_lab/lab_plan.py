@@ -133,8 +133,15 @@ def request_test(inbox, report, data, now):
         if not status or status["rules"] != RULES or not -5 <= (now - parse_utc(status["at"])).total_seconds() < 45:
             raise RuntimeError("The practice lab is offline or updating. Try again shortly.")
         plan = read(inbox / "plan.json")
+        if isinstance(data, dict) and "finish" in data:
+            if not plan or data != {"finish":plan["id"]}:
+                raise RuntimeError("That test is no longer active. Refresh the test list.")
+            if plan["id"] == status["id"] and status["finished"]:
+                raise RuntimeError("That test has already finished.")
+            if boundary(now) + PERIOD >= parse_utc(plan["end"]):
+                raise RuntimeError("This test is already in its last round or waiting for settlement.")
         if plan and (status["id"] != plan["id"] or not status["finished"]):
-            if isinstance(data, dict) and data == {"finish": plan["id"]}:
+            if isinstance(data, dict) and "finish" in data:
                 path = inbox / "finish.json"
                 prior = read(path)
                 if not prior or prior["id"] != plan["id"]:

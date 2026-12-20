@@ -10,6 +10,7 @@
     if (r.status === 401) location.assign("/login");
     const data = await r.json();
     if (!r.ok) throw Object.assign(new Error(data.error || "Results unavailable."), {status:r.status});
+    if (path === "/status") data.serverTime = Date.parse(r.headers.get("Date")) || Date.now();
     return data;
   }
   const refreshDetails = PracticeCompare.attach(() => board, key => {
@@ -119,7 +120,7 @@
         el("message").textContent = "";
         delete el("message").dataset.finishing;
       }
-      const age = Date.now() - Date.parse(status.at);
+      const age = status.serverTime - Date.parse(status.at);
       const fresh = age >= -5000 && age < 45000;
       if (!initialized) setup(status.catalog);
       const previous = el("archive").value;
@@ -136,13 +137,15 @@
       if (el("new").disabled && !saving) setPlan(false);
       el("empty").hidden = !!status.runs.length;
       const id = el("archive").value, live = id === status.id && !status.finished;
-      el("finish").hidden = !live || !fresh || status.stopping;
-      const priceAge = Date.now()-Date.parse(status.quote);
+      el("finish").hidden = !live || !fresh || status.stopping || !status.can_finish;
+      if (el("finish").hidden) el("confirm").hidden = true;
+      const priceAge = status.serverTime-Date.parse(status.quote);
       el("status").textContent = !fresh ? "Lab delayed. Last report "+stamp(status.at)+". Results may be old." :
         !status.id ? "Ready for your first test." : status.finished ? "Test saved. You can start a new one." :
         status.stopping ? "Finishing early. Open positions still settle." :
         !live ? "Viewing an older test. Your latest test is still running." :
-        Date.now() < Date.parse(status.runs[0].start) ? "Starts "+stamp(status.runs[0].start)+"." :
+        status.serverTime < Date.parse(status.runs[0].start) ? "Starts "+stamp(status.runs[0].start)+"." :
+        status.serverTime >= Date.parse(status.runs[0].end) ? "Waiting for remaining trades to settle." :
         status.quote && priceAge >= -1000 && priceAge < 6000 ? "Receiving practice prices · "+stamp(status.quote) :
         "Waiting for fresh prices or settlement. Last check "+stamp(status.at)+".";
       if (!id) { el("run").hidden=true; return; }
@@ -150,7 +153,10 @@
       if (board?.plan.id !== id || (id === status.id && (status.updated !== board.updated || status.finished !== board.finished))) {
         const next = await load("/"+id+"/scores");
         if (el("archive").value === id) showBoard(next,current);
-      } else summary(board,current);
+      } else {
+        summary(board,current);
+        if (refreshDetails.retry) refreshDetails(true);
+      }
     } catch {
       el("new").disabled = true;
       el("finish").hidden = true;

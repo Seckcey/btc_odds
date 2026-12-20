@@ -100,6 +100,7 @@ const PracticeCompare = (() => {
       el("diff").textContent = "";
     }
     async function refresh(keep=false) {
+      refresh.retry = false;
       const b = getBoard(), v = ++generation;
       if (!b) return;
       const [a,z,d,m] = ["left","right","detail","match"].map(id => el(id).value);
@@ -125,7 +126,13 @@ const PracticeCompare = (() => {
       } catch {
         if (generation !== v) return;
         for (const id of ["story","version","pair-text"]) el(id).textContent = "Round details unavailable. Try again in a moment.";
-        choices(el("ticker"),{},false); choices(el("round"),{},false); clear();
+        refresh.retry = true;
+        if (!keep) {
+          choices(el("ticker"),{},false); choices(el("round"),{},false); clear();
+        } else {
+          el("ticker").disabled = true;
+          el("round").disabled = true;
+        }
       }
     }
     for (const id of ["left","right","detail","match"]) el(id).addEventListener("change", () => refresh(id !== "match"));
