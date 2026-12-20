@@ -247,6 +247,8 @@ class Ledger:
                         receipt=pending.get("order_id") if pending else None,
                         pending_ticker=pending["payload"]["ticker"] if pending else None,
                         pending_at=pending["at"] if pending else None,
+                        pending_side=pending["outcome"] if pending else None,
+                        pending_qty=pending["payload"]["count"] if pending else None,
                         exposure=risk,
                         reserved=held,
                     )

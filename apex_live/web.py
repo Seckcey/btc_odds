@@ -24,6 +24,7 @@ from .desk import Desk, FeedUnavailable
 from .recipes import ALL, RECIPES, describe
 from .exchange import Review
 from .login import HOME, PORT
+from .picks import recipe_picks
 
 
 def create_app(desk):
@@ -121,12 +122,15 @@ def create_app(desk):
 
     @app.get("/round")
     def popout():
-        return render_template("desk.html", standalone=True, round_zone="America/Los_Angeles")
+        return render_template(
+            "desk.html", standalone=True, round_zone="America/Los_Angeles",
+            picks=recipe_picks(desk.view()), worker_ok=desk.worker_ok(),
+        )
 
     app.jinja_loader = ChoiceLoader(
         [
             app.jinja_loader,
-            DictLoader({"tile.html": ROUND_TILE.replace('target="apex-round"', 'target="apex-live-round"')}),
+            DictLoader({"market.html": ROUND_TILE.replace('target="apex-round"', 'target="apex-live-round"')}),
         ]
     )
 
@@ -196,9 +200,11 @@ def create_app(desk):
             except Exception:
                 session["error"] = "Could not confirm this request. Check the status and your Kalshi account."
             return redirect("/", code=303)
+        snapshot = desk.view()
         return render_template(
             "desk.html",
-            s=desk.view(),
+            s=snapshot,
+            picks=recipe_picks(snapshot),
             worker_ok=desk.worker_ok(),
             error=None if request.args.get("update") else session.pop("error", None),
             recipes=ALL,

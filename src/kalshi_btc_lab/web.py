@@ -141,6 +141,7 @@ ROUND_TILE = """
       <div class="round-side round-down"><span>↘ Down</span><b id="round-down">—</b></div>
     </div>
   </div>
+  {% block round_details %}{% endblock %}
   <footer class="round-foot">
     <span id="round-ticker">KXBTC15M</span>
     <span id="round-updated">Waiting for a price update</span>

@@ -273,8 +273,8 @@ def test_reader_publishes_lower_band_and_stale_tile():
     assert not late.complete and not delayed["features"] and not delayed["entry"]
     assert not q["entry"] and candidate(q, RECIPES["lower_7"], D(10)) == ("yes", D(".86"))
     db = sqlite3.connect(":memory:")
-    db.execute("create table markets(ticker, floor_strike_text)")
-    db.execute("insert into markets values(?,?)", (TICKER, "97000"))
+    db.execute("create table markets(ticker, floor_strike_text, strike_type)")
+    db.execute("insert into markets values(?,?,?)", (TICKER, "97000", "greater_or_equal"))
     db.execute(
         "create table brti_observations(index_id,channel,source_ts_ms,received_at_utc,value,"
         "avg_60s_value,avg_60s_window_size)"
@@ -286,6 +286,7 @@ def test_reader_publishes_lower_band_and_stale_tile():
     result = snapshot(db, live, ts)
     assert result["price"]["average"] == 96998 and result["asks"]["yes"] == 86
     assert result["market"]["target"] == 97000
+    assert result["market"]["strike_type"] == "greater_or_equal"
     old = snapshot(db, live, ts + timedelta(seconds=5))
     assert not old["price"] and not old["asks"]
     db.close()

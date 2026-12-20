@@ -5,10 +5,11 @@
 <title>Apex Odds · {{ "Bitcoin 15m" if standalone else "Real money" }}</title>
 <link rel="stylesheet" href="/static/desk.css">
 {% if s or standalone %}<link rel="stylesheet" href="/assets/round.css">
-<script src="/assets/round.js" defer></script>{% endif %}
-{% if s %}<script src="/static/desk.js" defer></script>{% endif %}
+<script src="/assets/round.js" defer></script>
+<script src="/static/desk.js" defer></script>{% endif %}
 </head>
 <body>
+{% from "pick.html" import pick %}
 {% macro csrf() %}<input type="hidden" name="csrf" value="{{ session.csrf }}">{% endmacro %}
 {% macro money(value) %}{{ "-$" if value|float < 0 else "$" }}{{ "%.2f"|format(value|float|abs) }}{% endmacro %}
 {% macro rate(a) %}{{ "%.1f%%"|format(100*a.wins/a.trades) if a.trades else "—" }}{% endmacro %}
@@ -76,6 +77,7 @@
 <span class="pill {{ 'on' if a.running }}">{{ "Exits only" if a.exits_only else "Running" if a.running else "Trading stopped" }}</span></div>
 {% if a.running or a.position or a.pending %}
 <h2>{{ recipes[a.recipe].name }}</h2>
+{{ pick(picks[a.slot]) }}
 <p class="result">{{ stats(a,a.recipe) }}</p>
 <p><strong>Assigned {{ money(a.budget) }} · {{ a.quantity }} contracts per buy</strong></p><p> {{ describe(recipes[a.recipe]) }}</p>
 {% set score=scores.get(a.recipe) %}
@@ -91,8 +93,7 @@
 <div>Finished<b>{{ a.trades }}</b></div>
 <div>Win rate<b>{{ rate(a) }}</b></div>
 </div>
-{% if a.position %}<p><b>{{ a.position.qty }} {{ a.position.side|upper }}</b> · {{ a.position.ticker }} · {{ money(a.exposure) }} at risk</p>{% endif %}
-{% if a.pending %}<p class="warn">Waiting for Kalshi · {{ a.pending_ticker }} · {{ a.pending_at[:19] }} UTC. Do not repeat this order.</p>
+{% if a.pending %}<p class="warn">Waiting for Kalshi · {{ a.pending_ticker }} · Do not repeat this order.</p>
 <p>Reference {{ a.order_ref }}</p>
 <form method="post">{{ csrf() }}<input type="hidden" name="slot" value="{{ a.slot }}"><input type="hidden" name="reference" value="{{ a.order_ref }}">
 {% if a.receipt %}<p>Order ID {{ a.receipt }}</p>{% else %}<label>Kalshi order ID, if available<input name="receipt" maxlength="128" autocomplete="off"></label>{% endif %}
@@ -105,6 +106,7 @@
 {{ action("sync_close","Verify full manual sale","",a,a.position.ticker) }}</div>
 <p>Verification covers all slots in this round. Stop them first. Outside sale proceeds and fees are split by remaining contracts.</p>
 {% elif not a.pending %}
+{% if a.slot in picks %}{{ pick(picks[a.slot]) }}{% endif %}
 <form method="post" class="setup">{{ csrf() }}
 <input type="hidden" name="slot" value="{{ a.slot }}"><input type="hidden" name="rev" value="{{ a.rev }}">
 <label>Recipe · practice name<select name="recipe">

@@ -62,12 +62,15 @@ def snapshot(db, current, now):
         return {"now": stamp, "market": None}
     ticker = current.book.ticker
     opened = int(current.opened.timestamp() * 1000)
-    strike = db.execute("SELECT floor_strike_text FROM markets WHERE ticker=?", (ticker,)).fetchone()
+    strike = db.execute(
+        "SELECT floor_strike_text, strike_type FROM markets WHERE ticker=?", (ticker,)
+    ).fetchone()
     market = dict(
         ticker=ticker,
         open=opened,
         close=int(current.close.timestamp() * 1000),
         target=positive(strike[0]) if strike else None,
+        strike_type=strike[1] if strike else None,
     )
     points, price, asks = [], None, None
     for ts, received, value, avg, size in db.execute(
