@@ -584,3 +584,42 @@ def test_unacknowledged_sale_after_restart_settles_only_with_consistent_evidence
         assert D(state["cash"]) == 100 + D(state["net"]) == (D("107.48") if winner == "yes" else D("7.48"))
     finally:
         restored.db.close()
+
+def test_public_login_and_controls(desk):
+    from apex_live.public_login import provision, HOST
+    base = "https://" + HOST
+    app = create_app(desk, public=True)
+    c = app.test_client()
+    def post(path, **form):
+        with c.session_transaction(base_url=base) as state:
+            csrf = state["csrf"]
+        return c.post(path, base_url=base, headers={"Origin":base}, data={"csrf":csrf, **form})
+    assert c.get("/signin", base_url=BASE).status_code == 403
+    for path in ("/", "/round", "/api/current-round"):
+        assert c.get(path, base_url=base).location == "/signin"
+    page = c.get("/signin", base_url=base)
+    assert b'current-password' in page.data and b'one-time-code' not in page.data
+    credentials = dict(username="tester", password="synthetic-password-only")
+    assert post("/signin", **credentials).status_code == 403
+    provision(desk.home, **credentials)
+    assert post("/signin", code=issue(desk.home)).status_code == 403
+    assert post("/signin", username="wrong", password=credentials["password"]).status_code == 403
+    signed = post("/signin", **credentials)
+    assert signed.status_code == 302
+    cookie = signed.headers["Set-Cookie"]
+    assert all(k in cookie for k in ("__Host-aplive=", "Secure", "HttpOnly", "SameSite=Strict"))
+    assert b"Bitcoin trading desk" in c.get("/", base_url=base).data
+    assert post("/", action="connect").status_code == 403
+    assert c.post("/", base_url=base, data={"action":"start"}).status_code == 403
+    assert post("/", action="start",recipe="original",slot="1",quantity="100",budget="100",rev="0").status_code == 303
+    assert desk.s["running"] and not desk.client.sent
+    assert post("/", action="stop").status_code == 303
+    assert not desk.s["running"]
+    old = c.get_cookie("__Host-aplive",domain=HOST).value
+    assert post("/", action="logout").status_code == 302
+    c.set_cookie("__Host-aplive",old,domain=HOST)
+    assert c.get("/",base_url=base).location == "/signin"
+    c.get("/signin",base_url=base)
+    assert post("/signin", **credentials).status_code == 302
+    provision(desk.home, "tester", "changed-synthetic-password")
+    assert c.get("/",base_url=base).location == "/signin"

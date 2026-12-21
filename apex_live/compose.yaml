@@ -26,8 +26,10 @@ services:
     user: "1000:1000"
     ports:
       - "127.0.0.1:14516:8000"
+      - "127.0.0.1:14517:8001"
     environment:
       APEX_ASTRA: "1"
+      APEX_PUBLIC: "1"
     volumes:
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/private:/private
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/market:/prices:ro
