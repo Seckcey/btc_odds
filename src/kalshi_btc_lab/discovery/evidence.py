@@ -1,7 +1,7 @@
 """Paired validation on fixed 24-hour blocks. No discovery ranks or optional stopping."""
 from collections import Counter, defaultdict
 from decimal import Decimal as D
-from math import comb
+from math import ceil, comb, log2
 from statistics import stdev
 
 from .design import FORWARD
@@ -64,7 +64,8 @@ def sign_test(days):
 
 def validation(rows, alpha, *, prospective, target=FORWARD):
     clean = [r for r in rows if "results" in r]
-    report = dict(target=target, rounds=len(rows), clean=len(clean), verdict="Insufficient evidence",
+    report = dict(target=target, min_untied=max(10, ceil(log2(2 / alpha))),
+                  rounds=len(rows), clean=len(clean), verdict="Insufficient evidence",
                   excluded=dict(Counter(reason for r in rows for reason in r["reasons"])))
     if not prospective:
         report["verdict"] = "Historical check only"
@@ -93,8 +94,7 @@ def validation(rows, alpha, *, prospective, target=FORWARD):
           min(primary["trades"], fixed["trades"]) >= 50 and len(daily) == target // 96):
         fixed_test, cash_test = sign_test(daily.values()), sign_test(vs_cash.values())
         report.update(vs_fixed=fixed_test, vs_cash=cash_test, cutoff=alpha / 2)
-        if (min(fixed_test["untied"], cash_test["untied"]) < 10 or
-                max(2 ** -t["untied"] for t in (fixed_test, cash_test)) > alpha / 2):
+        if min(fixed_test["untied"], cash_test["untied"]) < report["min_untied"]:
             return report
         if not arms.get("stress") or arms["stress"]["observed"] != len(clean):
             return report

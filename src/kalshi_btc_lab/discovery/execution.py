@@ -13,6 +13,7 @@ import tempfile
 from ..lab_accounts import Copy
 from ..lab_plan import ALL
 from ..quiet_trial_worker import TrialRound
+from ..quiet_worker import ACCOUNT_ERRORS
 from ..storage import OperationalStore, normalized_terminal_market_result
 from ..time_utils import parse_utc
 from .source import Unusable, records
@@ -54,21 +55,26 @@ class Replay(TrialRound):
             self.pending.intersection_update(a for a in self.arrivals if a.arrival)
 
 
-def make_desks(store, market, specs):
-    plan = dict(start=market["open_time"], end=market["close_time"])
-    groups = {}
-    for i, (name, (spec, state)) in enumerate(specs.items()):
-        desk = groups[name] = []
-        for j, ((key, size), cash) in enumerate(zip(spec["slots"], state["slots"], strict=True)):
-            a = Account(f"r{i}_{j}", ALL[key], cash, size, store,
-                        dict(plan, cap=spec["cap"]), parse_utc(plan["start"]), desk)
-            if name == "stress":
-                a.recipe = replace(a.recipe, latency_ms=1500, depth=D(".5"))
-                a.broker.execution_latency_ms = 1500
-                a.broker.order_timeout_ms = 3000
-                a.broker.depth_haircut_fraction = D(".5")
-            desk.append(a)
-    return groups
+def make_desk(store, market, i, name, spec, state):
+    plan = dict(start=market["open_time"], end=market["close_time"], cap=spec["cap"])
+    desk = []
+    for j, ((key, size), cash) in enumerate(zip(spec["slots"], state["slots"], strict=True)):
+        a = Account(f"r{i}_{j}", ALL[key], cash, size, store, plan, parse_utc(plan["start"]), desk)
+        if name == "stress":
+            a.recipe = replace(a.recipe, latency_ms=1500, depth=D(".5"))
+            a.broker.execution_latency_ms = 1500
+            a.broker.order_timeout_ms = 3000
+            a.broker.depth_haircut_fraction = D(".5")
+        desk.append(a)
+    return desk
+
+
+def exclude(specs, name, missing, reason):
+    # Require a complete panel during discovery. Auxiliary validation
+    # simulations do not determine which primary observations count.
+    if "benchmark" not in specs or name in ("100", "benchmark"):
+        raise Unusable(reason)
+    missing[name] = reason
 
 
 def finish(desk, market, state):
@@ -105,23 +111,25 @@ def replay(root, market, specs, checkpoint):
     facts = {k: market[k] for k in ("ticker", "open_time", "close_time")}
     facts["price_ranges"] = json.loads(market["price_ranges_json"])
     with tempfile.TemporaryDirectory() as folder, closing(OperationalStore(Path(folder) / "scratch.db")) as store:
-        groups = make_desks(store, facts, specs)
+        groups, results, missing = {}, {}, {}
+        for i, (name, (spec, state)) in enumerate(specs.items()):
+            try:
+                groups[name] = make_desk(store, facts, i, name, spec, state)
+            except ACCOUNT_ERRORS:
+                exclude(specs, name, missing, "Wallet setup failed")
         r = Replay(facts, [a for desk in groups.values() for a in desk])
         fingerprint = hashlib.sha256()
         audit = consume(r, records(root, facts, fingerprint), checkpoint)
         audit["tape_sha256"] = fingerprint.hexdigest()
-        results, missing = {}, {}
         for name, desk in groups.items():
             try:
                 if any(id(a) in r.failed or a.arrival for a in desk):
                     raise Unusable("Failed or unfinished account")
                 results[name] = finish(desk, market, specs[name][1])
             except Unusable as exc:
-                # Only a complete panel enters discovery. During validation,
-                # auxiliary scenarios cannot select the primary pair's sample.
-                if "benchmark" not in groups or name in ("100", "benchmark"):
-                    raise
-                missing[name] = str(exc)
+                exclude(specs, name, missing, str(exc))
+            except ACCOUNT_ERRORS:
+                exclude(specs, name, missing, "Wallet settlement failed")
         return dict(audit=audit, results=results, arm_exclusions=missing)
 
 

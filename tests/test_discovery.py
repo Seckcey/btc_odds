@@ -96,6 +96,45 @@ def test_stress_gap_does_not_censor_primary_pair(root, tmp_path, monkeypatch):
         assert prior["stress"]["slots"] == ["15"] and prior["100"]["slots"] != ["15"]
 
 
+@pytest.mark.parametrize("stage", ["setup", "settle"])
+def test_ledger_fault_is_local_to_auxiliary(root, monkeypatch, stage):
+    specs = design.scenarios(PLAN, OPEN, OPEN, {})
+    target = "stress"
+    def fail():
+        raise sqlite3.OperationalError("synthetic ledger issue")
+    if stage == "setup":
+        original = execution.make_desk
+        def build(store, market, i, name, spec, state):
+            return fail() if name == target else original(store, market, i, name, spec, state)
+        monkeypatch.setattr(execution, "make_desk", build)
+    else:
+        original = execution.Account.settle
+        def settle(self, market, now):
+            if self.key == "r" + str(list(specs).index(target)) + "_0":
+                fail()
+            return original(self, market, now)
+        monkeypatch.setattr(execution.Account, "settle", settle)
+    result = execution.replay(root, M, specs, lambda: None)
+    assert {"benchmark", "100"} <= result["results"].keys()
+    assert set(result["arm_exclusions"]) == {"stress"}
+    target = "100"
+    with pytest.raises(source.Unusable, match="Wallet"):
+        execution.replay(root, M, specs, lambda: None)
+
+
+def test_no_cash_slot_can_skip_and_recover(root):
+    plan = dict(PLAN, allocation=100)
+    start = OPEN - timedelta(days=4)
+    specs = design.scenarios(plan, start, OPEN, {})
+    assert specs["shortage"][1]["slots"] == [0, 25]
+    result = execution.replay(root, M, specs, lambda: None)
+    shortage = result["results"]["shortage"]
+    assert shortage["events"][0]["state"] == "cash"
+    assert shortage["wallet"]["slots"][0] == 0
+    restored = design.scenarios(plan, start, OPEN + timedelta(days=4), {"shortage": shortage["wallet"]})
+    assert restored["shortage"][1]["slots"][0] == 50
+
+
 @pytest.mark.parametrize("field,value", [("status", "open"), ("result", None), ("settlement_ts", utc_iso(END + PERIOD))])
 def test_no_future_settlement(root, field, value):
     with pytest.raises(source.Unusable, match="settlement"):
@@ -180,11 +219,12 @@ def test_archive_failure_is_diagnostic_only(tmp_path, root, monkeypatch):
 def test_ambiguous_calendar_and_timeout_advance(tmp_path, root, monkeypatch):
     def timeout():
         raise source.Unusable("Replay exceeded 10 minutes")
-    monkeypatch.setattr(queue, "replay", lambda root, market, specs, checkpoint: checkpoint())
+    monkeypatch.setattr(queue, "replay", lambda *args: dict(results={}, audit={"opening": 3}))
     with closing(queue.connect(tmp_path)) as db:
         assert queue.advance(db, root, NOW, timeout)
         item, = queue.history(db, {"id":1}, "discovery")
         assert "results" not in item and "10 minutes" in item["reasons"][0]
+        assert "audit" not in item and brief.brief(db, NOW)["peak"] == {}
         with closing(sqlite3.connect(root / "state/kalshi_lab.sqlite3")) as data, data:
             for _ in range(5):
                 data.execute("INSERT INTO markets VALUES(:ticker,:open_time,:close_time,:status,:result,:settlement_ts,:price_ranges_json)",
@@ -305,6 +345,8 @@ def test_no_peeking_or_counting_missing_rounds():
     assert "vs_fixed" not in evidence.validation(rows, .025, prospective=False)
     report = evidence.validation(rows, .025, prospective=True)
     assert report["vs_fixed"]["wins"] == 14 and report["verdict"].startswith("Paper signal")
+    for number, minimum in [(4, 10), (5, 11), (20, 15)]:
+        assert evidence.validation([], design.protocol(number)["alpha"], prospective=True)["min_untied"] == minimum
     assert design.protocol(19)["forward"] == 14 * 96
     assert design.protocol(20)["forward"] == 15 * 96
     assert "vs_fixed" not in evidence.validation(rows, .025, prospective=True, target=15 * 96)
@@ -328,6 +370,23 @@ def test_pressure_and_pause(tmp_path, root):
     assert "Paused" in source.pressure(root, tmp_path, OPEN)
 
 
+def test_worker_rechecks_missing_newest_round(tmp_path, root, monkeypatch):
+    with closing(queue.connect(tmp_path)) as db:
+        task = worker.Worker(tmp_path, root, db)
+        monkeypatch.setattr(worker, "utc_now", lambda: END)
+        monkeypatch.setattr(task, "checkpoint", lambda force: None)
+        monkeypatch.setattr(worker, "advance", lambda *args: False)
+        with closing(sqlite3.connect(root / "quiet/observations.sqlite3")) as reader:
+            with reader:
+                reader.execute("DELETE FROM rounds")
+            task.step()
+            assert read(task.path)["quality"]["clean"] == 0
+            with reader:
+                reader.execute("INSERT INTO rounds VALUES(?,250,0,4,0,2,0)", (M["ticker"],))
+        task.step()
+        assert read(task.path)["quality"]["clean"] == 1
+
+
 def test_worker_atomic_publish_and_yield(tmp_path, root, monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr(worker, "utc_now", lambda: NOW)
@@ -347,8 +406,17 @@ def test_worker_atomic_publish_and_yield(tmp_path, root, monkeypatch):
         monkeypatch.setattr(worker, "utc_now", lambda: NOW + PERIOD * 8)
         task.publish("Paused by operator")
         assert read(task.path)["computed_at"] == utc_iso(NOW)
-        monkeypatch.setattr(worker, "utc_now", lambda: NOW)
         (tmp_path / "PAUSE").unlink()
+        with monkeypatch.context() as context:
+            def stop_again(*args):
+                task.publish("Replaying a closed round")
+                raise worker.YieldWork("pause")
+            context.setattr(worker, "advance", stop_again)
+            context.setattr(worker, "pressure", lambda *args: None)
+            with pytest.raises(worker.YieldWork):
+                task.step()
+            assert read(task.path)["computed_at"] == utc_iso(NOW + PERIOD * 8)
+        monkeypatch.setattr(worker, "utc_now", lambda: NOW)
         task.step()
         assert read(task.path)["research"]["processed"] == 2
         monkeypatch.setattr(worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=123))

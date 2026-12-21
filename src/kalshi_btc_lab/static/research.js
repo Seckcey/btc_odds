@@ -66,7 +66,7 @@
     if (stress?.observed !== result.clean) put(panel, "p", "Stress results are incomplete. This study cannot confirm an advantage.");
     put(panel, "p", "Worst drop " + money(a.drawdown) + " · longest run of losing rounds " + a.loss_streak +
       " · variation in daily differences " + money(result.day_sd) + " (sample standard deviation).");
-    put(panel, "p", "The test needs " + (result.target / 96) + " full days, at least 90% coverage, 50 buys on each side and 10 untied days per comparison. Only the final test checks for an advantage. Related days can make the evidence look stronger than it is.");
+    put(panel, "p", "The test needs " + (result.target / 96) + " full days, at least 90% coverage, 50 buys on each side and " + result.min_untied + " untied days per comparison. Only the final test checks for an advantage. Related days can make the evidence look stronger than it is.");
     if (result.vs_fixed) put(panel, "p", "Daily sign tests · benchmark p = " + result.vs_fixed.p.toPrecision(3) +
       " · cash p = " + result.vs_cash.p.toPrecision(3) + " · adjusted cutoff " + result.cutoff.toPrecision(3));
     put(panel, "p", "Difference by six-hour window (UTC) · " + Object.entries(result.regimes).map(([h, r]) =>

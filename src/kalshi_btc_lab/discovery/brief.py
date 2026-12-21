@@ -13,7 +13,7 @@ from .source import screen
 
 def quality(root, now):
     sample = screen(root, boundary(now) - 96 * PERIOD, 96)
-    return dict(count=len(sample), clean=sum(not r["reasons"] for r in sample),
+    return dict(awaiting_readers=len(sample[-1]["stats"]) < 2, count=len(sample), clean=sum(not r["reasons"] for r in sample),
                 shared=sum(r["shared"] for r in sample),
                 delayed=sum(any((v["delayed"] or 0) > 0 for v in r["stats"].values()) for r in sample),
                 reasons=dict(Counter(reason for r in sample for reason in r["reasons"])))

@@ -61,19 +61,16 @@ class Worker:
         self.checkpoint(True)
         now = utc_now()
         current = cohort(self.db, now)
-        if self.boundary != boundary(now):
-            self.report["quality"] = quality(self.root, now)
-            self.boundary = boundary(now)
-        if (self.report.get("research", {}).get("id") != current["id"] or
-                self.report.get("period") != utc_iso(boundary(now))):
-            self.report["research"] = brief(self.db, now)
-            self.report["period"] = utc_iso(boundary(now))
+        if self.boundary != boundary(now) or self.report.get("research", {}).get("id") != current["id"]:
+            self.report.update(quality=quality(self.root, now), research=brief(self.db, now),
+                               period=utc_iso(boundary(now)), computed_at=utc_iso(now))
+            self.boundary = None if self.report["quality"]["awaiting_readers"] else boundary(now)
         self.job_start = time.monotonic()
         worked = advance(self.db, self.root, now, self.checkpoint)
         if worked:
-            self.report["research"] = brief(self.db, utc_now())
+            computed = utc_now()
+            self.report.update(research=brief(self.db, computed), computed_at=utc_iso(computed))
             self.report["last_seconds"] = round(time.monotonic() - self.job_start, 2)
-        self.report["computed_at"] = utc_iso(now)
         self.publish("Processing" if worked else "Waiting for closed rounds")
         return 2 if worked else 25
 

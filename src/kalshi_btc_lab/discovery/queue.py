@@ -123,10 +123,10 @@ def advance(db, root, now, checkpoint):
             specs = scenarios(json.loads(c["plan"]), opened - ordinal * PERIOD,
                               opened, previous(db, c, stage))
         try:
-            item.update(replay(root, item["market"], specs, checkpoint))
+            outcome = replay(root, item["market"], specs, checkpoint)
             checkpoint()
+            item.update(outcome)
         except Unusable as exc:
-            item.pop("results", None)
             item["reasons"].append(str(exc))
         except (EOFError, gzip.BadGzipFile, zlib.error, ArithmeticError, ValueError, TypeError, KeyError, IndexError):
             item["reasons"].append("Malformed book or invalid simulation")
