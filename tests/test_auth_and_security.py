@@ -81,6 +81,11 @@ def test_auth_gating_csrf_session_revocation_and_security_headers(tmp_path: Path
         assert client.get("/api/replay-summary").status_code == 401
         assert client.get("/api/current-round").status_code == 401
         assert client.get("/round").status_code == 302
+        # Settings lives on the signed-in page, so neither it nor its controls reach a signed-out visitor
+        assert b"settings" not in r_home.data and b"analysts" not in r_home.data
+        assert client.get("/static/analysts.js").status_code == 302
+        assert client.get("/api/practice/analysts").status_code == 401
+        assert client.post("/api/practice/analysts/switch", json={"target": "all", "on": False, "revision": 0}).status_code == 401
 
         r_health = client.get("/healthz")
         assert r_health.status_code == 200

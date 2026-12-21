@@ -15,7 +15,7 @@ from flask import Flask, Response, g, jsonify, redirect, render_template_string,
 from flask.json.provider import DefaultJSONProvider
 from waitress.proxy_headers import proxy_headers_middleware
 
-from .analysts.page import ANALYST_PANEL, ANALYST_TABS
+from .analysts.page import ANALYST_PANEL, ANALYST_TABS, SETTINGS_PAGE
 from .analysts.routes import register as register_analysts
 from .analytics import ParquetAnalytics
 from .auth import (
@@ -220,6 +220,7 @@ DASHBOARD_HTML = (
   <a href="#maker-test">Fee test</a>
   <a href="#history">Past results</a>
   <a href="#details">More details</a>
+  {% if auth_enabled %}<a href="#settings">Settings</a>{% endif %}
 </nav>
 
 <section id="recipes" class="glance-section" aria-labelledby="recipes-title" hidden>
@@ -282,6 +283,7 @@ DASHBOARD_HTML = (
   <div id="research-body"></div>
 """ + ANALYST_PANEL + """
 </section>
+""" + SETTINGS_PAGE + """
 <section id="maker-test" class="glance-section card" aria-labelledby="maker-title" hidden></section>
 
 <section id="history" class="glance-section" aria-labelledby="past-title" hidden>

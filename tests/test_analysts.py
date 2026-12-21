@@ -713,10 +713,42 @@ def test_disabled_sign_in_never_opens_the_panel(lab):
     store, app = signed_app(lab, auth=False)
     with closing(store):
         client = app.test_client()
-        assert b"analysts" not in client.get("/").data
+        page = client.get("/").data
+        assert b"analysts" not in page and b'id="settings' not in page and b'href="#settings"' not in page
         assert client.get(ROUTE).status_code == 403
         assert client.post(ROUTE + "/switch", json=dict(target=ASTRA, on=True, revision=0),
                            headers={"X-Practice-CSRF": "local"}).status_code == 403
+
+
+def test_settings_and_research_share_one_set_of_controls(owner):
+    page = owner.get("/").data
+    menu = re.search(rb'<nav class="page-nav".*?</nav>', page, re.S).group()
+    assert menu.count(b'<a href="#settings">Settings</a>') == 1
+    ids = re.findall(rb'\sid="((?:analysts|settings)[^"]*)"', page)
+    assert len(ids) == len(set(ids))
+    assert {b"settings", b"settings-analysts", b"settings-read", b"analysts-controls", b"analysts-switches"} <= set(ids)
+    # Settings starts hidden and empty. The page script moves the shared controls into it.
+    section = re.search(rb'<section id="settings".*?</section>', page, re.S).group()
+    assert b" hidden>" in section and b'<div id="settings-analysts"></div>' in section and b"data-token" not in section
+
+
+def test_pause_and_resume_keep_every_choice(owner):
+    def send(target, on):
+        reply = owner.send("/switch", dict(target=target, on=on, revision=owner.get(ROUTE).json["revision"]))
+        assert reply.json == {"saved": True}
+
+    def saved():
+        state = owner.get(ROUTE).json
+        return state["running"], [m["id"] for m in state["models"] if m["on"]]
+    for model in (ASTRA, NEON):
+        send(model, True)
+    send("all", False)
+    assert saved() == (False, [ASTRA, NEON])
+    send(FABLE, True)  # Choices can still change while everything is paused.
+    send(NEON, False)
+    assert saved() == (False, [ASTRA, FABLE])
+    send("all", True)
+    assert saved() == (True, [ASTRA, FABLE])
 
 
 def test_switch_route(lab, owner):

@@ -1,14 +1,20 @@
-/* Owner-only analyst view. All text enters the page through textContent. */
+/* Owner-only analyst view and Settings. All text enters the page through textContent. */
 (() => {
   "use strict";
   const panel = document.getElementById("analysts");
   const views = document.getElementById("research-views");
-  if (!panel || !views) return;
+  const controls = document.getElementById("analysts-controls");
+  const settings = document.getElementById("settings-analysts");
+  if (!panel || !views || !controls || !settings) return;
+  const home = controls.parentElement;
   const route = "/api/practice/analysts";
   const el = id => document.getElementById("analysts-" + id);
   // Everything the owner has picked but not saved lives here, so a redraw can never change it.
   const chosen = {day: "", show: "all", left: "", right: "", decisions: {}};
   let data = null, report = null, missing = "", view = "briefing", running = null, again = false, saving = false;
+  let failure = "";  // Why the last read failed.
+  const inSettings = () => location.hash === "#settings";
+  const reading = () => location.hash === "#research" && view === "analysts";
 
   const usd = (n, digits = 2) => new Intl.NumberFormat("en-US",
     {style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits}).format(Number(n));
@@ -91,22 +97,26 @@
   async function save(path, body, saved) {
     if (saving) return;
     const focus = document.activeElement?.id;
+    // A refused switch travels with the controls. A refused score or review stays in Research, even if it arrives late.
+    const problem = el(path === "/switch" ? "error" : "research-error");
     saving = true;
-    el("error").textContent = "";
+    problem.textContent = "";
     render();
     try {
       await call(path, {method: "POST", body: JSON.stringify(body),
-        headers: {"Content-Type": "application/json", "X-Practice-CSRF": panel.dataset.token}});
+        headers: {"Content-Type": "application/json", "X-Practice-CSRF": controls.dataset.token}});
       saved?.();
     } catch (err) {
-      el("error").textContent = err.status ? err.message :
-        "The change could not be confirmed. Check the setting shown here before trying again.";
+      problem.textContent = err.status ? err.message : path === "/switch" ?
+        "The change could not be confirmed. Check the setting shown here before trying again." :
+        "The request could not be confirmed. Check the result below before trying again.";
     } finally {
       saving = false;
-      await refresh();
+      // Read the result back even if the owner has moved to another page.
+      await update();
       render();
-      // Disabled buttons drop keyboard focus while saving. Put it back.
-      if (focus) document.getElementById(focus)?.focus({preventScroll: true});
+      // Disabled buttons drop keyboard focus while saving. Put it back unless the owner has moved on.
+      if (focus && document.activeElement === document.body) document.getElementById(focus)?.focus({preventScroll: true});
     }
   }
 
@@ -129,7 +139,7 @@
     const {models, running} = data;
     button(out, running ? "Pause all calls" : "Resume calls", "pause",
       () => save("/switch", {target: "all", on: !running, revision: data.revision}));
-    if (!running) put(out, "p", "Calls are paused. Your choices below are kept. Resuming starts with the next morning batch.");
+    if (!running) put(out, "p", "Calls are paused. Your choices below are kept. After you resume, calls start with the next planned run.");
     table(out, "Analyst switches", ["Analyst", "Switch", "Provider setup", "Last result", "Next run", "This month", "30-day estimate"],
       models.map(m => [m.name,
         box => button(box, m.on ? "On" : "Off", "switch-" + m.id,
@@ -151,6 +161,7 @@
           if (m.limit) put(box, "small", "Limit " + usd(m.limit));
         },
         box => { put(box, "span", m.estimate == null ? "Unknown" : usd(m.estimate)); if (m.estimate != null) put(box, "small", "From " + m.basis); }]));
+    put(out, "p", "Provider setup does not show your credit balance. Paid requests need credits in your own account with each provider you turn on. Your choices stay saved if credits run out or a spending limit is reached.");
     const on = models.filter(m => m.on), month = spent(models);
     const totals = put(out, "div", null, {cls: "lab-metrics"});
     for (const [title, value, note] of [
@@ -163,7 +174,7 @@
       put(box, "strong", value);
       put(box, "small", note);
     }
-    put(out, "p", "Turning an analyst on joins the next morning batch. Turning it off cancels waiting work. A request already sent can still cost money, and its answer will not be used. Charges are worked out from your saved rates. Estimates exclude taxes and unconfirmed calls and can miss extra reasoning charges.");
+    put(out, "p", "An analyst you turn on joins the next planned run. Turning it off cancels waiting work. A request already sent can still cost money, and its answer will not be used. Charges are worked out from your saved rates. Estimates exclude taxes and unconfirmed calls and can miss extra reasoning charges.");
   }
 
   // --- Briefing ---
@@ -367,14 +378,16 @@
       ". It may still be running. The switches and Pause all calls keep working, and the worker checks them before every request.";
     const parts = [data.setup || data.state];
     if (data.waiting) parts.push(data.waiting);
-    if (data.next && data.running) parts.push("next morning batch " + when(data.next));
+    if (data.next && data.running) parts.push("next planned run " + when(data.next));
     if (data.shadow) parts.push("private check " + data.private_days + " of " + data.private_goal + " days, answers stay hidden");
     return parts.join(" · ");
   }
   function render() {
+    // A failed read stays on screen until one succeeds, so old settings never look current.
+    if (failure || data) el("status").textContent = failure || statusLine();
     if (!data) return;
-    el("status").textContent = statusLine();
     draw("switches", [data.models, data.running, data.revision, data.limit, data.online], switches);
+    if (!reading()) return;
     draw("brief", [data.days, report, missing, chosen.day, chosen.show], briefing);
     draw("scores", [data.scores, data.scores_current, data.ideas, data.ideas_waiting, chosen.left, chosen.right], comparison);
     draw("queue", [data.queue, data.queue_left_out, data.weekly, data.idea_run], queue);
@@ -383,9 +396,11 @@
   async function load() {
     try {
       data = await call("");
+      failure = "";
     } catch (err) {
-      el("status").textContent = (err.status === 403 || err.status === 503 ? err.message : "The analysts could not be loaded.") +
+      failure = (err.status === 403 || err.status === 503 ? err.message : "The analysts could not be loaded.") +
         (data ? " Settings shown here may be out of date." : "") + " Retrying automatically.";
+      render();
       return;
     }
     const days = data.days || [];
@@ -393,7 +408,8 @@
     const day = chosen.day;
     if (report?.day !== day) report = null;
     render();
-    if (!day) return;
+    // Only the Research view needs a morning. Settings never asks for one.
+    if (!day || !reading()) return;
     let detail = null, problem = "";
     try {
       detail = await call("/day/" + day);
@@ -406,7 +422,9 @@
     render();
   }
   function refresh() {
-    if (view !== "analysts" || document.hidden || location.hash !== "#research") return Promise.resolve();
+    if (!document.hidden && (reading() || inSettings())) update();
+  }
+  function update() {
     if (running) { again = true; return running; }
     running = (async () => {
       try {
@@ -415,18 +433,36 @@
     })();
     return running;
   }
-  views.addEventListener("click", event => {
-    const next = event.target.closest("button")?.dataset.view;
-    if (!next) return;
+  function show(next) {
     view = next;
     for (const node of views.children) node.setAttribute("aria-pressed", String(node.dataset.view === view));
     const analysts = view === "analysts";
     panel.hidden = !analysts;
     document.getElementById("research-body").hidden = document.getElementById("research-status").hidden = analysts;
     document.getElementById("research-title").textContent = analysts ? "Research analysts" : "Daily briefing";
+  }
+  // Settings and Research share one set of controls. Moving it keeps its handlers, state and any save in progress.
+  function arrive() {
+    const place = inSettings() ? settings : home;
+    if (controls.parentElement !== place) {
+      const focused = controls.contains(document.activeElement) ? document.activeElement : null;
+      place.append(controls);
+      focused?.focus({preventScroll: true});
+    }
+    render();
+    refresh();
+  }
+  views.addEventListener("click", event => {
+    const next = event.target.closest("button")?.dataset.view;
+    if (!next) return;
+    show(next);
+    render();
     refresh();
   });
-  addEventListener("hashchange", refresh);
+  // The link itself changes the page. This picks the view that opens there.
+  document.getElementById("settings-read").addEventListener("click", () => show("analysts"));
+  addEventListener("hashchange", arrive);
   document.addEventListener("visibilitychange", refresh);
   setInterval(refresh, 15000);
+  arrive();
 })();

@@ -15,7 +15,8 @@ const origin = "http://127.0.0.1:8108";
     await page.fill("#username", "tester");
     await page.fill("#password", "synthetic-owner-only");
     await page.click("button[type=submit]");
-    await page.locator('a[href="#research"]').click();
+    const menu = name => page.getByRole("navigation", {name: "Main menu"}).getByRole("link", {name, exact: true});
+    await menu("Research").click();
     const open = () => page.getByRole("button", {name: "Analysts", exact: true}).click();
     await open();
 
@@ -81,7 +82,7 @@ const origin = "http://127.0.0.1:8108";
     await page.waitForFunction(() => !document.getElementById("analysts-status").textContent.includes("unknown"));
 
     // Before any worker has reported, all six switches still show and save.
-    await page.route(overview, async r => {
+    const noWorker = async r => {
       const reply = await r.fetch(), body = await reply.json();
       for (const key of ["at", "state", "shadow", "setup", "private_days", "private_goal", "weekly", "month", "waiting", "limit",
         "committed", "days", "ideas", "ideas_waiting", "queue_left_out", "idea_run", "scores", "next"]) body[key] = null;
@@ -91,7 +92,8 @@ const origin = "http://127.0.0.1:8108";
         note: "The analyst worker has not reported yet", last: null, spent: null, unpriced: 0, reserved: null, limit: null,
         estimate: null, basis: null, next: null}));
       await r.fulfill({response: reply, json: body});
-    });
+    };
+    await page.route(overview, noWorker);
     await reopen();
     await page.locator("#analysts-brief").getByText(/No morning fact sheet has been saved yet/).waitFor();
     assert.match(await status.innerText(), /It has not reported yet/);
@@ -145,6 +147,164 @@ const origin = "http://127.0.0.1:8108";
     await supported.getByText("Approved for a catalogue release", {exact: true}).waitFor();
     await page.getByRole("heading", {name: "Paper results · Pending"}).waitFor();
 
+    // Settings opens from the keyboard and takes over the one set of controls.
+    const settings = page.locator("#settings"), mornings = [];
+    const settled = (place, name, on) => page.locator(`${place} [role=switch][aria-label="${name}"][aria-checked=${on}]:enabled`).waitFor();
+    const master = (place, label) => page.locator(place + " #analysts-pause:enabled", {hasText: label}).waitFor();
+    const all = () => page.locator("[role=switch]").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label") + " " + n.getAttribute("aria-checked")));
+    await menu("Settings").focus();
+    await page.keyboard.press("Enter");
+    await settled("#settings", "Sol 6.2", false);
+    assert.equal(new URL(page.url()).hash, "#settings");
+    assert.equal(await menu("Settings").getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#research").isVisible(), false);
+    assert.equal(await page.locator("[role=switch]").count(), 6);
+    assert(await page.evaluate(() => {
+      const ids = [...document.querySelectorAll('[id^="analysts"], [id^="settings"]')].map(n => n.id);
+      return ids.length === new Set(ids).size;
+    }), "duplicate id");
+    await settings.getByText(/Paid requests need credits in your own account/).waitFor();
+    await settings.getByText("Spent this month", {exact: true}).waitFor();
+    await settings.getByText(/Rates verified/).first().waitFor();
+    assert(!/Provisional|Analyst [A-D]\b|Paper results/.test(await settings.innerText()), "report text in Settings");
+
+    // Choices and the master pause survive a hard reload that lands directly on Settings.
+    page.on("request", r => { if (/\/analysts\/day\//.test(r.url())) mornings.push(r.url()); });
+    await toggle("Sol 6.2").focus();
+    await page.keyboard.press("Enter");
+    await settled("#settings", "Sol 6.2", true);
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Sol 6.2");
+    const choices = await all();
+    await page.locator("#analysts-pause").click();
+    await master("#settings", "Resume calls");
+    assert.deepEqual(await all(), choices);
+    await page.reload();
+    await master("#settings", "Resume calls");
+    await settings.getByText(/Calls are paused\. Your choices below are kept/).waitFor();
+    assert.deepEqual(await all(), choices);
+    assert.deepEqual(mornings, [], "Settings asked for a morning");
+
+    // The link opens the analysts in Research. Back and forward keep the same controls and choices.
+    await settings.getByRole("link", {name: /Read the analysts/}).click();
+    await master("#analysts", "Resume calls");
+    await brief.getByText("Provisional · collecting new rounds", {exact: true}).waitFor();
+    assert.deepEqual(await all(), choices);
+    await page.goBack();
+    await master("#settings", "Resume calls");
+    await page.goForward();
+    await master("#analysts", "Resume calls");
+    await page.goBack();
+    await master("#settings", "Resume calls");
+    assert.deepEqual(await all(), choices);
+    await page.locator("#analysts-pause").click();
+    await master("#settings", "Pause all calls");
+    assert.deepEqual(await all(), choices);
+
+    // A save still in progress follows the owner to the other page and is sent once.
+    let release, writes = 0;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route("**/analysts/switch", async r => { writes++; await held; await r.continue(); });
+    await toggle("Sol 6.2").click();
+    await menu("Research").click();
+    await page.locator("#analysts #analysts-pause").waitFor();
+    assert.equal(await page.locator("#analysts-pause").isEnabled(), false);
+    release();
+    await settled("#analysts", "Sol 6.2", false);
+    assert.equal(writes, 1);
+    await page.unroute("**/analysts/switch");
+
+    // A review refused after the owner has moved to Settings is reported in Research only.
+    const refusal = "The review was not saved. Try again.", researchError = page.locator("#analysts #analysts-research-error");
+    let answer, reviews = 0;
+    const delayed = new Promise(resolve => { answer = resolve; });
+    await page.route("**/analysts/review", async r => { reviews++; await delayed; await r.fulfill({status: 503, json: {error: refusal}}); });
+    await supported.locator("select").selectOption("reject|weak_mechanism");
+    await commit.click();
+    await menu("Settings").click();
+    await page.locator("#settings #analysts-pause:disabled").waitFor();
+    answer();
+    await settled("#settings", "Sol 6.2", false);
+    assert.equal(await page.locator("#settings #analysts-error").textContent(), "");
+    assert.equal(await settings.getByText(refusal).count(), 0);
+    // An unrelated switch change does not clear it.
+    for (const on of [true, false]) {
+      await toggle("Sol 6.2").click();
+      await settled("#settings", "Sol 6.2", on);
+    }
+    await menu("Research").click();
+    await researchError.filter({hasText: refusal}).waitFor();
+    assert.equal(await page.locator("#analysts #analysts-error").textContent(), "");
+    assert.equal(await supported.locator("select").inputValue(), "reject|weak_mechanism");
+    assert.equal(reviews, 1);
+    // A dropped connection points to the result below, not to a setting. This newer route wins until both are removed.
+    await page.route("**/analysts/review", r => r.abort());
+    await commit.click();
+    await settled("#analysts", "Sol 6.2", false);
+    assert.equal(await researchError.textContent(), "The request could not be confirmed. Check the result below before trying again.");
+    assert.equal(await supported.locator("select").inputValue(), "reject|weak_mechanism");
+    // The next successful review clears it.
+    await page.unroute("**/analysts/review");
+    await commit.click();
+    await settled("#analysts", "Sol 6.2", false);
+    assert.equal(await researchError.textContent(), "");
+
+    // An out-of-date page is refused by the server and keeps showing the stored choices.
+    await menu("Settings").click();
+    await settled("#settings", "Gemini Neon", false);
+    const stored = await all();
+    await page.route("**/analysts/switch", r => r.continue({postData: JSON.stringify({...r.request().postDataJSON(), revision: 0})}));
+    await toggle("Gemini Neon").click();
+    await settings.getByText(/This changed in another window/).waitFor();
+    await settled("#settings", "Gemini Neon", false);
+    assert.deepEqual(await all(), stored);
+    await page.unroute("**/analysts/switch");
+    // A refused switch is about the shared controls, so it shows in both places.
+    await menu("Research").click();
+    await page.locator("#analysts #analysts-error", {hasText: "This changed in another window"}).waitFor();
+    await menu("Settings").click();
+    await page.locator("#settings #analysts-error", {hasText: "This changed in another window"}).waitFor();
+
+    // A failed read keeps the last known choices and says they may be old.
+    await page.route(overview, r => r.fulfill({status: 503, json: {error: "The analyst settings could not be read."}}));
+    await menu("Current round").click();
+    await menu("Settings").click();
+    await settings.getByText(/could not be read\. Settings shown here may be out of date/).waitFor();
+    assert.deepEqual(await all(), stored);
+    await page.unroute(overview);
+
+    // Without a worker or any report, Settings still loads and saves.
+    await page.route(overview, noWorker);
+    mornings.length = 0;
+    await page.reload();
+    await settings.getByText(/It has not reported yet/).waitFor();
+    assert.deepEqual(await all(), stored);
+    for (const on of [true, false]) {
+      await toggle("Gemini Neon").click();
+      await settled("#settings", "Gemini Neon", on);
+    }
+    assert.deepEqual(mornings, []);
+    await page.unroute(overview);
+    await page.reload();
+    await settings.getByText("Spent this month", {exact: true}).waitFor();
+
+    for (const width of [1440, 768, 390, 320]) {
+      await page.setViewportSize({width, height: 840});
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Settings overflow at " + width);
+      if (width > 390) continue;
+      assert(await settings.locator(".lab-table").evaluate(n => n.scrollWidth <= n.clientWidth + 1), "switches need sideways scrolling at " + width);
+      for (const node of await settings.getByRole("switch").all()) {
+        const box = await node.boundingBox();
+        assert(box.height >= 44 && box.x >= 0 && box.x + box.width <= width, "switch out of reach at " + width);
+      }
+      const last = await settings.getByRole("switch").last().boundingBox();
+      const credit = await settings.getByText(/does not show your credit balance/).boundingBox();
+      assert(credit.y > last.y, "credit note above the switches at " + width);
+    }
+    await page.setViewportSize({width: 1280, height: 840});
+    await menu("Research").click();
+    await open();
+    await brief.getByText("Provisional · collecting new rounds", {exact: true}).waitFor();
+
     assert.equal(await page.locator("#analysts :is(img, script, iframe)").count(), 0);
     for (const width of [1440, 768, 390, 320]) {
       await page.setViewportSize({width, height: 840});
@@ -155,6 +315,21 @@ const origin = "http://127.0.0.1:8108";
     assert.equal(await page.locator("#research-status").isVisible(), true);
     assert.deepEqual(errors, []);
     assert.deepEqual(outside, []);
-    console.log("Analyst switches, persistence, save failures, missing days, stale reports, no worker, blind scoring, comparison, review and widths passed");
+
+    // A signed-out visitor gets the sign-in page. The demo without sign-in has no Settings at all.
+    const guest = await (await browser.newContext()).newPage();
+    await guest.goto(origin + "/#settings");
+    assert.equal(new URL(guest.url()).pathname, "/login");
+    assert.equal(await guest.locator("#settings, [role=switch]").count(), 0);
+    await guest.goto("http://127.0.0.1:8109/#settings");
+    await guest.locator("#today").waitFor();
+    assert.equal(await guest.locator('#settings, [role=switch], a[href="#settings"], script[src*="analysts"]').count(), 0);
+
+    // An open Settings page returns to sign-in by itself after the session ends. Its next read is at most 15 seconds away.
+    await menu("Settings").click();
+    await settled("#settings", "Astra 6.3", true);
+    await page.context().clearCookies();
+    await page.waitForURL(/\/login/, {timeout: 20000});
+    console.log("Settings navigation, shared controls, analyst switches, persistence, save failures, missing days, stale reports, no worker, blind scoring, comparison, review and widths passed");
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

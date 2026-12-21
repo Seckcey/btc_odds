@@ -1,6 +1,6 @@
-"""Markup for the owner's analyst view inside the Research tab.
+"""Markup for the owner's analyst view inside the Research tab and for the Settings page.
 
-Both fragments render only when sign-in is on. The ordinary briefing stays read-only.
+Every fragment renders only when sign-in is on. The ordinary briefing stays read-only.
 """
 
 ANALYST_TABS = """
@@ -12,16 +12,22 @@ ANALYST_TABS = """
   {% endif %}
 """
 
+# The page holds one set of controls. analysts.js moves it to Settings and back, so both places share one state.
 ANALYST_PANEL = """
   {% if auth_enabled %}
-  <div id="analysts" data-token="{{ csrf_token }}" hidden>
-    <p>Ask up to six hosted models to comment on the same morning fact sheet. The statistics engine still owns every number and verdict. Nothing here can trade, start a test or change a study.</p>
-    <p id="analysts-status" role="status">Checking the analysts…</p>
-    <p id="analysts-error" role="alert"></p>
-    <section class="card" aria-labelledby="analysts-switches-title">
-      <h3 id="analysts-switches-title">Who should comment?</h3>
-      <div id="analysts-switches"></div>
-    </section>
+  <div id="analysts" hidden>
+    <p>Ask up to six hosted models to comment on the same morning fact sheet. The statistics engine still owns every number and verdict. Nothing here can trade, start a test or change a study. The switches are also in <a href="#settings">Settings</a>.</p>
+    <div>
+      <div id="analysts-controls" data-token="{{ csrf_token }}">
+        <p id="analysts-status" role="status">Checking the analysts…</p>
+        <p id="analysts-error" role="alert"></p>
+        <section class="card" aria-labelledby="analysts-switches-title">
+          <h3 id="analysts-switches-title">Which AI analysts should comment?</h3>
+          <div id="analysts-switches"></div>
+        </section>
+      </div>
+    </div>
+    <p id="analysts-research-error" role="alert"></p>
     <section class="card" aria-labelledby="analysts-brief-title">
       <h3 id="analysts-brief-title">What did they notice?</h3>
       <div id="analysts-brief"></div>
@@ -41,4 +47,15 @@ ANALYST_PANEL = """
     </section>
   </div>
   {% endif %}
+"""
+
+SETTINGS_PAGE = """
+{% if auth_enabled %}
+<section id="settings" class="glance-section" aria-labelledby="settings-title" hidden>
+  <h2 id="settings-title">Settings</h2>
+  <p>Turn each AI analyst on or off, pause them all and see what they cost. Research shows the same switches, so a change in one place appears in both.</p>
+  <div id="settings-analysts"></div>
+  <p><a id="settings-read" href="#research">Read the analysts’ comments in Research →</a></p>
+</section>
+{% endif %}
 """
