@@ -61,6 +61,31 @@ For this update the affected services are `collector` and `discovery`. The latte
 4. Confirm that discovery has no network, its existing cohort still has its expected version and recorded rounds, and both report timestamps advance. A signed-out browser must get HTTP 401 from `/api/practice/research/rounds` on an authenticated installation. In **Research**, check the displayed time range and match the failures to both readers. Follow [quote coverage](../../docs/practice/quote-coverage.md) through an hourly opening and an ordinary quarter-hour change. Keep restart rounds in the audit record.
 5. If a regression requires rollback, restore the saved manifest, override and previous image for the affected service in its original project. A collector rollback requires the same safe restart checks. A discovery-only rollback may leave an aging coverage file. Keep every database and study record, then verify the old service, reports, quotes and unrelated container identities. Never recreate the entire stack for this change.
 
+### Add Five-Minute Favorites
+
+This adds one networkless paper service, `favorites`, and a new dashboard page. The collector is recreated once because the page and its read-only mount live there. The collector's recording logic, the discovery command and mounts, every existing ledger and the analyst prompts are unchanged. There is no new key, port, setting or migration.
+
+1. Take the application release lock. Record the image ID of every running service, the manifest and the source revision. Confirm that the new image keeps `lab_plan.RULES` and `discovery.design.VERSION`, so no running study is interrupted. Check free space. The replay reads every recorded game once and yields at a one-minute load of 3.5 or under 2 GiB free.
+2. As UID 1000, create the folder **before** anything mounts it. Otherwise Docker creates it as root and the service cannot write.
+   ```bash
+   mkdir -p /srv/kalshi-btc-lab/data/favorites/report
+   stat -c '%u' /srv/kalshi-btc-lab/data/favorites /srv/kalshi-btc-lab/data/favorites/report
+   ```
+   Both lines must print `1000`.
+3. Follow the shared restart checks under [Price handoff](#price-handoff-and-the-round-coverage-report), step 2. The real-money operator must confirm a safe, stopped and flat interval, because the restart interrupts the shared feed. Practice wallets should have no open or pending orders. Use the first minutes of a game.
+4. With the tested image tagged, recreate only the collector and start the new service. Use the installation's own project name and overrides.
+   ```bash
+   docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps --wait collector
+   docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps --wait favorites
+   ```
+   The live test begins at the next quarter hour and the replay starts beside it. Nothing needs to be switched on. The first start fixes the boundary between the two for good.
+5. Check that `favorites` has network mode `none`, that both files in `data/favorites/report` advance and that every other container kept its image ID. Signed out, `/api/practice/favorites` must return 401. Signed in, open **Five-minute favorites** and compare the start time and coverage. After the first cutoff the game must be counted, even if no wallet qualified. Confirm the original accounts, quotes, Fair test and research are current.
+6. Leave a running `analysts` container alone. Its new mount only lets an operator [print the evidence pack](../../docs/practice/analysts.md#evaluate-five-minute-favorites). It takes effect the next time that service is recreated for its own reasons, with its own image overlay and outside its morning run.
+
+**Rollback.** Stop only `favorites`. Its paper wallets hold nothing real, and any cutoff missed while it is stopped is recorded as a miss. Then restore the previous collector image and manifest and recreate only `collector`, after the same restart checks. If only the new service is at fault, leave the collector alone. The page then says that its figures are out of date. **Keep `data/favorites`.** Starting the same version again resumes both ledgers. Deleting them would start a different experiment and lose the forward record.
+
+A release that changes the favorites rules cannot open these ledgers, and the service will refuse to start. The shared broker, fees, order book and practice reader are [part of those rules](../../src/kalshi_btc_lab/favorites/README.md#two-experiments). Before a release that touches them, either leave `favorites` on its current image or move to a new folder on purpose and keep the old one. Compare `rules` in `data/favorites/report/forward.json` with `python -c "from kalshi_btc_lab.favorites.rules import RULES; print(RULES)"` in the new image.
+
 ### Fair tests upgrade
 
 Under the application release lock, verify the practice source, image, existing account IDs, fresh quotes and empty orders and positions on both desks. Use the early part of a new round. Retain the previous public manifest and immutable collector and maker images. Preserve the original practice and fee ledgers and journals. No existing ledger migration is required.

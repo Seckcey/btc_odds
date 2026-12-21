@@ -89,4 +89,22 @@ Google's [billing documentation](https://ai.google.dev/gemini-api/docs/billing) 
 5. On eligible Mondays, each model may propose up to three structured ideas. Equal normalized recipes are grouped. Each proposer keeps credit. Review the mechanism, expected effect and requested extra data, then approve, park or reject with a matching reason. An unsupported extra needs a new protocol. Review history is retained. Approval recommends a catalog change for separate review. It starts no simulation.
 6. **Paper results · Pending** is intentional. This version has no automatic head-to-head future trading contest for model suggestions. Test an eligible suggestion as an independently registered paper hypothesis. Preserve equal slots, fixed future windows, matched fills and fees, a frozen non-AI benchmark and a separate allowance for repeated statistical testing. [Use the decision packet](research.md#hand-the-owner-a-decision-packet). Never call a useful explainer the most profitable model.
 
+## Evaluate Five-Minute Favorites
+
+The [Five-Minute Favorites](dashboard.md#five-minute-favorites--favorites) results are available to analysts as a **separate evidence pack**. The scheduled morning sheet is unchanged. Adding these figures to it would change the frozen prompt, restart every analyst's comparison history and use part of the monthly budget, so that needs its own review.
+
+1. Open **Five-minute favorites** and choose **Copy evidence pack** or **Download as text**. Both only prepare text. No provider is contacted and nothing is charged.
+2. Give the same pack to each analyst you want to compare, in a tool you already use. Whatever that tool costs is separate from this app and its budget.
+3. The pack contains the rules, six fixed questions, both experiments, all 20 combinations with their starting balance and any bankruptcy, coverage and reasons for lost games. It has simulated balances and leaves out market tickers, credentials, usernames and your ratings. Read it before sharing it outside your own accounts.
+4. Keep the `digest` and `made` time with each answer. Two answers can be compared only when their digests match. Check every quoted figure against the page.
+5. Treat an answer as commentary. It does not enter blind scoring, the idea queue, the ledger or the current study, and it cannot change a wallet.
+
+An operator can print the same pack inside the running analyst container, which mounts `favorites/report` read-only at `/input/favorites`. This also makes no provider call.
+
+```bash
+pc --profile analysts exec -T analysts python -m kalshi_btc_lab.favorites.evidence /input/favorites
+```
+
+The dashboard container has the same folder at `/data/favorites`, so this works there without the analyst profile.
+
 See [scoring](../../src/kalshi_btc_lab/analysts/scores.py), [idea validation](../../src/kalshi_btc_lab/analysts/ideas.py), [saved choices](../../src/kalshi_btc_lab/analysts/control.py) and [dispatch and reconciliation](../../src/kalshi_btc_lab/analysts/engine.py).

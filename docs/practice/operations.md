@@ -9,7 +9,8 @@ This guide uses the **independent** workspace and `pc` function from the launch 
 1. The collector discovers the current `KXBTC15M` market. It records public REST responses and, when configured and available, authenticated market-data WebSocket receipts. A receipt records **when the collector learned a fact**. A message can arrive after its exchange timestamp.
 2. The collector keeps the operational database, the original event tape, analytical exports and its own historical paper engine. The server in the same container answers the browser. The separate Practice readers consume mounted inputs and save their own simulations. They do not submit exchange orders.
 3. Quiet and Comparisons independently follow the same observations. Maker pairs its reconstructions to comparison activity. Fair tests use a frozen plan and separate ledger. Discovery replays sealed rounds, records exclusions and publishes one aggregate briefing. A submitted plan does not replace the automatic study.
-4. The optional analyst process reads the statistical briefing and the owner's saved controls. It alone receives hosted AI configuration. Its API requests can cost real money. The dashboard reads published reports and writes local settings and reviews. An analyst's text cannot change the mechanisms above.
+4. Favorites judges each new game live at five minutes before the close and replays older recorded games in a low-priority process. It has two ledgers of its own and reads only the receipts and the market state.
+5. The optional analyst process reads the statistical briefing and the owner's saved controls. It alone receives hosted AI configuration. Its API requests can cost real money. The dashboard reads published reports and writes local settings and reviews. An analyst's text cannot change the mechanisms above.
 
 ```mermaid
 flowchart LR
@@ -25,6 +26,8 @@ flowchart LR
   Q --> D[Discovery]
   T --> D
   F --> D
+  F --> E[Five-Minute Favorites]
+  E --> V
   D --> B[Statistical briefing]
   B --> A[Optional AI worker]
   C --> S[Owner controls]
@@ -53,6 +56,7 @@ The values below come from the [root manifest](../../compose.yaml). Memory, CPU 
 | `lab` | Fair tests and shared wallet, network disabled | 896m / 0.90 / 64 | `lab/report/status.json` age < 45 s |
 | `maker` | Fee experiment, network disabled | 384m / 0.60 / 64 | `maker/report/results.json` age < 90 s |
 | `discovery` | Background statistical research, network disabled | 768m / 0.50 / 48 | `discovery/report/brief.json` age < 100 s |
+| `favorites` | Five-Minute Favorites live test and history replay, network disabled | 768m / 0.75 / 48 | `favorites/report/forward.json` age < 45 s |
 | `analysts` | Optional `analysts` profile, dedicated egress network, no published port | 384m / 0.25 / 48 | `analysts/worker/report/index.json` age < 100 s |
 
 Health probes check the service or file modification time. A healthy worker can be publishing “waiting” while it lacks useful data. Confirm the **contents** of reports, not just the container color. The public reverse proxy is a separate service. An offline rehearsal needs neither that proxy nor the analyst profile.
@@ -119,6 +123,7 @@ All first-column paths below are relative to **`$RUN/data` on the host**. The sa
 | `lab/inbox/` | `plan.json`, optional `finish.json` and `submit.lock`. The web server writes requests here. Never synthesize a new plan by editing these files. |
 | `lab/` and `lab/report/` | Worker lock, one `<id>.sqlite3` per test, `status.json`, `recent.json`, then `<id>/plan.json`, `scores.json`, per-recipe and per-slot JSON histories under the report directory. |
 | `discovery/` | `research.db` with `cohorts` and `rounds`, `worker.lock`, optional operator `PAUSE` and `report/brief.json`. The container writes under `/research`. The [coverage report](quote-coverage.md) lives alongside the briefing in `report/rounds.json`. |
+| `favorites/` | `forward.db` and `history.db`, one ledger per experiment with `meta`, `games` and `entries`. Two lock files and an optional operator `PAUSE`. `report/` holds `forward.json`, `history.json` and one file per wallet in `forward/` and `history/`. The container writes under `/favorites`. The dashboard sees only the report at `/data/favorites`. |
 | `analysts/control/control.db` | The web server commits `changes`, `ratings`, `reveals` and `reviews`. The optional worker reads the controls at `/control`. |
 | `analysts/worker/` | `state/analysts.db` contains `meta`, `batches`, `jobs`, `attempts` and `proposals`. `report/index.json` and `report/day-YYYY-MM-DD.json` expose a bounded view. The writer retains a lock. The index lists at most 90 daily batches and 100 queued ideas. |
 
@@ -150,6 +155,7 @@ import time
 for name in ("quiet/results.json", "quiet-comparisons/report/results.json",
              "maker/report/results.json", "lab/report/status.json",
              "discovery/report/brief.json", "discovery/report/rounds.json",
+             "favorites/report/forward.json", "favorites/report/history.json",
              "analysts/worker/report/index.json"):
     p = Path("data") / name
     print(name, round(time.time() - p.stat().st_mtime, 1) if p.is_file() else "absent")
@@ -166,11 +172,14 @@ Ages are seconds. Compare them with the health thresholds above. Check measureme
 | Collector is healthy but nothing moves | Offline overlay, active market, source timestamps, sequence and fee evidence | Offline is expected in the tutorial. On a connected host check the authorized feed, network and local clock. Record gaps. |
 | Quiet or Comparisons is absent or old | Worker health, raw and state mounts, read permissions, lock holder | Restore the input path and the single owner. Wait for usable observations. Never enter invented fills. |
 | Discovery is waiting or yielding | `discovery/PAUSE`, both reader timestamps, storage, host load | Clear the cause. A reader outside −2 to +30 seconds of age delays work. At one-minute load ≥ 3.5 the worker yields. It also pauses at 1,790,000,000 bytes in `research.db` or below 2 GiB free. A replay over ten minutes can be excluded. |
+| Favorites restarts or never reports | Owner of `data/favorites` and its `report` folder, free space, one running copy, a message that the ledger was created under other rules | Correct the ownership of the new folder. Shared broker, fee, order book and reader code count as rules, so an unrelated release can cause this. Restore the previous image, or keep the old folder and point a new one at the new rules. Never delete or edit a ledger to make it start. |
+| Favorites history is waiting or yielding | `favorites/PAUSE`, host load ≥ 3.5, free space under 2 GiB, a game still settling or being sealed | Clear the cause. It pauses around every cutoff so the live test comes first. A game without a result, settlement time or complete recording is decided a day after it closed. An imported market never waits. |
+| Favorites counts many lost games | The reasons under **Which games are counted?** | Compare them with [quote coverage](quote-coverage.md). Missing BRTI, targets or books come from the recording. "Nothing proves that the order book feed was still running" means the updates stopped or skipped a number around the cutoff. A quiet market alone does not cause it. Never fill anything in. |
 | Fair test conflicts or waits | Current and pending IDs, rules hash, heartbeat, end and unresolved settlements | Refresh the test list. Let previous work reconcile. Use **Finish** for the active plan. Preserve inbox and ledger together. |
 | Analysts are on with no new briefing | Worker profile, master switch, report age, local schedule, key and allowance | Consult [analyst states](analysts.md). Resolve missing credit with the provider or turn those analysts off. Never retry an uncertain billed call by deleting an attempt. |
 | A result changed after restoring | Revision, image ID, input hashes, clock, overlays, incomplete journals | Stop the restored writer. Compare against the preserved snapshot and original versions. Keep divergences in the log. |
 
-An authorized operator can pause **Discovery only** by creating `$RUN/data/discovery/PAUSE` and resume by removing only their own marker. The marker leaves earlier results intact. It does not pause collection, Fair tests or existing analyst settings. **Pause all calls** in Settings controls the hosted analysts. Treat each action separately.
+An authorized operator can pause **Discovery only** by creating `$RUN/data/discovery/PAUSE` and resume by removing only their own marker. The marker leaves earlier results intact. It does not pause collection, Fair tests or existing analyst settings. In the same way `$RUN/data/favorites/PAUSE` pauses only the Favorites history replay. The live Favorites test keeps running. Stopping the `favorites` service stops both, and every cutoff it misses is recorded as a miss. **Pause all calls** in Settings controls the hosted analysts. Treat each action separately.
 
 ## Backup and restore
 
@@ -228,7 +237,7 @@ A database check verifies structure. Also compare the last study and Fair test I
 
 ### Start again safely
 
-- **Resume the original** after a successful backup with `pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery`. Restore the optional worker separately only if it was intended to run and its current cost history is intact. Check freshness and newly sealed observations before using the interval.
+- **Resume the original** after a successful backup with `pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites`. Restore the optional worker separately only if it was intended to run and its current cost history is intact. Check freshness and newly sealed observations before using the interval.
 - **Exercise the restore** using another isolated workspace pinned to the archived source and image. Point its data root to the verified copy only. Use fresh, private owner access and the offline overlay. Retain that project's own names and paths. Leave analyst egress off. Do not run the tutorial's mutating smoke plan against restored history. Confirm the same records through read-only views. Stop the verifier before considering a cutover.
 - **Recover a failed host** by keeping the prior writer offline and preserving its files. Reconcile any events, reviews, orders, charges or outstanding reservations newer than the backup. A restored spending ledger can understate current usage and a stale worker may repeat requests. When reconciled, bind the verified data to one replacement project with its own approved credentials. Restore network access only for the intended collection and analyst services.
 - **Retire a temporary project** with `pc --profile analysts down` after recording evidence. This removes that project's containers and networks. It preserves bind-mounted data and local images. Verify by project label. Never prune the host to retire an instance.

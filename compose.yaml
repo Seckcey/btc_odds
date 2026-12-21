@@ -20,6 +20,8 @@ services:
       - /tmp:rw,noexec,nosuid,size=16m
     volumes:
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/input/discovery:ro
+      # Paper aggregates for a manual evidence pack. No scheduled request reads this folder.
+      - ${KALSHI_DATA_ROOT:-./var/data}/favorites/report:/input/favorites:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/control:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker:/analysts
       - ${KALSHI_ANALYST_SETUP:-/srv/kalshi-btc-lab/analyst-setup}:/run/analysts:ro
@@ -61,6 +63,41 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+
+  # Five-Minute Favorites. Starts its forward paper test by itself and replays the recorded games beside it.
+  favorites:
+    image: kalshi-btc-lab:0.1.0
+    command: ["python", "-m", "kalshi_btc_lab.favorites.worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    depends_on:
+      collector:
+        condition: service_healthy
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/raw:/input/raw:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/state:/input/state:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/favorites:/favorites
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 0.75
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/favorites/report/forward.json').st_mtime < 45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options:
@@ -229,6 +266,7 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/maker/report:/data/maker:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/report:/data/lab:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/favorites/report:/data/favorites:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker/report:/data/analysts:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/data/analysts-control
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/inbox:/data/lab-inbox

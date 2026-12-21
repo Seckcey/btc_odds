@@ -36,13 +36,27 @@ Both practice Compose files define `discovery`. Precreate a private `discovery/r
 - The optional [analysts](#optional-analysts) use a separate service. Nothing above depends on it.
 - Run `python -m pytest tests/test_discovery.py tests/test_feed_quality.py tests/test_feed_rotation.py tests/test_quiet_feed.py tests/test_collector_archive.py` and the [full Practice suite](docs/practice/maintenance.md#full-practice-suite) with locked dependencies in a synthetic Python 3.12 environment. The browser fixture runs `tests/lab_preview.py` with `tests/research_browser.cjs` on isolated loopback. No real data belongs in tests or code reviews.
 
+## Five-Minute Favorites
+
+This is a separate, fixed experiment with its own `favorites` service, folder and wallets. It shares no plan, wallet, verdict or statistical budget with the automatic study above. A result here never becomes a challenger.
+
+- **Question.** Does it pay to back the side that BRTI favors exactly 300 seconds before the close and hold to the official result? Twenty wallets cover four minimum gaps and five shares of available cash.
+- **As of the cutoff.** The signal uses the newest BRTI tick whose source time and receipt time are both at or before the cutoff and at most three seconds old. The price to beat and the order book must also have been received by then. A frame received at the cutoff counts. A later one can only fill the order, which arrives 250 ms after the cutoff.
+- **A quiet book is not a dead feed.** An unchanged book stays valid. It is used only if the next update follows on the same connection with the next sequence number, delivered within 1.5 seconds and received within five seconds of the cutoff. That update proves continuity and its prices are ignored. A disconnected, cut-off or delayed recording is a counted miss, never a fill.
+- **Two samples.** History replays every recorded market that opened before the frozen boundary, in order. It was recorded before the rules were chosen, so it is exploratory. Forward judges each game live from the first full quarter hour after the first start. A missed cutoff is recorded as a miss and never filled in later.
+- **Coverage.** Each game is evaluated, unpriced or excluded with a counted reason. Quarter hours without a market record count as missing. History needs raw BRTI, a price to beat recorded in time and an official settlement time. A qualifying game also needs a complete WebSocket book. Older imported packages have none of these recordings and are excluded at once. A result without a usable settlement time is counted apart from a missing result. The close never stands in for that time, because it would release winnings too early. Nothing is estimated to fill a gap.
+- **Reading it.** All 20 wallets see the same games, so they are not independent. There is no significance test and no automatic verdict. Thirty settled games is a display threshold, not proof. Write down which combination you expect to win before the forward sample grows, and judge it only on forward games after that.
+- **Changing a rule.** The worker refuses to open wallets that belong to other rules. The shared broker, fees, order book and practice reader count as rules here. Keep the old folder and start a new one.
+
+The [design, ledger and limits](src/kalshi_btc_lab/favorites/README.md) are documented beside the code. The scheduled analysts below do not receive this experiment. The owner can [hand over a separate evidence pack](docs/practice/analysts.md#evaluate-five-minute-favorites).
+
 ## Optional analysts
 
 The signed-in owner can select each analyst in **Settings** (`/#settings`) or **Research → Analysts**. The two views use the same saved choices. **Pause all calls** preserves the individual selections. A new, unconfigured installation has no individual analysts selected. Returning installations preserve the control log. The owner views require sign-in. The statistical worker runs independently and never consumes analyst output.
 
 ### What leaves the machine
 
-The only market evidence read by the `analysts` service comes from `brief.json`. The service also reads its own setup, ledger and the owner controls. Around 7:05 AM Pacific it freezes one fact sheet. Every request contains the following.
+The only market evidence used by the `analysts` service comes from `brief.json`. The container also mounts the [Five-Minute Favorites](#five-minute-favorites) report folder read-only for a manual evidence pack. The worker never opens it, and no request contains it. The service also reads its own setup, ledger and the owner controls. Around 7:05 AM Pacific it freezes one fact sheet. Every request contains the following.
 
 - The fact sheet. It holds counts, rounded paper results with the previous sheet's values, the study number, the study stage, the first 12 characters of the protocol hash, codes for this verdict and the last finished one, and three times. Those are when the figures were computed, how far the reader checks reach and when the previous sheet was computed.
 - Fixed instructions and an answer format. They describe the lab, its test rules and the allowed codes.

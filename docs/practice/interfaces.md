@@ -93,7 +93,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   --latency-ms 250 --depth-haircut 1.0 --eval-interval-ms 250 --output /output/replay.json
 ```
 
-The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `feed_quality` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
+The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `feed_quality`, `favorites.worker` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
 
 ## Authentication and HTTP reads
 
@@ -115,6 +115,9 @@ The worker entry points run as Python modules under `kalshi_btc_lab`. Compose su
 | `/api/practice/maker` | Pair summaries and queue sensitivity. Missing output becomes an empty offline response. |
 | `/api/practice/research` | Atomic statistical briefing. Missing file returns 503. Read only. |
 | `/api/practice/research/rounds` | [Quote coverage](quote-coverage.md) for closed games. Read-only summary with one entry per failed round. No parameters, raw price frames, account results or changes to the study. |
+| `/api/practice/favorites` | [Five-Minute Favorites](dashboard.md#five-minute-favorites--favorites). `history` and `forward` are separate objects with `online`, `state`, `coverage` and 20 `recipes`. Either is null before its first report or when its file is damaged. Also returns `protocol`, `reasons` and the display threshold `minimum`. |
+| `/api/practice/favorites/<history\|forward>/<recipe>` | Balance line and the newest 200 opportunities for a key such as `gap200_pct25`. An unknown experiment or key returns 404. A missing report returns 503. |
+| `/api/practice/favorites/evidence` | Plain text [evidence pack](analysts.md#evaluate-five-minute-favorites) with aggregates from both experiments. Contacts no provider. Returns 503 before any report exists. |
 | `/api/practice/lab/status` | Current run ID, saved runs, rules hash, catalog, closure state and current balances/reservations when a plan exists |
 | `/api/practice/lab/recent` | Recent totals for the original recipe list |
 | `/api/practice/lab/<run>/<name>` | Use a 24-character lowercase hex run ID with `scores`, a recipe key or `slot1` through `slot4`. Older catalog keys are validated against saved scores. Unknown route names return 404. An accepted name with no published file returns 503. |
