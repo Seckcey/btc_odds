@@ -56,6 +56,10 @@ const PracticeCompare = (() => {
       " · both lost " + lost + " times · worst combined loss " + dollars(worst / 10000) +
       ". Frequent agreement means both can lose together.</p>";
   }
+  function fixedDifference(value, digits) {
+    const text = value.toFixed(digits);
+    return Number(text) === 0 ? (0).toFixed(digits) : text;
+  }
   function actual(e) {
     if (!e || !clean(e)) return "No reliable match. Pick a completed, well-recorded practice round.";
     const live = el("side").value, bought = live !== "skip", practice = e.state === "closed";
@@ -65,12 +69,12 @@ const PracticeCompare = (() => {
       sign(result - Number(e.net || 0)) + ". Fee difference " + sign(fee - Number(e.fee || 0)) + "."];
     if (bought !== practice) lines.push(bought ? "Only the real desk bought." : "Only practice bought.");
     else if (bought) lines.push((live === e.side ? "Both picked " + direction(live) : "Different sides") +
-      ". Real minus practice, " + (Number(el("qty").value)-Number(e.qty)).toFixed(2) + " contracts and " +
-      (Number(el("price").value)-Number(e.price)*100).toFixed(3) + "¢ per contract.");
+      ". Real minus practice, " + fixedDifference(Number(el("qty").value)-Number(e.qty), 2) + " contracts and " +
+      fixedDifference(Number(el("price").value)-Number(e.price)*100, 3) + "¢ per contract.");
     if (bought && el("time").value) {
       const when = new Date(el("time").value).getTime(), end = Date.parse(e.end);
       if (!Number.isFinite(when) || when >= end || when < end-900000) return "That order time falls outside the selected round.";
-      if (e.at) lines.push("Real order time minus practice " + ((when - Date.parse(e.at))/1000).toFixed(2) + " seconds.");
+      if (e.at) lines.push("Real order time minus practice " + fixedDifference((when - Date.parse(e.at))/1000, 2) + " seconds.");
     }
     return lines.join(" ");
   }

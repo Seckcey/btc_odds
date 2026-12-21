@@ -44,18 +44,18 @@ const assert = require("node:assert/strict");
       await gate;
       await route.continue();
     },{times:1});
-    let delayed = false;
+    let showRun = false;
     await page.route("**/api/practice/lab/status", async route => {
       const response = await route.fetch();
       const json = await response.json();
-      if (json.id && !delayed) {
-        delayed = true;
+      if (json.id && !showRun) {
         await route.fulfill({response,json:{...json,id:null,finished:true,runs:[]}});
       } else await route.fulfill({response});
     });
     await q("submit").click();
     await page.waitForFunction(()=>document.querySelector("#lab-status").textContent.includes("Waiting for the lab"));
     assert(await q("new").isDisabled());
+    showRun = true;
     await Promise.race([loading,page.waitForTimeout(7500).then(()=>{throw Error("scores timeout");})]);
     assert(await q("finish").evaluate(button => button.hidden));
     releaseScores();
@@ -119,12 +119,13 @@ const assert = require("node:assert/strict");
     await q("side").selectOption("yes");
     assert.equal(await q("fees").getAttribute("min"),"0");
     await q("qty").fill("2");
-    await q("price").fill("91");
+    await q("price").fill("93.1");
     await q("fees").fill("0.02");
     await q("net").fill("0.17");
     await q("verified").check();
     await q("actual").locator("[type=submit]").click();
     assert((await q("diff").textContent()).includes("-$0.02"));
+    assert((await q("diff").textContent()).includes("and 0.000¢ per contract"));
     await page.locator('[data-pane="pair"]').click();
     await page.route("**/api/practice/lab/*/goal_3", route=>route.fulfill({status:503,json:{error:"Test outage"}}),{times:1});
     await q("left").selectOption("goal_3");

@@ -3,11 +3,12 @@ const PracticeResults = (() => {
   "use strict";
   const el = id => document.getElementById("lab-" + id);
   const esc = x => String(x).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-  const dollars = x => x == null || !Number.isFinite(+x) ? "—" :
-    Number(x).toLocaleString("en-US", {style:"currency", currency:"USD", maximumFractionDigits:Math.abs(x) > 0 && Math.abs(x) < .01 ? 4 : 2});
-  const sign = x => (x > 0 ? "+" : "") + dollars(x);
+  const displayAmount = x => x == null || !Number.isFinite(+x) ? null : Math.abs(x) < .00005 ? 0 : +x;
+  const dollars = x => displayAmount(x) == null ? "—" :
+    displayAmount(x).toLocaleString("en-US", {style:"currency", currency:"USD", maximumFractionDigits:Math.abs(x) > 0 && Math.abs(x) < .01 ? 4 : 2});
+  const sign = x => (displayAmount(x) > 0 ? "+" : "") + dollars(x);
   const stamp = s => s ? new Date(s).toLocaleString("en-US", {month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",timeZoneName:"short"}) : "—";
-  const gain = x => '<strong class="' + (x > 0 ? "lab-up" : x < 0 ? "lab-down" : "") + '">' + sign(x) + '</strong>';
+  const gain = x => '<strong class="' + (displayAmount(x) > 0 ? "lab-up" : displayAmount(x) < 0 ? "lab-down" : "") + '">' + sign(x) + '</strong>';
   const direction = s => s === "yes" ? "Up" : s === "no" ? "Down" : "No buy";
   // Sum in the paper broker's $0.0001 units so exact ties stay neutral.
   const units = amount => Math.round(Number(amount) * 10000) || 0;

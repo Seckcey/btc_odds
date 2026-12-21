@@ -24,7 +24,7 @@ def fake(home, plan):
                 if j < 3 and account.key in (plan["baseline"], plan["challenger"]):
                     net = (".30", "-.10", "-.20")[j] if account.key == plan["baseline"] else "0"
                 run.events[account.key][f"practice-{j}"] = dict(end=utc_iso(stamp), state="closed",
-                    side="yes", qty="3", cost="2.81", fee=".03", price=".92", limit=".92",
+                    side="yes", qty="3", cost="2.81", fee=".03", price=".931", limit=".931",
                     filled=utc_iso(stamp-timedelta(minutes=5)), received=format((281 + round(float(net) * 100)) / 100, ".2f"), reason="market_settlement",
                     at=utc_iso(stamp-timedelta(minutes=5)), closed=utc_iso(stamp), net=net,gap=False)
         run.publish(end, False, end, end)
