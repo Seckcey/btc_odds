@@ -590,8 +590,7 @@ def test_public_login_and_controls(desk):
     base = "https://" + HOST
     app = create_app(desk, public=True)
     c = app.test_client()
-    assert c.get("/signin", base_url=base).status_code == 403
-    c.environ_base["HTTP_X_FORWARDED_PROTO"] = "https"
+    assert c.get("/signin", base_url="http://" + HOST).status_code == 403
     def post(path, **form):
         with c.session_transaction(base_url=base) as state:
             csrf = state["csrf"]

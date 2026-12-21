@@ -58,7 +58,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
     def protect():
         if request.host != host:
             abort(403)
-        if public and request.headers.get("X-Forwarded-Proto") != "https":
+        if public and not request.is_secure:
             abort(403)
         if public and session.get("owner") and not public_login.active(session.get("owner")):
             session.clear()
@@ -278,7 +278,8 @@ def main():
         if os.environ.get("APEX_PUBLIC") == "1":
             remote = create_app(desk, astra_root=root, public=True)
             threading.Thread(target=serve, args=(remote,), daemon=True, name="public-desk",
-                             kwargs=dict(host="0.0.0.0", port=8001, max_request_body_size=32768)).start()
+                             kwargs=dict(host="0.0.0.0", port=8001, max_request_body_size=32768,
+                                         trusted_proxy="*", trusted_proxy_headers={"x-forwarded-proto"})).start()
         serve(create_app(desk,astra_root=root), host="0.0.0.0", port=8000, max_request_body_size=32768)
 
 
