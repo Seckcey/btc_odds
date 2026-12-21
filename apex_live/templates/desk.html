@@ -27,13 +27,18 @@
 <main>
 {% if error %}<p class="warn" role="alert">{{ error }}</p>{% endif %}
 {% if not s %}
-<section class="login"><small>Private access</small>
+<section class="login">{% if public %}
+<small>Apex Live</small><h1>Sign in to trade</h1>
+<form method="post">{{ csrf() }}
+<label>Username<input name="username" autocomplete="username" required autofocus></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+{% else %}<small>Private access</small>
 {% if astra_demo %}<h1>Open the Astra simulation</h1>
 <p>Use the lab code. All trades and chat replies here are simulated.</p>
 {% else %}<h1>Sign in to trade</h1>
 <p>Enter the five-minute code from Open Apex Live only at <b>127.0.0.1:14516</b>.</p>{% endif %}
 <form method="post">{{ csrf() }}<label>One-time code<input name="code" type="password" autocomplete="one-time-code" required autofocus></label>
-<button class="start">Sign in</button></form></section>
+{% endif %}<button class="start">Sign in</button></form></section>
 {% else %}
 <div class="between"><h1>Bitcoin trading desk</h1><span id="sync" role="status">Checking connection</span></div>
 <div id="today">{% include 'tile.html' %}</div>
@@ -44,7 +49,8 @@
 <a href="https://kalshi.com/portfolio" target="_blank" rel="noreferrer">Kalshi portfolio ↗</a>
 <a href="https://kalshi.com/account/banking" target="_blank" rel="noreferrer">Transfers ↗</a>
 {% if s.connected %}{{ action("refresh","Check balance") }}{% endif %}</div></div>
-{% if not s.connected %}
+{% if not s.connected and public %}<p>Connect your Kalshi key using the private launcher.</p>
+{% elif not s.connected %}
 <p>Use a separate <a href="https://kalshi.com/account/profile" target="_blank" rel="noreferrer">Kalshi key</a> with read and trade access. The key can trade beyond your allocations. It is saved unencrypted in a private folder on this server.</p>
 <form method="post" class="row" enctype="multipart/form-data">{{ csrf() }}
 <label>Kalshi key ID<input name="key_id" required autocomplete="off" spellcheck="false"></label>

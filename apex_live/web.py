@@ -1,4 +1,4 @@
-"""Private dashboard, available through the operator's SSH tunnel only."""
+"""One desk with separate private and optional Cloudflare sign-ins."""
 
 from werkzeug.exceptions import HTTPException
 
@@ -24,10 +24,11 @@ from .desk import Desk, FeedUnavailable
 from .recipes import ALL, RECIPES, describe
 from .exchange import Review
 from .login import HOME, PORT
+from .public_login import PublicLogin, HOST
 from .picks import recipe_picks
 
 
-def create_app(desk, *, astra_demo=None, astra_root=None):
+def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
     app = Flask(__name__)
     if astra_demo is not None and astra_root is not None:
         raise ValueError("Choose one desk mode")
@@ -41,15 +42,26 @@ def create_app(desk, *, astra_demo=None, astra_root=None):
         SESSION_COOKIE_SAMESITE="Strict",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     )
-    origin = f"http://127.0.0.1:{PORT}"
+    public_login = PublicLogin(desk.home) if public else None
+    app.jinja_env.globals.update(public=public)
+    host = HOST if public else f"127.0.0.1:{PORT}"
+    origin = f"https://{host}" if public else f"http://{host}"
+    if public:
+        app.config.update(SESSION_COOKIE_NAME="__Host-aplive", SESSION_COOKIE_SECURE=True,
+                          SESSION_REFRESH_EACH_REQUEST=False)
+
     if directory is not None:
         from .astra_panel import register_panel
         register_panel(app, directory)
 
     @app.before_request
     def protect():
-        if request.host != f"127.0.0.1:{PORT}":
+        if request.host != host:
             abort(403)
+        if public and not request.is_secure:
+            abort(403)
+        if public and session.get("owner") and not public_login.active(session.get("owner")):
+            session.clear()
         if request.method == "POST":
             if request.headers.get("Origin") != origin or not session.get("csrf"):
                 abort(403)
@@ -75,6 +87,14 @@ def create_app(desk, *, astra_demo=None, astra_root=None):
     def signin():
         session.setdefault("csrf", secrets.token_hex(24))
         if request.method == "POST":
+            if public:
+                owner = public_login.authenticate(request.form.get("username", ""), request.form.get("password", ""))
+                if owner:
+                    session.clear()
+                    session.permanent = True
+                    session.update(owner=owner, csrf=secrets.token_hex(24))
+                    return redirect("/")
+                return render_template("desk.html", error="Sign-in failed. Check your credentials or try again later."), 403
             path = desk.home / "pairing"
             with desk.lock:
                 if path.is_file():
@@ -152,8 +172,12 @@ def create_app(desk, *, astra_demo=None, astra_root=None):
         if request.method == "POST":
             action = request.form.get("action")
             if action == "logout":
+                if public:
+                    public_login.revoke(session["owner"])
                 session.clear()
                 return redirect("/signin")
+            if public and action == "connect":
+                abort(403)
             if astra_demo is not None:
                 abort(403)
             try:
@@ -251,6 +275,11 @@ def main():
         if root is not None:
             from .astra_publisher import publish
             threading.Thread(target=publish, args=(desk,root), name="astra-publisher",daemon=True).start()
+        if os.environ.get("APEX_PUBLIC") == "1":
+            remote = create_app(desk, astra_root=root, public=True)
+            threading.Thread(target=serve, args=(remote,), daemon=True, name="public-desk",
+                             kwargs=dict(host="0.0.0.0", port=8001, max_request_body_size=32768,
+                                         trusted_proxy="*", trusted_proxy_headers={"x-forwarded-proto"})).start()
         serve(create_app(desk,astra_root=root), host="0.0.0.0", port=8000, max_request_body_size=32768)
 
 
