@@ -139,12 +139,14 @@
       el("empty").hidden = !!status.runs.length;
       const id = el("archive").value, live = id === status.id && !status.finished;
       el("finish").hidden = !live || !fresh || status.stopping || !status.can_finish;
-      const scheduled = live && status.serverTime < Date.parse(status.runs.find(r => r.id === id)?.start);
+      const selectedRun = status.runs.find(r => r.id === id);
+      const scheduled = live && status.serverTime < Date.parse(selectedRun?.start);
       const action = scheduled ? "Cancel scheduled test" : "Finish after this round";
       if (el("finish").hidden || el("finish").textContent !== action) el("confirm").hidden = true;
       el("finish").textContent = action;
       el("end-note").textContent = scheduled ? "Cancel before the first round? The saved test will have no trades." :
-        "Ending early gives up the challenge verdict. History stays saved and open trades still settle.";
+        selectedRun?.days === 1 ? "Ending early leaves less than 24 hours for rankings. History stays saved and open trades still settle." :
+        "Tests ended early receive no challenge verdict. History stays saved and open trades still settle.";
       el("end").textContent = scheduled ? "Cancel scheduled test" : "End this practice test";
       el("continue").textContent = scheduled ? "Keep scheduled test" : "Keep testing";
       const priceAge = status.serverTime-Date.parse(status.quote);

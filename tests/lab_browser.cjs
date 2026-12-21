@@ -116,9 +116,17 @@ const assert = require("node:assert/strict");
     assert.equal(await q("net").inputValue(),"");
     assert.equal(await q("side").inputValue(),"skip");
     await q("finish").click();
-    assert((await q("end-note").textContent()).includes("gives up the challenge verdict"));
+    const endNote = await q("end-note").textContent();
+    assert(endNote.includes("less than 24 hours") && !endNote.includes("verdict"));
     await q("continue").click();
     assert(await q("confirm").isHidden());
+    await page.route("**/api/practice/lab/status", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.runs[0].days = 7;
+      await route.fulfill({response,json});
+    });
+    await page.waitForFunction(()=>document.querySelector("#lab-end-note").textContent.includes("receive no challenge verdict"));
     await page.locator('a[href="#recipes"]').first().click();
     assert(await page.locator("#quiet-sort").isVisible());
     await page.evaluate(() => {
