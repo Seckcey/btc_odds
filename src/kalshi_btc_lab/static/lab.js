@@ -69,7 +69,7 @@
       cap:el("cap").value ? Number(el("cap").value).toFixed(2) : null,days:+el("days").value,
       baseline:el("base").value,challenger:el("challenger").value,slots};
   }
-  async function submit(data) {
+  async function submit(data, start) {
     if (saving) return;
     saving = true;
     el("end").disabled = true;
@@ -85,7 +85,7 @@
       if (data.finish) el("message").dataset.finishing="yes";
       el("new").disabled = true;
       el("message").textContent = data.finish ?
-        (plan.end === board.plan.start ? "Scheduled test cancelled." : "Ending after this round. Waiting for open trades to settle.") :
+        (plan.end === start ? "Scheduled test cancelled." : "Ending after this round. Waiting for open trades to settle.") :
         "Practice test saved. First round starts "+stamp(plan.start)+".";
       await refresh();
     } catch (err) {
@@ -138,8 +138,9 @@
       if (el("new").disabled && !saving) setPlan(false);
       el("empty").hidden = !!status.runs.length;
       const id = el("archive").value, live = id === status.id && !status.finished;
-      el("finish").hidden = !live || !fresh || status.stopping || !status.can_finish;
       const selectedRun = status.runs.find(r => r.id === id);
+      const canFinish = live && selectedRun && fresh && !status.stopping && status.can_finish;
+      if (!canFinish || board?.plan.id !== id) el("finish").hidden = true;
       const scheduled = live && status.serverTime < Date.parse(selectedRun?.start);
       const action = scheduled ? "Cancel scheduled test" : "Finish after this round";
       if (el("finish").hidden || el("finish").textContent !== action) el("confirm").hidden = true;
@@ -154,22 +155,24 @@
         !status.id ? "Ready for your first test." : status.finished ? "Test saved. You can start a new one." :
         status.stopping ? (scheduled ? "Cancelling scheduled test." : "Finishing early. Open positions still settle.") :
         !live ? "Viewing an older test. Your latest test is still running." :
-        status.serverTime < Date.parse(status.runs[0].start) ? "Starts "+stamp(status.runs[0].start)+"." :
-        status.serverTime >= Date.parse(status.runs[0].end) ? "Waiting for remaining trades to settle." :
+        status.serverTime < Date.parse(selectedRun?.start) ? "Starts "+stamp(selectedRun.start)+"." :
+        status.serverTime >= Date.parse(selectedRun?.end) ? "Waiting for remaining trades to settle." :
         status.quote && priceAge >= -1000 && priceAge < 6000 ? "Receiving practice prices · "+stamp(status.quote) :
         "Waiting for fresh prices or settlement. Last check "+stamp(status.at)+".";
-      if (!id) { el("run").hidden=true; return; }
+      if (!id || !selectedRun) { el("run").hidden=true; return; }
       const current = fresh && live ? status.current : null;
       if (board?.plan.id !== id || (id === status.id && (status.updated !== board.updated || status.finished !== board.finished))) {
         const next = await load("/"+id+"/scores");
         if (el("archive").value === id) showBoard(next,current);
       } else {
+        el("run").hidden = false;
         summary(board,current);
         if (refreshDetails.retry) refreshDetails(true);
       }
+      el("finish").hidden = !canFinish || el("archive").value !== id || board?.plan.id !== id || board.finished;
     } catch {
       el("new").disabled = true;
-      el("finish").hidden = true;
+      el("finish").hidden = el("confirm").hidden = true;
       el("status").textContent = "Lab report unavailable. Any numbers shown are older. Retrying in 5 seconds.";
     } finally {
       busy = false;
@@ -183,9 +186,15 @@
   el("split").onclick = () => splits(true);
   el("plan").onsubmit = e => {e.preventDefault();submit(form());};
   el("finish").onclick = () => { el("confirm").hidden=false; };
-  el("end").onclick = () => submit({finish:board.plan.id});
+  el("end").onclick = () => {
+    const id = el("archive").value;
+    const run = status?.runs.find(r => r.id === id);
+    if (run && !el("finish").hidden && id === status.id && id === board?.plan.id) {
+      submit({finish:id}, run.start);
+    }
+  };
   el("continue").onclick = () => { el("confirm").hidden=true; };
-  el("archive").onchange = () => {el("confirm").hidden=true; el("message").textContent=""; refresh();};
+  el("archive").onchange = () => {el("run").hidden=el("finish").hidden=el("confirm").hidden=true; el("message").textContent=""; refresh();};
   for (const id of ["sort","group","filter"]) el(id).onchange = () => table(board);
   el("table").onclick = e => {
     const key = e.target.closest("button")?.dataset.key;

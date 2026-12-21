@@ -36,7 +36,18 @@ const assert = require("node:assert/strict");
       await page.setViewportSize({width,height:900});
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"form overflow "+width);
     }
+    let releaseScores, started;
+    const gate = new Promise(resolve=>{ releaseScores=resolve; });
+    const loading = new Promise(resolve=>{ started=resolve; });
+    await page.route("**/api/practice/lab/*/scores",async route=>{
+      started();
+      await gate;
+      await route.continue();
+    },{times:1});
     await q("submit").click();
+    await Promise.race([loading,page.waitForTimeout(7500).then(()=>{throw Error("scores timeout");})]);
+    assert(await q("finish").isHidden());
+    releaseScores();
     await q("table").locator("tbody tr").first().waitFor();
     assert.equal(await q("table").locator("tbody tr").count(),37);
     assert((await q("archive").locator("option:checked").textContent()).endsWith("1 day"));
@@ -139,8 +150,8 @@ const assert = require("node:assert/strict");
       b.rounds = 96;
       b.plan.days = 1;
       b.actual_end = b.plan.end = "2026-10-02T00:00:00Z";
-      for(const finished of [true,false]) {
-        PracticeResults.summary({...b,finished},null);
+      for(const finished of [true,false]) for(const actual_end of [b.plan.end,"2026-10-01T10:00:00Z"]) {
+        PracticeResults.summary({...b,finished,actual_end},null);
         if(!document.getElementById("lab-summary").textContent.includes("rankings only, no verdict")) throw Error("one-day verdict");
       }
     });

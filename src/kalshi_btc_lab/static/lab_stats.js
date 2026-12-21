@@ -98,8 +98,9 @@ const PracticeResults = (() => {
     const enough = b.finished && !b.interrupted && !early && c.known >= b.rounds * .9 && c.known && p.days >= 7 &&
       (c.both || 0) + (c.left || 0) >= 50 && (c.both || 0) + (c.right || 0) >= 50;
     const verdict = b.interrupted ? "Interrupted · no verdict" :
-      early ? (b.actual_end === p.start ? "Cancelled · no verdict" : b.finished ? "Ended early · no verdict" : "Ending early · no verdict") :
+      b.actual_end === p.start ? "Cancelled · no verdict" :
       p.days === 1 ? "One-day test · rankings only, no verdict" :
+      early ? (b.finished ? "Ended early · no verdict" : "Ending early · no verdict") :
       b.groups[p.baseline] === b.groups[p.challenger] ? "Same normalized rules" :
       !enough ? (b.finished ? "Insufficient evidence" : "Too early or incomplete") : +c.delta > 0 ? "Challenger ahead" : +c.delta < 0 ? "Current recipe ahead" : "Tied";
     el("summary").innerHTML = metric("Each solo copy", dollars(p.budget), p.size + " contracts per buy") +
