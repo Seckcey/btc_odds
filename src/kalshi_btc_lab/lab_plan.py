@@ -21,12 +21,20 @@ STRESS = {"half", "slow"}
 
 # Freeze the simulator as well as the source recipes. A restart must never
 # reopen a different wallet or score one challenge under two sets of rules.
+RULE_MODULES = (
+    "lab_plan", "lab_accounts", "lab_worker", "lab_results", "quiet", "quiet_trials",
+    "quiet_worker", "quiet_trial_worker", "walk_forward", "paper_broker", "economics",
+    "features", "orderbook", "storage", "models", "time_utils", "coordinator",
+    "practice_health", "replay", "fair_value", "analytics", "config",
+)
+
+
 def rules_digest():
     digest = hashlib.sha256(b"ioc-lab-v2")
     for recipe in ALL.values():
         digest.update(recipe.experiment_id.encode())
-    for module in ("lab_plan", "lab_accounts", "lab_worker", "lab_results", "quiet", "quiet_trials",
-                   "quiet_worker", "quiet_trial_worker", "walk_forward", "paper_broker", "economics"):
+    for module in RULE_MODULES:
+        digest.update(module.encode())
         digest.update(Path(__file__).with_name(module + ".py").read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()
 

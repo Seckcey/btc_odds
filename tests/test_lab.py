@@ -373,6 +373,31 @@ def test_last_round_finish_is_a_clear_conflict(tmp_path):
     assert not (tmp_path/"finish.json").exists()
 
 
+def test_frozen_simulation_covers_local_dependencies():
+    import ast
+    from pathlib import Path
+    from kalshi_btc_lab import lab_plan
+    for module in lab_plan.RULE_MODULES:
+        path = Path(lab_plan.__file__).with_name(module + ".py")
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.ImportFrom) and node.level and node.module:
+                assert node.module in lab_plan.RULE_MODULES, (module, node.module)
+
+
+@pytest.mark.parametrize("cash,cap,reason", [("1","7","cash"), ("40","2","cap")])
+def test_busy_slot_still_checks_budget(tmp_path, cash, cap, reason):
+    (tmp_path / "report").mkdir()
+    slots = [dict(key="settle", cash="40", size=1), dict(key="goal_3", cash=cash, size=5)]
+    plan = freeze(dict(PLAN, slots=slots, cap=cap), OPEN-timedelta(seconds=30))
+    with closing(Session(tmp_path, plan, OPEN)) as s:
+        r = TrialRound(MARKET, s.accounts, started_at=OPEN)
+        warm(r)
+        send(r, 181.25)
+        assert not r.failed
+        assert s.accounts[-2].event(T)["state"] == "pending"
+        assert s.accounts[-1].event(T)["state"] == reason
+
+
 def test_busy_requires_reachable_target(tmp_path):
     (tmp_path / "report").mkdir()
     plan = freeze(dict(PLAN,slots=[dict(key=k,cash="40",size=5) for k in ("settle","goal_7")]),OPEN-timedelta(seconds=30))

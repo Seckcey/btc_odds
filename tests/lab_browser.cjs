@@ -50,8 +50,17 @@ const assert = require("node:assert/strict");
           known:96,states:{},pending:0,drop:0,clean_trades:0,wins:0}};
       }
       PracticeResults.table(b);
+      document.getElementById("lab-sort").value = "drop";
+      b.scores.a.all = {...b.scores.a.day,drop:0.1};
+      b.scores.b.all = b.scores.b.day;
+      b.finished = true;
+      b.through = "2026-10-01T00:00:00Z";
+      const dayFirst = document.querySelector("#lab-table button").textContent;
+      PracticeResults.table(b);
+      if(dayFirst !== "b") throw Error("zero-trade daily net ranking");
     });
-    assert.equal(await q("table").locator("button").first().textContent(),"b");
+    assert.equal(await q("table").locator("button").first().textContent(),"a");
+    assert((await q("sort").textContent()).includes("Final 24 hours"));
     await q("sort").selectOption("week");
     for (const width of [320,390,768,1024,1440]) {
       await page.setViewportSize({width,height:900});

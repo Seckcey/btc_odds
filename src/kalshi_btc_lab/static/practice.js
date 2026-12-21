@@ -180,7 +180,7 @@ const recipeNames = {
         const r = valid && recent.rows?.[a.key]?.[mode];
         return r?.known ? Number(r.net) : -Infinity;
       }
-      if (!Number(a.trades)) return mode === "fee" ? -Infinity : 0;
+      if (!Number(a.trades)) return mode === "fee" || mode === "drop" ? -Infinity : 0;
       return {net:Number(a.net), drop:-Number(a.drawdown), fee:-Number(a.fees) / a.trades, trades:Number(a.trades)}[mode];
     };
     if (mode !== "original") accounts.sort((a,b) => (mode === "name" ? 0 : value(b)-value(a)) || a.name.localeCompare(b.name));

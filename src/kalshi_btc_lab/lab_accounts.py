@@ -94,7 +94,7 @@ class Copy(TrialAccount):
                 if row and f"{self.id}:{book.ticker}" not in self.broker.episodes:
                     signal = self.busy_signal(row, market, book, fee)
                     if signal:
-                        self.block = "busy"
+                        self.block = self.constraint(book.ticker, *signal, fee) or "busy"
                         self.signal = dict(at=utc_iso(ts), side=signal[0], limit=str(signal[1]))
                 return
         if self.block == "settling":
@@ -115,24 +115,28 @@ class Copy(TrialAccount):
         if self.prior_held:
             self.prior_held = self.previous_position()
 
-    def _checked(self, ts, signal):
-        side, limit = signal
-        self.signal = dict(at=utc_iso(ts), side=side, limit=str(limit))
+    def constraint(self, ticker, side, limit, fee):
         size = self.recipe.entry.contracts
-        need = net_buy_cost(limit, size, multiplier=self.broker.fee_multiplier) + D(".01") + size * D(".0001")
+        need = net_buy_cost(limit, size, multiplier=fee) + D(".01") + size * D(".0001")
         block = None
         if need > self.broker.available_cash_usd:
             block = "cash"
         if self.desk is not None:
             spent = ZERO
             for a in self.desk:
-                ep = a.broker.episodes.get(f"{a.id}:{self.ticker}")
+                ep = a.broker.episodes.get(f"{a.id}:{ticker}")
                 if ep and ep.committed_cash_usd > 0:
                     spent += ep.committed_cash_usd
                     if ep.side != side:
                         block = "opposite"
             if not block and self.cap and spent + need > self.cap:
                 block = "cap"
+        return block
+
+    def _checked(self, ts, signal):
+        side, limit = signal
+        self.signal = dict(at=utc_iso(ts), side=side, limit=str(limit))
+        block = self.constraint(self.ticker, side, limit, self.broker.fee_multiplier)
         if block:
             self.block, self.checking = block, None
             return False

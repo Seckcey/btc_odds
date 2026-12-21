@@ -56,7 +56,7 @@ const PracticeResults = (() => {
       const status = rowStatus(s, mode, r, prior);
       const f = +s.cost ? 100 * s.fees / s.cost : null;
       const change = s.rounds === 96 && prior.rounds === 96 ? s.net - prior.net : null;
-      const value = {drop:s.trades || s.known ? -s.drop : null, fees:f === null ? null : -f, trades:s.trades,
+      const value = {drop:s.trades ? -s.drop : null, fees:f === null ? null : -f, trades:s.trades,
         robust:s.minus_three, cool:change === null ? null : -change, name:0};
       return {r,s,f,status,change,score:Object.hasOwn(value,mode) ? value[mode] : s.trades || s.known ? s.net / b.plan.budget : null};
     }).filter(({r,status,s}) => {
@@ -69,7 +69,7 @@ const PracticeResults = (() => {
         (filter === "ready" && status === "Comparable") || (filter === "early" && status !== "Comparable");
     });
     const score = x => x.score == null ? -Infinity : +x.score;
-    const tier = x => x.status === "Comparable" ? 0 : x.r.desk ? 1 : 2;
+    const tier = x => mode === "drop" && !x.s.trades ? 3 : x.status === "Comparable" ? 0 : x.r.desk ? 1 : 2;
     rows.sort((x,y) => (mode === "name" ? 0 : tier(x)-tier(y) || score(y)-score(x) || x.s.drop-y.s.drop) || label(x.r).localeCompare(label(y.r)));
     el("explain").textContent = rows.length + " shown · " + rows.filter(x => !tier(x)).length + " comparable. " +
       (windows[period] || "Whole test") + " through " + stamp(b.through) +
@@ -82,7 +82,7 @@ const PracticeResults = (() => {
         const twin = b.groups[r.key] !== r.key ? '<small>Same rules as ' + esc(names.get(b.groups[r.key])) + '</small>' : "";
         const extra = (s.states.cash || 0) + " cash skips · " + s.pending + " open";
         return '<tr><th scope="row"><button type="button" data-key="'+esc(r.key)+'">'+esc(label(r))+'</button>'+twin+'</th>' +
-          [s.trades || s.known ? gain(s.net) : "—", s.trades + "<small>" + s.wins + " wins</small>", s.trades || s.known ? dollars(s.drop) : "—",
+          [s.trades || s.known ? gain(s.net) : "—", s.trades + "<small>" + s.wins + " wins</small>", s.trades ? dollars(s.drop) : "—",
            gain(s.minus_three), s.trades ? gain(s.penny) : "—", dollars(f), ...(mode === "cool" ? [gain(change)] : []),
            status + "<small>" + s.known + "/" + s.rounds + " known · " + extra + "</small>"]
             .map((x,i) => '<td data-label="'+heads[i+1]+'">'+x+'</td>').join("") + "</tr>";
