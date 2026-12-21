@@ -75,6 +75,7 @@ class Provision:
     weekly: bool = False
     hour: int = 7
     minute: int = 5
+    first: bool = False  # Lets a ledger without any run start once before its regular schedule.
     max_output: int = 6000
     limit: D | None = None
 
@@ -172,7 +173,7 @@ def load(folder):
         return closed("The settings file contains a mistake")
     try:
         if not isinstance(raw, dict) or not set(raw) <= {"version", "shadow", "weekly_ideas", "hour_pacific", "minute",
-                                                         "max_output_tokens", "monthly_limit_usd", "models"}:
+                                                         "first_on_connection", "max_output_tokens", "monthly_limit_usd", "models"}:
             raise ValueError("Unknown setting")
         models = raw["models"]
         if type(raw["version"]) is not int or raw["version"] != 1 or not isinstance(models, dict) or not set(models) <= set(MODELS):
@@ -181,6 +182,7 @@ def load(folder):
             {m: _connection(m, models.get(m)) for m in MODELS}, folder, None,
             shadow=_flag(raw.get("shadow", True)), weekly=_flag(raw.get("weekly_ideas", False)),
             hour=_integer(raw.get("hour_pacific", 7), 4, 11), minute=_integer(raw.get("minute", 5), 0, 59),
+            first=_flag(raw.get("first_on_connection", False)),
             max_output=_integer(raw.get("max_output_tokens", 6000), 1000, 16_000),
             limit=_amount(raw["monthly_limit_usd"], 100_000))
     except (KeyError, ValueError, TypeError):

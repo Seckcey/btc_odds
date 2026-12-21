@@ -37,10 +37,16 @@ class Reply:
 
 
 def body(model, instructions, assignment, schema, max_output, reasoning):
-    """Build the provider's own request format around one identical assignment."""
+    """Build the provider's own request format around one identical assignment.
+
+    Each sheet is sent once a day, so a cache write would cost extra and never pay off. OpenAI and
+    Google may write one on their own unless told not to. Anthropic writes one only on request.
+    """
     provider = MODELS[model].provider
     if provider == "openai":
+        # Explicit mode without any breakpoint means no cache is read or written.
         data = dict(model=model, instructions=instructions, input=assignment, max_output_tokens=max_output, store=False,
+                    prompt_cache_options=dict(mode="explicit"),
                     text=dict(format=dict(type="json_schema", name="analyst_answer", strict=True, schema=schema)))
         if reasoning:
             data["reasoning"] = dict(effort=reasoning)
@@ -56,7 +62,8 @@ def body(model, instructions, assignment, schema, max_output, reasoning):
         if reasoning:
             config["thinkingConfig"] = dict(thinkingLevel=reasoning)
         data = dict(systemInstruction=dict(parts=[dict(text=instructions)]),
-                    contents=[dict(role="user", parts=[dict(text=assignment)])], generationConfig=config)
+                    contents=[dict(role="user", parts=[dict(text=assignment)])], cacheControl=dict(mode="OFF"),
+                    generationConfig=config)
     return json.dumps(data, separators=(",", ":")).encode()
 
 

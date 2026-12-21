@@ -81,6 +81,61 @@ Each practice directory has its own `observations.sqlite3` for feed quality and 
 
 For a collector-only update, use the same checks and specify only `collector`. A healthy container can still fall behind. Check the change in usable price counts, late batches, reconnects and the longest pause during background replay. The collector with WebSocket access limits Python thread slices to a requested 0.1 ms while serving. It fetches up to 200 recent trades per market in one batch when SQLite supports JSON. Only the writer thread already holding the batch lock reuses it for each frame. Other threads still acquire the shared file lock. A reconnect obtains a new snapshot and cannot recover missed intermediate prices.
 
+### Optional analysts
+
+This starts only the isolated `analysts` worker. The collector and every other service keep running unchanged. See the [analyst guide](../../PAPER_RESEARCH.md#optional-analysts) for what is sent, the rates and the first run. The host needs Python 3.12 for the wizard.
+
+**Before the release, on the development VM `8west-lab` only.** Never run this check on the production server `btc-bets` or as part of its release lock. From the root of the reviewed source checkout on `8west-lab`, test the image with that checkout's wizard. The check uses synthetic keys, no network and no app data. The examples in this section call the image `apex-analyst-worker:reviewed-sha`. Replace `reviewed-sha` with the reviewed commit and use the same name in the test and the overlay.
+
+```bash
+docker run --rm --name apex-analyst-activation-test --pull never --network none -v "$PWD/deploy/proxmox-vm/analyst_setup.py:/app/deploy/proxmox-vm/analyst_setup.py:ro" apex-analyst-worker:reviewed-sha python -m pytest -rs -p no:cacheprovider tests/test_analysts_activation.py
+```
+
+Every test in this one file must pass with zero skipped, including the wizard tests. A skip means the wizard was not checked. The owner does not need to run this. Start the steps below on `btc-bets` only after it passes.
+
+1. Take the application release lock. Load the tested image that includes `first_on_connection` under its own release tag, such as `apex-analyst-worker:reviewed-sha`. A worker-only release can leave the common tag in the manifest unchanged, and this one does. Record the image ID the worker used before, if any.
+2. Still under the lock, bring the server's checkout to the exact reviewed commit of that release. The wizard is a host script and is not in the image, so loading the image does not install it. Run the commands in this and the later steps from this folder.
+   ```bash
+   cd /srv/kalshi-btc-lab/app
+   git status --porcelain
+   git rev-parse HEAD
+   ```
+   The status must print nothing. If it lists a change, stop and find out why instead of discarding it. Record the printed commit for rollback, then move forward.
+   ```bash
+   git fetch origin
+   git merge --ff-only <full reviewed commit>
+   git rev-parse HEAD
+   git status --porcelain
+   git ls-files --error-unmatch deploy/proxmox-vm/analyst_setup.py
+   ```
+   The commit must now equal the reviewed one, the status must again print nothing and the last command must print the wizard's path. Stop if the fast-forward is refused. This changes no running container.
+3. As the UID 1000 account, prepare the folders before the worker first starts. Otherwise Docker creates a missing one as root and the wizard refuses it.
+   ```bash
+   mkdir -p /srv/kalshi-btc-lab/data/analysts/control /srv/kalshi-btc-lab/data/analysts/worker/report
+   install -d -m 700 /srv/kalshi-btc-lab/analyst-setup ~/apex-release
+   stat -c '%u %a' /srv/kalshi-btc-lab/analyst-setup
+   ```
+   The last command must print `1000 700`. If this account cannot create the folder, ask the server administrator to prepare it with that owner and mode.
+4. Save a private overlay outside the source tree. This guide uses `~/apex-release/analysts-image.yaml` as an example. Another private folder works too if you use its path in the command below. The overlay holds only the exact tested image for this one service. Leave the manifest itself unchanged.
+   ```yaml
+   services:
+     analysts:
+       image: apex-analyst-worker:reviewed-sha
+   ```
+   Apply it each time you start or recreate the worker. Without it, Compose goes back to the common tag.
+   ```bash
+   docker compose -p kalshi-btc-lab-public --profile analysts -f deploy/proxmox-vm/compose.public.yaml -f ~/apex-release/analysts-image.yaml up -d --no-build --no-deps --pull never --wait analysts
+   ```
+   Confirm that the running worker has the tested image ID and that no other container was recreated. Without `settings.json` the worker stays healthy and sends nothing.
+5. Open the wizard for the owner in a normal terminal window. It checks that the server's own name is `btc-bets` and that the account has UID 1000.
+   ```bash
+   ssh -t -o StrictHostKeyChecking=yes <user>@btc-bets python3 -I -B /srv/kalshi-btc-lab/app/deploy/proxmox-vm/analyst_setup.py
+   ```
+6. Turn on the chosen analysts under **Research → Analysts**. Steps 5 and 6 can happen in either order. The first paid calls start about a minute after both are done and the practice summary is current. If that summary is about to expire, the run waits for the next one. If the readers are still finishing a round, it waits for them for up to ten minutes.
+7. The wizard checked only the format of each key. Access is verified by the first actual reply, so look at every analyst's status. A first run with a bad key can fail and does not repeat that day. After a later key change, the status still describes earlier replies until the next one arrives. Then check the worker's health, the first results, the recorded cost and a next run on the following morning. Compare the first charges with each provider's usage page.
+
+The shared pause control on that page stops new requests. To roll back, stop only `analysts`. Keep `data/analysts` and the setup folder. Never copy key files into a release bundle, backup archive or message.
+
 ## Day-to-Day Management (`kalshi-lab`)
 
 - `kalshi-lab status` — container health & disk growth
