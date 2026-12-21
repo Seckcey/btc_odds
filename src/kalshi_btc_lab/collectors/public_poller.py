@@ -141,6 +141,7 @@ class PublicRestCollector:
         self._retired: dict[str, float] = {}
         # Rounds a direct lookup reported as paused, with their closing times.
         # Only another direct lookup can bring one back. A cached or late list cannot.
+        # The last active round stays here past its close, until another round replaces it.
         self._suppressed: dict[str, datetime] = {}
         # A book requested before a pause must not count as current after it, so captures carry this count.
         self._pauses = 0
@@ -314,7 +315,9 @@ class PublicRestCollector:
     ) -> dict[str, Any] | None:
         """Do not let a list that has not caught up undo a round confirmed directly."""
         now = utc_now()
-        self._suppressed = {ticker: closes for ticker, closes in self._suppressed.items() if closes > now}
+        self._suppressed = {
+            ticker: closes for ticker, closes in self._suppressed.items() if closes > now or ticker == self.active_ticker
+        }
         if self._direct_market is not None and choose_active_market([self._direct_market], now) is None:
             self._direct_market = None
         direct = self._direct_market
@@ -344,8 +347,11 @@ class PublicRestCollector:
                 self._direct_market = self._with_known(market)
                 self._store_live_market(self._direct_market)
             elif verdict == WAITING:
-                self._suppress(ticker, answered_market(resp)["status"], opened + ROUND)
-                self.rollover.requeue(ticker, opened)
+                # Not opened yet is older news than the direct confirmation, so it changes nothing.
+                status = answered_market(resp)["status"]
+                if status != "initialized":
+                    self._suppress(ticker, status, opened + ROUND)
+                    self.rollover.requeue(ticker, opened)
             elif verdict == REJECTED:
                 self._suppress(ticker, None, withheld_until(resp, ticker, opened))
                 self.rollover.reject(ticker)

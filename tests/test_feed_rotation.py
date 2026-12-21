@@ -963,6 +963,120 @@ def test_a_book_requested_before_a_pause_is_not_current_after_it(feed):
     asyncio.run(asyncio.wait_for(go(), 10))
 
 
+@pytest.mark.parametrize("answer,status", [
+    (market(NEW, "inactive"), "inactive"), (market(NEW, "closed"), "closed"),
+    (market(NEW, close_time=utc_iso(LATER + ROUND)), "unconfirmed"),
+])
+def test_late_not_opened_news_cannot_undo_a_direct_confirmation(feed, answer, status):
+    async def go():
+        collector, paused = feed.collector, []
+        collector.ws_adapter = SimpleNamespace(pause=paused.append)
+        await feed.poll()
+        feed.clock.at = NEW + timedelta(seconds=1)
+        collector.rollover.candidates = {NEW: name(NEW)}
+        # Before any confirmation, the same answer starts nothing.
+        feed.client.direct[name(NEW)] = market(NEW)
+        await collector.rollover.step()
+        assert collector.live_market is None and collector.active_ticker == name(OLD)
+        assert name(NEW) not in feed.tickers("markets")
+        feed.clock.move(1)
+        feed.client.direct[name(NEW)] = market(NEW, "active")
+        await collector.rollover.step()
+        feed.client.direct[name(NEW)] = market(NEW, floor_strike="999")
+        for listed in ([market(OLD, "active")], [market(OLD, "active"), market(NEW, floor_strike="999")]):
+            feed.clock.move(5)
+            feed.client.lists["open"], asked = listed, feed.client.calls.count(name(NEW))
+            assert (await feed.poll())["book_usable"]
+            assert feed.client.calls.count(name(NEW)) == asked + 1
+            assert collector.live_ticker == collector.live_market["ticker"] == name(NEW)
+            assert (collector.live_market["status"], collector.live_market["floor_strike"]) == ("active", "100000")
+            saved = feed.store.get_market(name(NEW))
+            assert (saved["status"], saved["floor_strike_text"]) == ("active", "100000")
+        assert paused == [] and "round_suspended" not in [e["event_type"] for e in feed.events]
+        # A real pause or a contradiction still stops the round, and the late answer cannot restart it.
+        feed.client.direct[name(NEW)] = answer
+        await feed.poll()
+        feed.client.direct[name(NEW)] = market(NEW)
+        feed.clock.move(1)
+        await collector.rollover.step()
+        await feed.poll()
+        assert collector.live_market is None and collector.live_ticker is None and paused == [name(NEW)]
+        assert feed.store.get_market(name(NEW))["status"] == status
+    asyncio.run(go())
+
+
+def test_late_not_opened_news_cannot_extend_a_round_past_its_close(feed):
+    async def go():
+        await feed.switch()
+        feed.client.direct[name(NEW)], answer = market(NEW), feed.client.get_market
+
+        async def crossing(ticker, *, max_retries=1):
+            feed.clock.at = LATER
+            return await answer(ticker)
+
+        feed.client.get_market = crossing
+        await feed.poll()
+        assert feed.collector.live_market is None and feed.collector.active_market is None
+        # Without a pause, the old connection stays until the next round is confirmed.
+        await feed.poll()
+        assert feed.collector.live_ticker == name(NEW) and not feed.collector._suppressed
+    asyncio.run(go())
+
+
+def test_a_pause_outlasts_the_close_until_the_next_round(feed):
+    async def go():
+        collector, paused, settled = feed.collector, [], []
+        await feed.switch()
+        collector.ws_adapter = SimpleNamespace(pause=paused.append)
+        collector.coordinator.settle_market = lambda ticker, **result: settled.append(ticker)
+        feed.client.direct[name(NEW)] = market(NEW, "inactive")
+        await feed.poll()
+        feed.clock.at = NEW + timedelta(seconds=901)
+        for listed in ([], [market(NEW, "active", floor_strike="999")], [market(OLD, "active")]):
+            feed.client.lists["open"] = listed
+            await feed.poll()
+            assert collector.active_ticker == name(NEW)
+            assert collector.live_market is None and collector.live_ticker is None
+            assert set(collector._suppressed) == {name(NEW)}
+            saved = feed.store.get_market(name(NEW))
+            assert (saved["status"], saved["floor_strike_text"]) == ("inactive", "100000")
+            feed.clock.move(5)
+        assert settled == []
+        collector.rollover.candidates = {LATER: name(LATER)}
+        feed.client.direct[name(LATER)] = market(LATER, "active")
+        await collector.rollover.step()
+        assert collector.live_ticker == collector.live_market["ticker"] == name(LATER)
+        # Once replaced, the paused round is forgotten here, and its result is saved as usual.
+        feed.client.lists["settled"] = [market(NEW, "finalized", result="yes")]
+        await feed.poll()
+        assert not collector._suppressed and collector.live_ticker == name(LATER)
+        saved = feed.store.get_market(name(NEW))
+        assert (saved["status"], saved["result"], saved["floor_strike_text"]) == ("finalized", "yes", "100000")
+        assert settled == [name(NEW)] and paused == [name(NEW)]
+    asyncio.run(go())
+
+
+@posix
+def test_practice_readers_follow_late_news_a_pause_and_the_next_round(feed):
+    async def go():
+        await feed.switch()
+        feed.client.direct[name(NEW)] = market(NEW)
+        await feed.poll()
+        assert reader_choice(feed) == name(NEW)
+        feed.client.direct[name(NEW)] = market(NEW, "inactive")
+        await feed.poll()
+        assert reader_choice(feed) is None
+        feed.clock.at = NEW + timedelta(seconds=901)
+        feed.client.lists["open"] = [market(NEW, "active")]
+        await feed.poll()
+        assert reader_choice(feed) is None
+        feed.collector.rollover.candidates = {LATER: name(LATER)}
+        feed.client.direct[name(LATER)] = market(LATER, "active")
+        await feed.collector.rollover.step()
+        assert reader_choice(feed) == name(LATER)
+    asyncio.run(go())
+
+
 # --- Quotes without a price to beat, an unknown old round, and a restart ---
 
 @posix
