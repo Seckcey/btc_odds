@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 import hashlib
 import json
+import math
 from pathlib import Path
 import random
 
@@ -59,10 +60,14 @@ def proposals(number):
 
 
 def protocol(number):
+    alpha = .05 / (number * (number + 1))
+    # Plan before seeing any outcomes. At least an all-wins sequence must
+    # be capable of passing the shrinking per-study significance cutoff.
+    days = max(FORWARD // 96, math.ceil(math.log2(2 / alpha)))
     return dict(version=VERSION, recipes={k: r.digest for k, r in ALL.items() if k not in STRESS},
                 baseline=BASE, no_trade=0, budgets=BUDGETS, sizes=SIZES, seed=number,
-                train=TRAIN, hold=HOLD, forward=FORWARD, primary=100, stress_ms=1500,
-                depth="0.5", check_ms=1250, normal_ms=250, alpha=.05 / (number * (number + 1)))
+                train=TRAIN, hold=HOLD, forward=days * 96, primary=100, stress_ms=1500,
+                depth="0.5", check_ms=1250, normal_ms=250, alpha=alpha)
 
 
 def wallet(plan, starting):

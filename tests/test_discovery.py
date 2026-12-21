@@ -72,6 +72,30 @@ def test_replay_and_stress(root):
     assert report["arms"]["100"]["peak_reserved"] > 0
 
 
+def test_stress_gap_does_not_censor_primary_pair(root, tmp_path, monkeypatch):
+    def quiet(*args):
+        for row in tape():
+            at = (parse_utc(row["received_at_utc"]) - OPEN).total_seconds()
+            if 181.25 < at < 183:
+                continue
+            if at == 181.25:
+                row["ws_message"]["sending_ts_ms"] -= 50
+            yield row
+    monkeypatch.setattr(execution, "records", quiet)
+    specs = design.scenarios(PLAN, OPEN, OPEN, {})
+    row = dict(execution.replay(root, M, specs, lambda: None), open=utc_iso(OPEN), reasons=[])
+    assert "stress" in row["arm_exclusions"] and "stress" not in row["results"]
+    report = evidence.validation([row], .025, prospective=True)
+    assert report["clean"] == 1 and report["arms"]["100"]["observed"] == 1
+    assert report["arms"]["stress"] is None
+    with closing(queue.connect(tmp_path)) as db, db:
+        db.execute("INSERT INTO rounds VALUES(1,'forward',0,?,?)", (utc_iso(OPEN - PERIOD),
+                   queue.pack(dict(results={"stress":dict(wallet={"slots":["15"]})}))))
+        db.execute("INSERT INTO rounds VALUES(1,'forward',1,?,?)", (utc_iso(OPEN), queue.pack(row)))
+        prior = queue.previous(db, {"id":1}, "forward")
+        assert prior["stress"]["slots"] == ["15"] and prior["100"]["slots"] != ["15"]
+
+
 @pytest.mark.parametrize("field,value", [("status", "open"), ("result", None), ("settlement_ts", utc_iso(END + PERIOD))])
 def test_no_future_settlement(root, field, value):
     with pytest.raises(source.Unusable, match="settlement"):
@@ -139,6 +163,45 @@ def test_recover_before_commit_and_no_duplicate(tmp_path, root):
     assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
 
 
+def test_archive_failure_is_diagnostic_only(tmp_path, root, monkeypatch):
+    import zlib
+    for k in source.READERS:
+        with closing(sqlite3.connect(root / k / "observations.sqlite3")) as db, db:
+            db.execute("UPDATE rounds SET pause=6")
+    def corrupt(*args):
+        raise zlib.error("invalid archive")
+    monkeypatch.setattr(source, "records", corrupt)
+    with closing(queue.connect(tmp_path)) as db:
+        assert queue.advance(db, root, NOW, lambda: None)
+        item, = queue.history(db, {"id":1}, "discovery")
+        assert item["first_delay"] is None and item["shared"] and "results" not in item
+
+
+def test_ambiguous_calendar_and_timeout_advance(tmp_path, root, monkeypatch):
+    def timeout():
+        raise source.Unusable("Replay exceeded 10 minutes")
+    monkeypatch.setattr(queue, "replay", lambda root, market, specs, checkpoint: checkpoint())
+    with closing(queue.connect(tmp_path)) as db:
+        assert queue.advance(db, root, NOW, timeout)
+        item, = queue.history(db, {"id":1}, "discovery")
+        assert "results" not in item and "10 minutes" in item["reasons"][0]
+        with closing(sqlite3.connect(root / "state/kalshi_lab.sqlite3")) as data, data:
+            for _ in range(5):
+                data.execute("INSERT INTO markets VALUES(:ticker,:open_time,:close_time,:status,:result,:settlement_ts,:price_ranges_json)",
+                             dict(M, open_time=utc_iso(END), close_time=utc_iso(END + PERIOD)))
+        assert not source.screen(root, OPEN, 2)[0]["reasons"]
+        assert queue.advance(db, root, NOW, lambda: None)
+        assert "ambiguous" in queue.history(db, {"id":1}, "discovery")[1]["reasons"][0]
+
+
+def test_conflict_counts_once():
+    event = dict(state="busy", busy=True, partial=0, orders=0, cancelled=0, changed=False,
+                 spread=None, depth=None, reserved=0)
+    result = dict(events=[event], wallet=design.wallet(design.BASE, 100))
+    counts = evidence.summarize([dict(results={"100": result})], "100")["counts"]
+    assert counts["busy"] == counts["state_busy"] == 1
+
+
 def test_calendar_freeze_and_version_lock(tmp_path, root, monkeypatch):
     monkeypatch.setattr(queue, "utc_now", lambda: NOW)
     with closing(queue.connect(tmp_path)) as db:
@@ -157,6 +220,38 @@ def test_calendar_freeze_and_version_lock(tmp_path, root, monkeypatch):
         monkeypatch.setattr(queue, "VERSION", "other")
         with pytest.raises(RuntimeError):
             queue.cohort(db, NOW)
+
+
+def test_nonoverlap_and_new_wallet_at_prospective_boundary(tmp_path, monkeypatch):
+    monkeypatch.setattr(queue, "utc_now", lambda: NOW)
+    with closing(queue.connect(tmp_path)) as db:
+        c = queue.cohort(db, NOW)
+        with db:
+            for i in range(design.TRAIN):
+                db.execute("INSERT INTO rounds VALUES(1,'discovery',?,?,?)",
+                           (i, utc_iso(OPEN + PERIOD * i), queue.pack({"reasons": ["missing"]})))
+        queue.advance(db, tmp_path, NOW, lambda: None)
+        c = queue.cohort(db, NOW)
+        first = parse_utc(c["forward"])
+        hold = OPEN + design.TRAIN * PERIOD
+        with db:
+            for i in range(design.HOLD):
+                db.execute("INSERT INTO rounds VALUES(1,'holdout',?,?,?)", (i, utc_iso(hold + PERIOD * i),
+                    queue.pack({"results":{"100":{"wallet":{"slots":["7"]}}}})))
+        assert queue.position(db, c) == ("forward", 0, first)
+        assert not queue.advance(db, tmp_path, first + PERIOD, lambda: None)
+        assert queue.previous(db, c, "forward") == {}
+        assert queue.previous(db, c, "holdout")["100"]["slots"] == ["7"]
+        with db:
+            for i in range(design.FORWARD):
+                db.execute("INSERT INTO rounds VALUES(1,'forward',?,?,?)",
+                           (i, utc_iso(first + PERIOD * i), queue.pack({"reasons": ["missing"]})))
+        end = first + PERIOD * design.FORWARD
+        assert queue.advance(db, tmp_path, end + PERIOD, lambda: None)
+        next_cohort = queue.cohort(db, end + PERIOD)
+        assert next_cohort["id"] == 2 and queue.position(db, next_cohort) == ("discovery", 0, end)
+        assert not queue.advance(db, tmp_path, end + PERIOD, lambda: None)
+        assert brief.brief(db, end + PERIOD)["completed"][0]["verdict"] == "Insufficient evidence"
 
 
 def test_cash_scenarios_and_recovery():
@@ -210,10 +305,18 @@ def test_no_peeking_or_counting_missing_rounds():
     assert "vs_fixed" not in evidence.validation(rows, .025, prospective=False)
     report = evidence.validation(rows, .025, prospective=True)
     assert report["vs_fixed"]["wins"] == 14 and report["verdict"].startswith("Paper signal")
+    assert design.protocol(19)["forward"] == 14 * 96
+    assert design.protocol(20)["forward"] == 15 * 96
+    assert "vs_fixed" not in evidence.validation(rows, .025, prospective=True, target=15 * 96)
+    assert evidence.validation(rows, design.protocol(20)["alpha"], prospective=True)["verdict"] == "Insufficient evidence"
     assert evidence.sign_test([0, 0, -1, 1]) == dict(wins=1, untied=2, p=.75)
     insufficient = rows[:500] + [dict(reasons=["missing"])] * (len(rows) - 500)
     assert evidence.validation(insufficient, .025, prospective=True)["verdict"] == "Insufficient evidence"
-    assert "arms" not in evidence.validation([dict(reasons=["gap"])], .025, prospective=True)
+    empty = evidence.validation([dict(reasons=["gap"])], .025, prospective=True)
+    assert "arms" not in empty and empty["verdict"].startswith("Provisional")
+    rows[-1]["results"].pop("stress")
+    rows[-1]["arm_exclusions"] = {"stress":"missing"}
+    assert evidence.validation(rows, .025, prospective=True)["verdict"] == "Insufficient evidence"
 
 
 def test_pressure_and_pause(tmp_path, root):
@@ -241,6 +344,10 @@ def test_worker_atomic_publish_and_yield(tmp_path, root, monkeypatch):
         (tmp_path / "PAUSE").touch()
         with pytest.raises(worker.YieldWork):
             task.step()
+        monkeypatch.setattr(worker, "utc_now", lambda: NOW + PERIOD * 8)
+        task.publish("Paused by operator")
+        assert read(task.path)["computed_at"] == utc_iso(NOW)
+        monkeypatch.setattr(worker, "utc_now", lambda: NOW)
         (tmp_path / "PAUSE").unlink()
         task.step()
         assert read(task.path)["research"]["processed"] == 2

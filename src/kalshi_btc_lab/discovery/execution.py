@@ -110,8 +110,19 @@ def replay(root, market, specs, checkpoint):
         fingerprint = hashlib.sha256()
         audit = consume(r, records(root, facts, fingerprint), checkpoint)
         audit["tape_sha256"] = fingerprint.hexdigest()
-        results = {name: finish(desk, market, specs[name][1]) for name, desk in groups.items()}
-        return dict(audit=audit, results=results)
+        results, missing = {}, {}
+        for name, desk in groups.items():
+            try:
+                if any(id(a) in r.failed or a.arrival for a in desk):
+                    raise Unusable("Failed or unfinished account")
+                results[name] = finish(desk, market, specs[name][1])
+            except Unusable as exc:
+                # Only a complete panel enters discovery. During validation,
+                # auxiliary scenarios cannot select the primary pair's sample.
+                if "benchmark" not in groups or name in ("100", "benchmark"):
+                    raise
+                missing[name] = str(exc)
+        return dict(audit=audit, results=results, arm_exclusions=missing)
 
 
 def consume(r, tape, checkpoint):
@@ -138,8 +149,8 @@ def consume(r, tape, checkpoint):
                 missing_clock += 1
         before = r.samples
         r.consume(rec, ts)
-        if r.gaps or r.failed or not r.complete:
-            raise Unusable("Tape gap or failed account")
+        if r.gaps or not r.complete:
+            raise Unusable("Tape gap or interrupted round")
         if boundary and ts >= r.opened:
             if r.samples == before:
                 invalid += 1
@@ -158,8 +169,6 @@ def consume(r, tape, checkpoint):
     if lag_ms > 1500 or missing_clock:
         raise Unusable("Missing or delayed collector timing")
     r.caught_up(r.close + timedelta(seconds=2))
-    if r.failed or any(a.arrival for a in r.arrivals):
-        raise Unusable("Uncertain order arrival")
     return dict(samples=r.samples, frames=frames, delayed=r.delayed, rejected=invalid,
                 opening=(first - r.opened).total_seconds(), closing=tail, pause=r.longest_pause,
                 max_fee_age=round(carry, 3), max_gate_ms=round(lag_ms, 2))

@@ -43,7 +43,7 @@ def cohort(db, now):
         return dict(last)
     number = last["id"] + 1 if last else 1
     # Only a first installation uses a historical seed. Never recycle evidence.
-    start = (parse_utc(last["forward"]) + PERIOD * FORWARD if last else
+    start = (parse_utc(last["forward"]) + PERIOD * json.loads(last["protocol"])["forward"] if last else
              boundary(now) - PERIOD * (TRAIN + HOLD + 1))
     with db:
         db.execute("INSERT INTO cohorts(id,version,protocol,start) VALUES(?,?,?,?)",
@@ -64,8 +64,12 @@ def history(db, c, stage):
         "SELECT payload FROM rounds WHERE cohort=? AND stage=? ORDER BY ordinal", (c["id"], stage))]
 
 
+def calendar(c):
+    return dict(LENGTH, forward=json.loads(c["protocol"])["forward"])
+
+
 def position(db, c):
-    for stage, count in LENGTH.items():
+    for stage, count in calendar(c).items():
         n = db.execute("SELECT count(*) FROM rounds WHERE cohort=? AND stage=?", (c["id"], stage)).fetchone()[0]
         if stage == "discovery" and n == count and not c["plan"]:
             return "freeze", n, None
@@ -78,19 +82,24 @@ def position(db, c):
 
 
 def previous(db, c, stage):
+    wallets = {}
     for row in db.execute("SELECT payload FROM rounds WHERE cohort=? AND stage=? ORDER BY ordinal DESC",
                           (c["id"], stage)):
         item = unpack(row[0])
         if "results" in item:
-            return {name: result["wallet"] for name, result in item["results"].items()}
-    return {}
+            for name, result in item["results"].items():
+                wallets.setdefault(name, result["wallet"])
+            if not item.get("arm_exclusions"):
+                break
+    return wallets
 
 
 def advance(db, root, now, checkpoint):
     c = cohort(db, now)
     stage, ordinal, opened = position(db, c)
     if stage == "complete":
-        decision = validation(history(db, c, "forward"), json.loads(c["protocol"])["alpha"], prospective=True)
+        decision = validation(history(db, c, "forward"), json.loads(c["protocol"])["alpha"],
+                              prospective=True, target=calendar(c)["forward"])
         with db:
             db.execute("UPDATE cohorts SET verdict=? WHERE id=?", (encode(decision), c["id"]))
         return True
@@ -115,11 +124,12 @@ def advance(db, root, now, checkpoint):
                               opened, previous(db, c, stage))
         try:
             item.update(replay(root, item["market"], specs, checkpoint))
+            checkpoint()
         except Unusable as exc:
+            item.pop("results", None)
             item["reasons"].append(str(exc))
         except (EOFError, gzip.BadGzipFile, zlib.error, ArithmeticError, ValueError, TypeError, KeyError, IndexError):
             item["reasons"].append("Malformed book or invalid simulation")
-    checkpoint()
     with db:
         db.execute("INSERT INTO rounds VALUES(?,?,?,?,?)", (c["id"], stage, ordinal, item["open"], pack(item)))
     return True

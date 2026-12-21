@@ -7,7 +7,7 @@ from ..lab_plan import ALL, PERIOD, boundary
 from ..time_utils import parse_utc, utc_iso
 from .design import BASE, FAMILIES
 from .evidence import gain, validation
-from .queue import LENGTH, history, position, unpack
+from .queue import calendar, history, position, unpack
 from .source import screen
 
 
@@ -22,15 +22,15 @@ def quality(root, now):
 def brief(db, now):
     c = dict(db.execute("SELECT * FROM cohorts ORDER BY id DESC LIMIT 1").fetchone())
     phase, n, opened = position(db, c)
-    completed = [dict(id=row["id"], start=row["forward"],
-                      **{k: v for k, v in json.loads(row["verdict"]).items()
-                         if k in ("clean", "rounds", "verdict", "delta", "vs_fixed", "vs_cash", "cutoff")})
-                 for row in db.execute("SELECT id,forward,verdict FROM cohorts WHERE verdict IS NOT NULL "
+    lengths = calendar(c)
+    completed = [dict(id=row["id"], start=row["forward"], plan=json.loads(row["plan"]),
+                      **json.loads(row["verdict"]))
+                 for row in db.execute("SELECT id,forward,plan,verdict FROM cohorts WHERE verdict IS NOT NULL "
                                        "ORDER BY id DESC LIMIT 5")]
     result = dict(id=c["id"], version=c["version"][:12], start=c["start"], frozen=c["frozen"],
-                  forward=c["forward"], phase=phase, count=n, target=LENGTH.get(phase),
+                  forward=c["forward"], phase=phase, count=n, target=lengths.get(phase),
                   next_open=utc_iso(opened) if opened else None, families=len(FAMILIES),
-                  backlog=max(0, min(LENGTH[phase] - n, (now - opened) // PERIOD - 1)) if opened else 0,
+                  backlog=max(0, min(lengths[phase] - n, (now - opened) // PERIOD - 1)) if opened else 0,
                   completed=completed, baseline=BASE)
     if c["plan"]:
         trials = unpack(c["trials"])
@@ -43,10 +43,11 @@ def brief(db, now):
     day = [0, 0]
     daily_net = []
     cutoff = now - timedelta(days=1)
-    for stage in LENGTH:
+    for stage in lengths:
         rows = history(db, c, stage)
         if stage != "discovery" and rows:
-            result[stage + "_results"] = validation(rows, json.loads(c["protocol"])["alpha"], prospective=stage == "forward")
+            result[stage + "_results"] = validation(rows, json.loads(c["protocol"])["alpha"],
+                                                    prospective=stage == "forward", target=lengths[stage])
         for row in rows:
             observations += 1
             reasons.update(row["reasons"])

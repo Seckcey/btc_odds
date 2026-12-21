@@ -28,12 +28,12 @@
   }
   function budgets(parent, arms) {
     const panel = card(parent, "What changes with the budget?");
-    put(panel, "p", "Each wallet starts separately. Order sizes and risk limits stay fixed. Money added or taken out never counts as profit.");
+    put(panel, "p", "Each wallet starts separately with fixed limits. The table shows the last confirmed balances. Compare observation counts first. Missing outcomes are excluded and cash transfers never count as profit.");
     const wrap = put(panel, "div", null, "lab-table");
     wrap.tabIndex = 0;
     const table = put(wrap, "table");
     const head = put(put(table, "thead"), "tr");
-    for (const label of ["Paper scenario", "Net after fees", "Buys", "Fees", "Worst drop", "Flows", "Equity", "Slot cash", "Idle cash", "Cash skips"]) {
+    for (const label of ["Paper scenario", "Observed", "Net after fees", "Buys", "Fees", "Worst drop", "Flows", "Equity", "Slot cash", "Idle cash", "Cash skips"]) {
       put(head, "th", label).scope = "col";
     }
     const tb = put(table, "tbody");
@@ -41,12 +41,16 @@
     for (const [name, a] of Object.entries(arms)) {
       const row = put(tb, "tr");
       put(row, "th", names[name] || money(name)).scope = "row";
-      for (const v of [money(a.net), a.trades, money(a.fees), money(a.drawdown), money(a.flows), money(a.equity),
-        money(a.available), money(a.idle), a.counts.cash || 0]) put(row, "td", v);
+      if (!a) {
+        put(row, "td", "No confirmed results").colSpan = 10;
+        continue;
+      }
+      for (const v of [a.observed, money(a.net), a.trades, money(a.fees), money(a.drawdown), money(a.flows), money(a.equity),
+        money(a.available), money(a.idle), a.counts.state_cash || 0]) put(row, "td", v);
     }
     put(panel, "p", "Jan 1 models a possible $500 deposit on January 1, 2027 Pacific time only if the test spans that date. Added cash stays idle. The shortage test tries withdrawing $75 after four days and replacing it four days later.");
     for (const k of ["deposit", "shortage"]) {
-      if (arms[k].actions.length) put(panel, "small", names[k] + " · " + arms[k].actions.join(", "));
+      if (arms[k]?.actions.length) put(panel, "small", names[k] + " · " + arms[k].actions.join(", "));
     }
   }
   function evidence(parent, result) {
@@ -57,10 +61,12 @@
     metric(metrics, "Challenger", money(a.net), a.trades + " buys · " + money(a.fees) + " in fees");
     metric(metrics, "Benchmark", money(b.net), b.trades + " buys · cash alone earned $0");
     metric(metrics, "Difference", money(result.delta), result.clean + " paired rounds");
-    metric(metrics, "Stress test", money(result.arms.stress.net), "1.5 s orders · half depth");
+    const stress = result.arms.stress;
+    metric(metrics, "Stress test", money(stress?.net), "1.5 s orders · half depth · " + (stress?.observed ?? 0) + " / " + result.clean + " observed");
+    if (stress?.observed !== result.clean) put(panel, "p", "Stress results are incomplete. This study cannot confirm an advantage.");
     put(panel, "p", "Worst drop " + money(a.drawdown) + " · longest run of losing rounds " + a.loss_streak +
       " · variation in daily differences " + money(result.day_sd) + " (sample standard deviation).");
-    put(panel, "p", "The test needs 14 full days, at least 90% coverage, 50 buys on each side and 10 untied days per comparison. Only the final test checks for an advantage. Related days can make the evidence look stronger than it is.");
+    put(panel, "p", "The test needs " + (result.target / 96) + " full days, at least 90% coverage, 50 buys on each side and 10 untied days per comparison. Only the final test checks for an advantage. Related days can make the evidence look stronger than it is.");
     if (result.vs_fixed) put(panel, "p", "Daily sign tests · benchmark p = " + result.vs_fixed.p.toPrecision(3) +
       " · cash p = " + result.vs_cash.p.toPrecision(3) + " · adjusted cutoff " + result.cutoff.toPrecision(3));
     put(panel, "p", "Difference by six-hour window (UTC) · " + Object.entries(result.regimes).map(([h, r]) =>
@@ -78,6 +84,7 @@
   function render(data) {
     const out = document.createDocumentFragment(), r = data.research, q = data.quality;
     if (r && q) {
+      if (data.computed_at) put(out, "p", "Figures as of " + when(data.computed_at) + " · reader checks through " + when(data.period) + ".");
       const f = r.forward_results, h = r.holdout_results;
       const first = card(out, f?.verdict || "No verdict yet");
       put(first, "p", "Last 24 hours in this study · " + r.day[1] + " usable of " + r.day[0] +
@@ -112,7 +119,16 @@
         " s · end " + r.peak.closing.toFixed(2) + " s · fee age " + r.peak.max_fee_age + " s · collector delay " + r.peak.max_gate_ms + " ms.");
       if (r.completed.length) {
         const history = card(out, "Finished studies");
-        for (const old of r.completed) put(history, "p", "#" + old.id + " · " + old.verdict + " · " + old.clean + " / " + old.rounds + " paired · difference " + money(old.delta));
+        for (const old of r.completed) {
+          const detail = put(history, "details");
+          detail.open = Boolean(body.querySelector("#study-" + old.id)?.open);
+          detail.id = "study-" + old.id;
+          put(detail, "summary", "#" + old.id + " · " + old.verdict + " · " + old.clean + " / " + old.rounds + " paired · difference " + money(old.delta));
+          put(detail, "p", "Began " + when(old.start) + " · " + old.plan.slots.map(([key, size]) => key + " × " + size).join(" → ") +
+            " · " + old.plan.allocation + "% assigned · " + money(old.plan.cap) + " round cap.");
+          if (old.excluded) put(detail, "p", reasons(old.excluded));
+          evidence(detail, old);
+        }
       }
     }
     const health = card(out, "Research service");
@@ -129,7 +145,7 @@
       const reply = await fetch("/api/practice/research", {cache: "no-store", signal: AbortSignal.timeout(10000)});
       if (!reply.ok) throw new Error();
       const data = await reply.json(), age = Date.now() - Date.parse(data.at);
-      status.textContent = (age >= -10000 && age < 100000 ? data.state : "Stale report") + " · " + when(data.at);
+      status.textContent = (age >= -10000 && age < 100000 ? data.state : "Stale report") + " · service update " + when(data.at);
       render(data);
     } catch {
       status.textContent = "Research unavailable. Retrying automatically.";

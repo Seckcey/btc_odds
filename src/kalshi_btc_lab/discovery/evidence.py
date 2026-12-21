@@ -16,11 +16,13 @@ def summarize(rows, name):
     trades = losing = streak = 0
     counts = Counter()
     wallet = None
+    observed = 0
     spreads, depths = [], []
     for row in rows:
-        if "results" not in row:
+        if name not in row.get("results", {}):
             losing = 0
             continue
+        observed += 1
         result = row["results"][name]
         wallet = result["wallet"]
         delta = gain(result)
@@ -38,7 +40,7 @@ def summarize(rows, name):
                 spreads.append(D(e["spread"]))
             if e["depth"] is not None:
                 depths.append(D(e["depth"]))
-            counts[e["state"]] += 1
+            counts["state_" + e["state"]] += 1
             for key in ("partial", "cancelled", "orders", "busy", "changed"):
                 counts[key] += int(e[key])
     if not wallet:
@@ -47,7 +49,7 @@ def summarize(rows, name):
     equity = available + D(wallet["idle"])
     if equity != D(wallet["starting"]) + D(wallet["flows"]) + net:
         raise ValueError("Wallet does not reconcile")
-    return dict(net=net, trades=trades, drawdown=drop, loss_streak=streak, fees=fees, counts=dict(counts),
+    return dict(observed=observed, net=net, trades=trades, drawdown=drop, loss_streak=streak, fees=fees, counts=dict(counts),
                 committed=committed, peak_reserved=reserve, available=available, idle=wallet["idle"],
                 flows=wallet["flows"], equity=equity, actions=wallet["applied"], starting=wallet["starting"],
                 max_spread=max(spreads, default=None), min_depth=min(depths, default=None))
@@ -60,13 +62,18 @@ def sign_test(days):
     return dict(wins=wins, untied=n, p=sum(comb(n, k) for k in range(wins, n + 1)) / 2 ** n)
 
 
-def validation(rows, alpha, *, prospective):
+def validation(rows, alpha, *, prospective, target=FORWARD):
     clean = [r for r in rows if "results" in r]
-    report = dict(rounds=len(rows), clean=len(clean), verdict="Insufficient evidence",
+    report = dict(target=target, rounds=len(rows), clean=len(clean), verdict="Insufficient evidence",
                   excluded=dict(Counter(reason for r in rows for reason in r["reasons"])))
+    if not prospective:
+        report["verdict"] = "Historical check only"
+    elif len(rows) < target:
+        report["verdict"] = "Provisional · collecting new rounds"
     if not clean:
         return report
-    arms = report["arms"] = {k: summarize(rows, k) for k in clean[0]["results"]}
+    names = sorted({k for r in clean for k in (*r["results"], *r.get("arm_exclusions", {}))})
+    arms = report["arms"] = {k: summarize(rows, k) for k in names}
     primary, fixed = arms["100"], arms["benchmark"]
     daily, vs_cash = defaultdict(int), defaultdict(int)
     regimes = defaultdict(list)
@@ -82,15 +89,14 @@ def validation(rows, alpha, *, prospective):
     report.update(delta=primary["net"] - fixed["net"],
                   regimes={k: dict(n=len(v), delta=sum(v)) for k, v in regimes.items()},
                   day_sd=round(stdev(daily.values()), 4) if len(daily) > 1 else None)
-    if not prospective:
-        report["verdict"] = "Historical check only"
-    elif len(rows) < FORWARD:
-        report["verdict"] = "Provisional · collecting new rounds"
-    elif (len(rows) == FORWARD and len(clean) >= FORWARD * .90 and
-          min(primary["trades"], fixed["trades"]) >= 50 and len(daily) == 14):
+    if (prospective and len(rows) == target and len(clean) >= target * .90 and
+          min(primary["trades"], fixed["trades"]) >= 50 and len(daily) == target // 96):
         fixed_test, cash_test = sign_test(daily.values()), sign_test(vs_cash.values())
         report.update(vs_fixed=fixed_test, vs_cash=cash_test, cutoff=alpha / 2)
-        if min(fixed_test["untied"], cash_test["untied"]) < 10:
+        if (min(fixed_test["untied"], cash_test["untied"]) < 10 or
+                max(2 ** -t["untied"] for t in (fixed_test, cash_test)) > alpha / 2):
+            return report
+        if not arms.get("stress") or arms["stress"]["observed"] != len(clean):
             return report
         if (max(fixed_test["p"], cash_test["p"]) <= alpha / 2 and
                 primary["net"] > max(0, fixed["net"]) and arms["stress"]["net"] > 0):

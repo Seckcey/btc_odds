@@ -12,7 +12,7 @@ from ..lab_plan import atomic, boundary
 from ..time_utils import utc_iso, utc_now
 from .brief import brief, quality
 from .queue import LIMIT, advance, cohort, connect
-from .source import pressure
+from .source import pressure, Unusable
 
 LOG = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ class Worker:
         if reason:
             raise YieldWork(reason)
         if self.job_start and self.last - self.job_start > 600:
-            raise YieldWork("Long replay · paused for retry")
+            raise Unusable("Replay exceeded 10 minutes")
         if not force:
             self.publish("Replaying a closed round")
 
@@ -64,13 +64,16 @@ class Worker:
         if self.boundary != boundary(now):
             self.report["quality"] = quality(self.root, now)
             self.boundary = boundary(now)
-        if self.report.get("research", {}).get("id") != current["id"]:
+        if (self.report.get("research", {}).get("id") != current["id"] or
+                self.report.get("period") != utc_iso(boundary(now))):
             self.report["research"] = brief(self.db, now)
+            self.report["period"] = utc_iso(boundary(now))
         self.job_start = time.monotonic()
         worked = advance(self.db, self.root, now, self.checkpoint)
         if worked:
             self.report["research"] = brief(self.db, utc_now())
             self.report["last_seconds"] = round(time.monotonic() - self.job_start, 2)
+        self.report["computed_at"] = utc_iso(now)
         self.publish("Processing" if worked else "Waiting for closed rounds")
         return 2 if worked else 25
 

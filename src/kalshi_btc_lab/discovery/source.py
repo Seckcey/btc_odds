@@ -5,6 +5,7 @@ import gzip
 import json
 from pathlib import Path
 import sqlite3
+import zlib
 
 from ..lab_plan import PERIOD
 from ..quiet_worker import TICKER
@@ -31,8 +32,7 @@ def screen(root, start, count):
             "SELECT ticker,open_time,close_time,price_ranges_json,status,result,settlement_ts "
             "FROM markets WHERE open_time>=? AND open_time<? ORDER BY open_time LIMIT ?",
             (utc_iso(start)[:19], utc_iso(end)[:19], 2 * count + 1)).fetchall()
-    if len(rows) > 2 * count:
-        raise Unusable("Ambiguous market calendar")
+    overflow = len(rows) > 2 * count
     by_open = {}
     for row in rows:
         by_open.setdefault(parse_utc(row["open_time"]), []).append(dict(row))
@@ -46,7 +46,12 @@ def screen(root, start, count):
     results = []
     for i in range(count):
         opened = start + i * PERIOD
-        matches = by_open.get(opened, [])
+        # A truncated calendar cannot prove uniqueness. Resolve affected windows
+        # individually, bounding even a corrupt calendar to three rows per lookup.
+        if overflow and count > 1:
+            results.extend(screen(root, opened, 1))
+            continue
+        matches = [] if overflow else by_open.get(opened, [])
         market = matches[0] if len(matches) == 1 else {}
         reasons, stats = [], {}
         ticker = market.get("ticker", "")
@@ -78,7 +83,7 @@ def first_delay(root, item):
     try:
         row = next(records(root, item["market"]))
         return round((parse_utc(row["received_at_utc"]) - parse_utc(item["open"])).total_seconds(), 3)
-    except (StopIteration, OSError, EOFError, ValueError, KeyError, TypeError):
+    except (StopIteration, OSError, EOFError, ValueError, KeyError, TypeError, zlib.error, OverflowError):
         return None
 
 

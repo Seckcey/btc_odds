@@ -8,12 +8,12 @@ const assert = require("node:assert/strict");
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
-    const arm = {net: "0.09", trades: 1, fees: ".01", counts: {}, actions: [], available: "80.09", idle: 20, equity: "100.09"};
+    const arm = {observed:3, net: "0.09", trades: 1, fees: ".01", counts: {}, actions: [], available: "80.09", idle: 20, equity: "100.09"};
     const data = {
       at: new Date().toISOString(), state: "Processing", quality: {count:96, clean:40, shared:52, delayed:9, reasons:{"quiet gap":2}},
       research: {id:1, day:[5,3], phase:"forward", count:5, target:1344, backlog:2, usable:3, processed:5,
         trials:255, families:23, folds:[], excluded:{gap:2}, peak:{}, completed:[], names:{settle:"Wait <img>"},
-        plan:{slots:[["settle",7]], allocation:80, cap:7}, forward_results: {verdict:"Provisional", clean:3, rounds:5,
+        plan:{slots:[["settle",7]], allocation:80, cap:7}, forward_results: {target:1344, verdict:"Provisional", clean:3, rounds:5,
           arms:{"100":arm,benchmark:arm,stress:arm,deposit:arm,shortage:arm}, regimes:{}, delta:0}}
     };
     let calls = 0;
