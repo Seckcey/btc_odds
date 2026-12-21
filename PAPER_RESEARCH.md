@@ -26,9 +26,86 @@ Separate starts of $50, $100, $150, $250, $500, $600 and $1,000 share the frozen
 
 ## Running and recovering
 
-Both practice Compose files define `discovery`. Precreate a private `discovery/report` under the practice data root owned by UID 1000. Use the matching practice image for the worker and dashboard. Only the dashboard needs the new read-only report mount. No database migration, key, port, external inference or cloud account is needed. Never use the other application's checkout, ledger or services. Run only explicitly targeted services with the practice release lock, verified prior images and manifest and a flat practice window. Preserve the original readers, manual test worker, collector data and existing report trees.
+Both practice Compose files define `discovery`. Precreate a private `discovery/report` under the practice data root owned by UID 1000. Use the matching practice image for the worker and dashboard. Only the dashboard needs the new read-only report mount. The `discovery` service needs no database migration, key, port, external inference or cloud account. Never use the other application's checkout, ledger or services. Run only explicitly targeted services with the practice release lock, verified prior images and manifest and a flat practice window. Preserve the original readers, manual test worker, collector data and existing report trees.
 
 - Limits are 0.5 CPU, 768 MiB RAM, 64 MiB temporary space and 48 processes. The worker lowers scheduling priority, yields at one-minute host load 3.5, waits for reader heartbeats within 30 seconds and pauses before 1.8 GB of SQLite data or under 2 GiB free. A replay that exceeds ten minutes is excluded so one oversized book cannot stall the queue. A load or operator pause retries the unfinished job. There is no automatic deletion. CPU seconds and peak resident memory are per process, database size excludes transient journal and log space. Health checks measure publication freshness, including waiting or paused reports.
 - Create `discovery/PAUSE` to yield, remove that file to resume. A running job may finish or restart from its beginning. Stop the discovery service for a consistent offline backup of its private directory. The single writer takes `worker.lock`. The queue and evidence live in `research.db`. A unique opening and a transactional insert prevent duplicate scoring. Plans and trial rankings freeze in one transaction. A changed protocol stops an unfinished study until the matching image is restored. Never relabel or overwrite an old study.
 - Check the status, last update, processed count, backlog and exclusion reasons. A stale summary is not proof of a working researcher. Persistent retries need inspection of reader health, permissions, storage and the exact study version. To roll back, stop only discovery, restore the previous practice dashboard image and Compose manifest under the release lock and retain all research data. Do not restart the host or remove volumes.
+- The optional [analysts](#optional-analysts) use a separate service. Nothing above depends on it.
 - Run `python -m pytest tests/test_discovery.py` and the practice suite with locked dependencies in a synthetic Python 3.12 environment. The browser fixture runs `tests/lab_preview.py` with `tests/research_browser.cjs` on isolated loopback. No real data belongs in tests or code reviews.
+
+## Optional analysts
+
+**Research → Analysts** lets the signed-in owner ask up to six hosted models to comment on one morning fact sheet. Every switch starts off. The view is absent when dashboard sign-in is disabled. The statistics worker, its database, its studies and its verdicts are unchanged and do not know this feature exists.
+
+### What leaves the machine
+
+The `analysts` service reads only `brief.json`. Around 7:05 AM Pacific it freezes one fact sheet. Every request contains the following.
+
+- The fact sheet. It holds counts, rounded paper results with the previous sheet's values, the study number, the study stage, the first 12 characters of the protocol hash, codes for this verdict and the last finished one, and three times. Those are when the figures were computed, how far the reader checks reach and when the previous sheet was computed.
+- Fixed instructions and an answer format. They describe the lab, its test rules and the allowed codes.
+- On weekly idea runs, the instructions also list every rule family in the discovery catalogue with its short name, price band, start minute and exit settings.
+
+Balances, market tickers, the chosen challenger, exclusion reasons, rationale, your scores and your username are never sent. The worker does not receive your username at all. Approve data sharing with a provider on this basis.
+
+An unknown verdict, an unexpected format or counts that cannot be right stop the run. Figures or reader checks from more than 30 minutes ago are never used, and no request leaves after its sheet passes that age. The morning is skipped if no acceptable summary appears within 30 minutes of the planned time, and there is no catch-up. While `settings.json` is missing or damaged the worker schedules nothing and shows no next run. Once it is readable again, your configured time applies. A morning still ahead or inside its 30 minutes runs, and missed ones are listed as skipped without a request. When the first valid settings arrive after the planned time, the first run is the next day.
+
+Every enabled model gets the same instructions, sheet, answer format, deadline and output allowance. It returns codes and references only. A wrong window, arm, comparator, direction or verdict rejects the whole answer. So does a claim whose cited facts do not show the problem that day, a next step that does not fit, or an idea whose mechanism does not match its recipe. The page then writes the explanation from the frozen sheet. That wording is saved once and is not rewritten by later versions. Provider text is never shown, logged or stored. A template built from fixed rules always appears and is never credited to a model.
+
+### Setting it up
+
+1. Create `analysts/control` and `analysts/worker/report` under the practice data root, owned by UID 1000. Do this before updating the dashboard. Without them a switch change reports that it was not saved.
+2. Create a setup folder outside the source tree, owned by UID 1000 with mode 700. The public manifest uses `/srv/kalshi-btc-lab/analyst-setup`. The local manifest uses `KALSHI_ANALYST_SETUP`. Only the analyst service mounts it.
+3. Add `openai.key`, `anthropic.key` or `google.key` as needed with mode 600. Use dedicated API credentials with a provider-side spending cap. A chat subscription is not an API credential. A key readable by other users is refused.
+4. Add `settings.json` with mode 600. Confirm the model ID, access, data terms and current rates with each provider first. The app never guesses a price.
+
+```json
+{
+  "version": 1,
+  "shadow": true,
+  "weekly_ideas": false,
+  "hour_pacific": 7,
+  "minute": 5,
+  "max_output_tokens": 6000,
+  "monthly_limit_usd": "REPLACE",
+  "models": {
+    "gpt-6.3-astra": {
+      "approved": true,
+      "verified_on": "YYYY-MM-DD",
+      "input_usd_per_million": "REPLACE",
+      "output_usd_per_million": "REPLACE",
+      "monthly_limit_usd": "REPLACE"
+    }
+  }
+}
+```
+
+Amounts are quoted decimals. Optional model settings are `cached_input_usd_per_million`, `reasoning` (`low`, `medium` or `high`) and `accepted_versions`. Without a cached rate, cached input is priced at the full input rate. An accepted version must be the exact model ID followed by a release tag such as `-001` or `-preview`. Dated versions are accepted without listing them. A different model name is a settings mistake and blocks that connection. The other five IDs are `gpt-6.2-sol`, `claude-opus-5-5`, `gemini-4-neon`, `gemini-4-carbon` and `claude-fable-5-2`. The endpoints are fixed in the code. A reply from any other model is rejected.
+
+5. Start only this service with `docker compose --profile analysts up -d --no-build --no-deps analysts` and the usual release checks. Settings and keys are read again on every pass, so rotation needs no restart. To remove the feature, stop `analysts`. The switches and history remain.
+
+### Switches, retries and cost
+
+- Turning an analyst on needs the latest page state and joins the next morning batch. Turning one off always saves, even from an old page. Any off and on cycle invalidates earlier work. The worker checks the switch again as the last step before sending, before a retry and before accepting an answer.
+- Each batch freezes the exact request. Withdrawing approval or changing the private check, weekly ideas, reasoning, output allowance or prompt cancels its unfinished work, including after an update. Charges already made are kept.
+- The last check runs immediately before each call. It reads the settings, the credential and then the switches again. If the credential, rates, rate verification date, either limit or accepted versions differ from those used for the reserve, nothing is sent, the reserve is freed and that request is cancelled for the day. Later requests use the new values, including a rotated key. A change after this check cannot recall the request. Its answer can still be used after a valid rate, limit or key change, and its charge uses the reserved rates.
+- The provider calls used here cannot be cancelled once sent. A late answer is discarded and its charge is kept. If the switches or settings cannot be read when a reply arrives, the reply is held until they can be read or the deadline passes. A reply that cannot be saved, for example because a backup has the ledger open, is also held and saved on a later pass. It is not requested or charged again, and other analysts continue.
+- Only a failed connection, a 429 reply or Anthropic's 529 reply is retried, once. A timeout, a broken connection, a 503 or another server error is ambiguous and is not resent. The same applies to a worker restart during a call.
+- Before each request the worker reserves the highest charge your saved rates allow and checks both monthly limits. A request without complete usage figures keeps its full reserve and shows as unconfirmed. Totals then read "At least". Compare them with the provider's usage page. These limits are estimates based on your configured rates, so keep the provider-side cap as well.
+- When the combined limit runs low, waiting calls first give earlier replies a chance to free their reserves. After that, analysts that no longer fit are skipped with a budget reason. The order rotates with each date so the same analysts are not always first.
+- The 30-day estimate assumes 37.5 daily calls of 6,000 input and 900 output tokens. With weekly ideas it adds five calls of 12,000 and 2,500. Real answers under the current settings replace these figures after five daily or three weekly answers. Refused and unconfirmed calls are never averaged in. Each attempt in the ledger keeps its rates, their verification date, reasoning setting and output allowance.
+- `worker/state/analysts.db` holds sheets, jobs, attempts and drafts. `control/control.db` holds switches, reviews and scores as an append-only log. If the dashboard stops in the middle of a save, the worker sends nothing until you open the Analysts page. That read can roll back the interrupted save and return to the last saved state. A log missing a required table or column is reported as unreadable, and it blocks reads, saves and new requests. A corrupt page deeper in the feedback history is different. A switch change may still save even though the overview cannot load. When the worker cannot read the full feedback history, it sends no new requests on that pass. A zero-byte file reads as new, with all analysts off. The app does not repair corrupted tables or restore a backup for you. Stop the affected services, which are the dashboard and `analysts` for `control.db`, before restoring a good backup. Also stop the relevant service before copying either file. The report folder holds generated copies of the last 90 mornings and up to 100 recipes. The ledger keeps everything.
+
+### Private check, comparison and ideas
+
+`shadow` defaults to true. Calls run and cost money, but answers stay hidden. The comparison tables still show accuracy totals, reliability and cost. Review at least 14 private days before setting it to false. The page counts the days but does not enforce the wait.
+
+Published answers appear together after the last analyst finishes. With two or more, names stay hidden until each answer has a score from 1 to 5 or you choose to show them. Scores enter the comparison only after that. Accuracy for a morning you have not finished scoring joins after a week, because an earlier change in the totals could name an author. Reliability and cost always count at once.
+
+Comparisons use only mornings both analysts answered and need at least 10. Availability uses every eligible morning. A new confirmed version, prompt, reasoning setting or output allowance starts a new history. A failed or mismatched reply does not. Treat 30 days as a checkpoint. There is no blended score.
+
+`weekly_ideas` works only after the private check. Each Monday an enabled model can offer up to three recipes from the existing discovery catalogue. Drafts are frozen on arrival, equal recipes are grouped and every proposer keeps credit. Names stay hidden until your first decision, and per-analyst counts leave out a draft until then. If only one analyst was on, you will still know who wrote it. Approval is a recommendation for a separately reviewed catalogue release. Nothing is added to discovery automatically.
+
+**Paper results** stays pending. Comparing analysts on future rounds needs a new predeclared protocol with equal slots, matched windows, a frozen baseline without AI and its own multiple-comparison rules. The current study cannot provide that and its statistical budget is not shared.
+
+Run `python -m pytest tests/test_analysts.py tests/test_analysts_rules.py tests/test_analysts_publisher.py` in the synthetic environment. The last file checks the fact sheet against summaries written by the real statistics worker. For the browser check, start `tests/analysts_preview.py` and run `tests/analysts_browser.cjs`. Restart the preview before each run. Both use mock providers.

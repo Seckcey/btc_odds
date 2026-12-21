@@ -18,6 +18,8 @@ Open **Research** on the signed-in practice dashboard (`/#research`). The networ
 
 These are local statistical tests with no AI API charges. There is no real account connection or automatic promotion. See the [research protocol and operations guide](PAPER_RESEARCH.md) for execution assumptions, timing, cash scenarios, limits and recovery.
 
+**Analysts** is an optional view beside the daily briefing for the signed-in owner. Up to six hosted models can comment on the same morning fact sheet. All six start off and need a separate service, credentials, rates and spending limits. The daily briefing works the same without them. They cannot change a figure, a verdict, a study or an order. API charges apply once an analyst is connected and switched on. See [optional analysts](PAPER_RESEARCH.md#optional-analysts).
+
 ## Fair tests and shared practice wallet
 
 Open **Practice recipes** to sort the existing accounts by recent dollars, total profit, drop, fees per completed trade, activity or name. The time filters use market closes through the last 15-minute boundary. The new column covers the selected period. The other columns still show lifetime results. A short history can look better than a longer one.
@@ -151,7 +153,7 @@ python -m kalshi_btc_lab.cli friction-report
 
 ```bash
 # Create directories writable by UID 1000 before first launch
-mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,discovery/report}
+mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,discovery/report,analysts/control,analysts/worker/report}
 # Build and run in background
 docker compose -p kalshi-btc-lab build
 docker compose -p kalshi-btc-lab up -d
