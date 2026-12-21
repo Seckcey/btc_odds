@@ -42,7 +42,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
         SESSION_COOKIE_SAMESITE="Strict",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     )
-    login = PublicLogin(desk.home) if public else None
+    public_login = PublicLogin(desk.home) if public else None
     app.jinja_env.globals.update(public=public)
     host = HOST if public else f"127.0.0.1:{PORT}"
     origin = f"https://{host}" if public else f"http://{host}"
@@ -58,7 +58,9 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
     def protect():
         if request.host != host:
             abort(403)
-        if public and session.get("owner") and not login.active(session.get("owner")):
+        if public and request.headers.get("X-Forwarded-Proto") != "https":
+            abort(403)
+        if public and session.get("owner") and not public_login.active(session.get("owner")):
             session.clear()
         if request.method == "POST":
             if request.headers.get("Origin") != origin or not session.get("csrf"):
@@ -86,7 +88,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
         session.setdefault("csrf", secrets.token_hex(24))
         if request.method == "POST":
             if public:
-                owner = login.authenticate(request.form.get("username", ""), request.form.get("password", ""))
+                owner = public_login.authenticate(request.form.get("username", ""), request.form.get("password", ""))
                 if owner:
                     session.clear()
                     session.permanent = True
@@ -171,7 +173,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             action = request.form.get("action")
             if action == "logout":
                 if public:
-                    login.revoke(session["owner"])
+                    public_login.revoke(session["owner"])
                 session.clear()
                 return redirect("/signin")
             if public and action == "connect":
