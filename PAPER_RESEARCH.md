@@ -68,6 +68,15 @@ An unknown verdict, an unexpected format or counts that cannot be right stop the
 
 Every enabled model gets the same instructions, sheet, answer format, deadline and output allowance. It returns codes and references only. A wrong window, arm, comparator, direction or verdict rejects the whole answer. So does a claim whose cited facts do not show the problem that day, a next step that does not fit, or an idea whose mechanism does not match its recipe. The page then writes the explanation from the frozen sheet. That wording is saved once and is not rewritten by later versions. Provider text is never shown, logged or stored. A template built from fixed rules always appears and is never credited to a model.
 
+### Upgrading the Opus analyst
+
+The current [Anthropic model ID](https://platform.claude.com/docs/en/about-claude/models/overview) is `claude-opus-5-6`. The worker sends that exact ID. A reply from Opus 5.5 is rejected. No additional analyst or request is scheduled for the upgrade.
+
+- A fresh installation uses the new ID. For an existing installation, the worker can read the old `claude-opus-5-5` settings block. It keeps its approval, verified rates, reasoning and spending limit. A valid list of releases accepted for 5.5 applies only to that version. If you maintain the settings by hand, replace the old block with the new one and review any `accepted_versions` for 5.6. Do not list both IDs. A duplicate blocks Opus and leaves the other analysts available.
+- The latest saved Opus choice and the shared pause still apply. Charges and unresolved reservations for both versions use one monthly Opus allowance and count once toward the shared limit. The new model starts with an empty performance record. Old reports, draft authors and ratings keep their original identities.
+- A queued 5.5 request or retry ends on upgrade. A request interrupted after sending keeps its reservation when the cost is unknown. The worker never resends it. A restart does not create an extra morning or replace an existing report.
+- Update the dashboard and worker together using the [server upgrade notes](deploy/proxmox-vm/README.md#optional-analysts). Check the next scheduled result to confirm API access. A successful developer CLI run uses a separate account path.
+
 ### Setting it up with the key wizard
 
 On the production server the owner enters keys in a terminal wizard. The [server guide](deploy/proxmox-vm/README.md#optional-analysts) lists the operator steps around it. Start it from a normal terminal window on a computer that already knows the server's host key.
@@ -97,7 +106,7 @@ The first visit also writes `settings.json`, after the keys, so the worker never
 | --- | ---: | ---: | ---: |
 | `gpt-6.3-astra` | $8 | $40 | $0.40 |
 | `gpt-6.2-sol` | $2 | $10 | $0.10 |
-| `claude-opus-5-5` | $4 | $20 | $0.20 |
+| `claude-opus-5-6` | $4 | $20 | $0.20 |
 | `claude-fable-5-2` | $8 | $40 | $0.20 |
 | `gemini-4-neon` | $3 | $15 | $0.15 |
 | `gemini-4-carbon` | $4 | $20 | $0.20 |
@@ -157,7 +166,7 @@ Other installations keep every default below and start with the next scheduled m
 }
 ```
 
-Amounts are quoted decimals. Optional model settings are `cached_input_usd_per_million`, `reasoning` (`low`, `medium` or `high`) and `accepted_versions`. Without a cached rate, cached input is priced at the full input rate. An accepted version must be the exact model ID followed by a release tag such as `-001` or `-preview`. Dated versions are accepted without listing them. A different model name is a settings mistake and blocks that connection. The other five IDs are `gpt-6.2-sol`, `claude-opus-5-5`, `gemini-4-neon`, `gemini-4-carbon` and `claude-fable-5-2`. The endpoints are fixed in the code. A reply from any other model is rejected.
+Amounts are quoted decimals. Optional model settings are `cached_input_usd_per_million`, `reasoning` (`low`, `medium` or `high`) and `accepted_versions`. Without a cached rate, cached input is priced at the full input rate. An accepted version must be the exact model ID followed by a release tag such as `-001` or `-preview`. Dated versions are accepted without listing them. A different model name is a settings mistake and blocks that connection. The other five IDs are `gpt-6.2-sol`, `claude-opus-5-6`, `gemini-4-neon`, `gemini-4-carbon` and `claude-fable-5-2`. The endpoints are fixed in the code. A reply from any other model is rejected.
 
 5. Start only this service with `docker compose --profile analysts up -d --no-build --no-deps analysts` and the usual release checks. Settings and keys are read again on every pass, so rotation needs no restart. To remove the feature, stop `analysts`. The switches and history remain.
 

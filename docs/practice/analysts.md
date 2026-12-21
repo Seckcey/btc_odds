@@ -12,7 +12,7 @@ Sign in to **Practice** as the owner. Open **Settings** (`/#settings`). Choose a
 |---|---|---|---|
 | Astra 6.3 | `gpt-6.3-astra` | OpenAI · `openai.key` | Astra and Sol |
 | Sol 6.2 | `gpt-6.2-sol` | OpenAI · `openai.key` | Same provider, separate switch |
-| Opus 5.5 | `claude-opus-5-5` | Anthropic · `anthropic.key` | Opus and Fable |
+| Opus 5.6 | `claude-opus-5-6` | Anthropic · `anthropic.key` | Opus and Fable |
 | Fable 5.2 | `claude-fable-5-2` | Anthropic · `anthropic.key` | Same provider, separate switch |
 | Gemini Neon | `gemini-4-neon` | Google · `google.key` | Neon and Carbon |
 | Gemini Carbon | `gemini-4-carbon` | Google · `google.key` | Same provider, separate switch |
@@ -24,6 +24,16 @@ These are hosted APIs with no local model or automatic substitution. A developer
 - **On** means eligible at the next applicable batch. It does not buy credits, prove entitlement or force another batch today. With one funded provider, select its models and leave the others off until you want them participating. The app does not inspect or replenish credit balances.
 - **Worker status unknown** means a report is absent or old. The service could still be sending. The owner controls remain usable without a fresh report. If saving fails, read back the stored switch. Wait for confirmation before assuming it changed.
 - The worker profile, valid setup files, a usable summary, budget room, master state and each model's choice are independent requirements. A fresh control database has all six individually off. An existing installation always reflects its own log. Saving a new key never changes those choices.
+
+### What changes when Opus is upgraded
+
+Opus 5.6 takes the same place in **Settings** as Opus 5.5. If Opus was on, it stays on. If it was off, it stays off. Fable has a separate switch. Leave Fable off to skip it without affecting Opus.
+
+Earlier spending still counts this month. Earlier answers and ideas still name the model that produced them. Opus 5.6 earns its own scores starting with its first eligible briefing. It cannot take credit for an older answer or run a second time just because you installed the update.
+
+Refresh any page that was open during the upgrade. The dashboard can take a moment to receive the new worker report. **Unverified** means the app still needs a response from the new model. If the next scheduled call fails, check the Anthropic API account's model access and credit balance. Keep key values private.
+
+For a self-hosted copy, see [upgrade behavior and settings](../../PAPER_RESEARCH.md#upgrading-the-opus-analyst).
 
 ## Provisioning a separate instance
 

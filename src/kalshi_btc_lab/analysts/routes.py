@@ -12,7 +12,7 @@ import re
 from flask import g, jsonify, request
 
 from ..time_utils import parse_utc, utc_now
-from .catalog import DECISIONS, MODELS, REVIEW_REASONS
+from .catalog import DECISIONS, MODELS, REVIEW_REASONS, SUCCESSOR
 from .control import ALL, Conflict, Control, ControlError
 from .facts import Unavailable, load
 from .scores import disclosed
@@ -90,9 +90,10 @@ def overview(control, folder):
     keep = ("at", "state", "shadow", "setup", "private_days", "private_goal", "weekly", "month", "waiting", "limit",
             "committed", "days", "ideas", "ideas_waiting", "queue_left_out", "idea_run")
     scores = index.get("scores")
-    current = index.get("revision") == state.revision
+    # An upgrade leaves the revision alone, so a report about other analysts must be recognized by its roster.
+    current = index.get("revision") == state.revision and set(index.get("models", {})) == set(MODELS)
     if scores and not current:
-        # The group table names the analysts that were on. After a switch change it waits for the worker.
+        # The group table names the analysts that were on. After either change it waits for the worker.
         scores = dict(scores, everyone=None)
     return dict({k: index.get(k) for k in keep}, online=online, revision=state.revision, running=running, models=rows,
                 scores=scores, scores_current=current, next=index.get("next") if online else None,
@@ -163,9 +164,13 @@ def register(app, config):
         if refusal := denied(writing=True):
             return refusal
         data = payload(target=str, on=bool, revision=int)
-        if not data or (data["target"] != ALL and data["target"] not in MODELS):
+        target = data["target"] if data else None
+        if data and not data["on"] and target not in MODELS:
+            # Off always saves, even from a page that still shows the replaced model. On needs the current page.
+            target = SUCCESSOR.get(target, target)
+        if not data or (target != ALL and target not in MODELS):
             return refuse("Choose one of the listed analysts.", 400)
-        return save(lambda: control.switch(data["target"], data["on"], data["revision"]))
+        return save(lambda: control.switch(target, data["on"], data["revision"]))
 
     @app.post(ROUTE + "/rate")
     def analysts_rate():

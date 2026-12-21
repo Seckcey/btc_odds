@@ -158,6 +158,7 @@
         box => {
           put(box, "span", m.spent == null ? "Unknown" : (m.unpriced ? "At least " : "") + usd(m.spent, 4));
           if (m.unpriced) put(box, "small", plural(m.unpriced, "call", "calls") + " unconfirmed · up to " + usd(m.reserved, 4) + " more");
+          if (m.earlier?.length) put(box, "small", "Includes earlier calls by " + m.earlier.join(" and "));
           if (m.limit) put(box, "small", "Limit " + usd(m.limit));
         },
         box => { put(box, "span", m.estimate == null ? "Unknown" : usd(m.estimate)); if (m.estimate != null) put(box, "small", "From " + m.basis); }]));
@@ -282,18 +283,21 @@
     put(out, "small", "Days when an analyst was off, paused or not set up are left out. Private checks count here.");
     put(out, "h4", "Head to head");
     const names = data.models.map(m => [m.id, m.name]);
-    chosen.left ||= names[0][0];
-    chosen.right ||= names[1][0];
+    // A page left open across an upgrade may still hold an analyst that is no longer listed.
+    const listed = id => names.some(([key]) => key === id);
+    if (!listed(chosen.left)) chosen.left = names[0][0];
+    if (!listed(chosen.right)) chosen.right = names[1][0];
     const picks = put(out, "div", null, {cls: "lab-fields"});
     select(picks, "First analyst", "left", names, chosen.left, value => { chosen.left = value; render(); });
     select(picks, "Second analyst", "right", names, chosen.right, value => { chosen.right = value; render(); });
     const pair = s.pairs.find(p => p.models[chosen.left] && p.models[chosen.right]);
-    if (chosen.left === chosen.right || !pair) put(out, "p", "Choose two different analysts.");
+    if (chosen.left === chosen.right) put(out, "p", "Choose two different analysts.");
+    else if (!pair) put(out, "p", "This comparison appears after the analyst worker reports.");
     else overlap(out, pair, [chosen.left, chosen.right], "Head to head", s.minimum);
     if (s.everyone || !data.scores_current) {
       put(out, "h4", "All enabled analysts");
       if (s.everyone) overlap(out, s.everyone, Object.keys(s.everyone.models), "All enabled analysts", s.minimum);
-      else put(out, "p", "Updating after your last switch change.");
+      else put(out, "p", "Updating after a switch or model change.");
     }
     put(out, "h4", "Research ideas");
     put(out, "p", (data.ideas_waiting ? plural(data.ideas_waiting, "recipe waits", "recipes wait") + " for your review. " : "") +

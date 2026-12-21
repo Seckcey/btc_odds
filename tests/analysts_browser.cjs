@@ -125,8 +125,47 @@ const origin = "http://127.0.0.1:8108";
     await page.selectOption("#analysts-left", {label: "Astra 6.3"});
     await page.selectOption("#analysts-right", {label: "Gemini Carbon"});
     await page.getByText(/too little overlap/).first().waitFor();
-    await page.selectOption("#analysts-right", {label: "Opus 5.5"});
+    await page.selectOption("#analysts-right", {label: "Opus 5.6"});
     await page.getByRole("region", {name: "Head to head"}).waitFor();
+    assert.equal(await toggle("Opus 5.6").getAttribute("aria-checked"), "true");
+    assert.equal(await toggle("Opus 5.5").count(), 0);
+
+    // Spending by the replaced model stays in this month's total and is named there.
+    assert.equal(await switches.getByText(/Includes earlier calls/).count(), 0);
+    await page.route(overview, async r => {
+      const reply = await r.fetch(), body = await reply.json();
+      body.models.find(m => m.name === "Opus 5.6").earlier = ["Opus 5.5"];
+      await r.fulfill({response: reply, json: body});
+    });
+    await reopen();
+    await switches.getByText("Includes earlier calls by Opus 5.5", {exact: true}).waitFor();
+    await page.unroute(overview);
+    await reopen();
+    await page.waitForFunction(() => !document.getElementById("analysts-switches").textContent.includes("Includes earlier calls"));
+
+    // Until the upgraded worker reports, an older report is not shown as the new model's result.
+    const compared = page.locator("#analysts-scores");
+    await page.route(overview, async r => {
+      const reply = await r.fetch(), body = await reply.json();
+      const id = body.models.find(m => m.name === "Opus 5.6").id;
+      for (const group of [body.scores, ...body.scores.pairs]) {
+        if (!group.models[id]) continue;
+        group.models["claude-opus-5-5"] = group.models[id];
+        delete group.models[id];
+      }
+      body.scores.everyone = null;
+      body.scores_current = false;
+      await r.fulfill({response: reply, json: body});
+    });
+    await reopen();
+    await compared.getByText("Updating after a switch or model change.", {exact: true}).waitFor();
+    await compared.getByText("This comparison appears after the analyst worker reports.", {exact: true}).waitFor();
+    assert.equal(await compared.getByRole("region", {name: "Reliability"}).getByRole("rowheader", {name: "Opus 5.6"}).count(), 0);
+    assert(!/claude-opus|Opus 5\.5/.test(await compared.innerText()), "replaced model in the comparison");
+    assert.equal(await page.locator("#analysts [role=switch]").count(), 6);
+    await page.unroute(overview);
+    await reopen();
+    await compared.getByRole("region", {name: "Head to head"}).waitFor();
 
     // Drafts hide their author until a decision and unsupported ones cannot be approved.
     const drafts = page.locator("#analysts-queue article");
