@@ -32,6 +32,7 @@ LAB_PAGE = """
       <label>Round spending limit ($)<input type="number" min="0.01" max="9999999.99" step="0.01" id="lab-cap" placeholder="Optional"></label>
       <button type="button" id="lab-split">Split budget evenly</button>
     </div>
+    <p>Each order must fit the available cash and round limit including estimated fees and a rounding allowance of 1¢ plus $0.0001 per contract. Only actual purchases and fees count afterward.</p>
     <div id="lab-slots"></div>
     <p id="lab-balance" role="status"></p>
     <p>Starts at the next full round. With under 10 seconds left, we allow one more round for setup. The original 37 accounts keep running unchanged.</p>
@@ -87,7 +88,7 @@ LAB_PAGE = """
       <div class="lab-table" id="lab-table" tabindex="0" role="region" aria-label="Sortable recipe results"></div>
       <details><summary>How to read the numbers</summary>
         <p>All copies start with the same cash. The default comparison ranks by gain after fees divided by the starting amount. Ties favor the smaller drop from a previous high. The table also shows the dollar result. The two stress tests stay separate.</p>
-        <p>A full week needs 50 finished trades and a full day needs 10. Both need at least 90% of rounds known. These display rules still leave uncertainty. A hot day can be luck. The six-hour view is always a preview.</p>
+        <p>A week or more needs 50 clean trades. The day view and shorter completed tests need at least 24 hours and 10 clean trades. Both need at least 90% of rounds known. These display rules still leave uncertainty. A hot day can be luck. The six-hour view is always a preview.</p>
         <p>“Without best 3” removes the three largest winning rounds. A dash means too few wins or no other trades. “1¢ worse” subtracts one cent per contract bought. Both keep later decisions unchanged. Drop measures the largest slide from an earlier high after fees.</p>
         <p>All copies try once at the price available after an estimated 1¼-second check and ¼-second order trip. Partial purchases count. Size and timing variations can become identical. Two extra practice cases test slower orders or half the visible supply. Real fills can differ.</p>
       </details>

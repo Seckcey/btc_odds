@@ -15,7 +15,7 @@ const PracticeResults = (() => {
   const states = {skip:"No qualifying purchase", settling:"Waiting for the previous trade to settle",
     cash:"Too little cash for this size", recheck:"The signal changed during the price check",
     busy:"Another slot was placing an order", opposite:"The other direction had already been bought",
-    cap:"This would exceed the round limit", goal:"The target was out of reach", miss:"Order sent but nothing filled",
+    cap:"The order with fees and rounding allowance would exceed the round limit", goal:"The target was out of reach", miss:"Order sent but nothing filled",
     pending:"Order awaiting a fill", held:"Bought, awaiting sale or settlement", closed:"Trade finished", unknown:"Missing price at order arrival"};
   function label(r) {
     if (r.group === "size") return "Size test · originally " + r.key.split("_")[1];
@@ -31,21 +31,24 @@ const PracticeResults = (() => {
         (r.minutes ? "." : ". Otherwise wait for settlement.");
     return "During minutes " + r.minute + "–14, try to buy " + size + " at " + r.low + "–" + r.high +
       "¢ if prices are calm and the full-size signal passes. " +
-      (r.entry_room ? "Require room for 3% at entry, even though this recipe waits. " : "") + exit;
+      (r.entry_room ? "Require room for " + (r.entry_goal ?? 3) + "% at entry, even though this recipe waits. " : "") + exit;
   }
-  function rowStatus(stat, mode, r, prior) {
+  function rowStatus(stat, mode, r, prior, finished) {
     if (!r.desk) return "Stress test";
     if (mode === "preview") return "Preview";
-    const day = mode === "day" || mode === "cool";
+    const day = mode === "day" || mode === "cool" || (finished && stat.rounds < 672);
     const needed = day ? 96 : 672;
-    if (stat.rounds < needed || (mode === "cool" && prior.rounds < 96)) return "Too early";
+    if (stat.rounds < needed) return finished ? "Under 24 hours" : "Too early";
+    if (mode === "cool" && prior.rounds < 96) return finished ? "Under two days" : "Too early";
     if ([stat, ...(mode === "cool" ? [prior] : [])].some(x => x.known < x.rounds * .9)) return "Data missing";
     if (stat.clean_trades < (day ? 10 : 50) || (mode === "cool" && prior.clean_trades < 10)) return "Too few trades";
     return "Comparable";
   }
   function table(b) {
     const windows = b.finished ?
-      {week:"Final 7 days", day:"Final 24 hours", preview:"Final 6 hours · preview", cool:"Final day vs prior day"} :
+      {week:b.rounds < 672 ? "Whole test · under 7 days" : "Final 7 days",
+       day:b.rounds < 96 ? "Whole test · under 24 hours" : "Final 24 hours",
+       preview:b.rounds < 24 ? "Whole test · preview" : "Final 6 hours · preview", cool:"Final day vs prior day"} :
       {week:"Best this week · 7 days", day:"Hot · last 24 hours", preview:"Last 6 hours · preview", cool:"Cooling off · day vs prior day"};
     for (const [key, title] of Object.entries(windows)) el("sort").querySelector('[value="'+key+'"]').textContent = title;
     const mode = el("sort").value, group = el("group").value, filter = el("filter").value;
@@ -53,7 +56,7 @@ const PracticeResults = (() => {
     const rules = new Set();
     const rows = b.catalog.filter(r => !group || r.group === group).map(r => {
       const s = b.scores[r.key][period], prior = b.scores[r.key].prior;
-      const status = rowStatus(s, mode, r, prior);
+      const status = rowStatus(s, mode, r, prior, b.finished);
       const f = +s.cost ? 100 * s.fees / s.cost : null;
       const change = s.rounds === 96 && prior.rounds === 96 ? s.net - prior.net : null;
       const value = {drop:s.trades ? -s.drop : null, fees:f === null ? null : -f, trades:s.trades,
@@ -95,7 +98,7 @@ const PracticeResults = (() => {
     const enough = b.finished && !b.interrupted && !early && c.known >= b.rounds * .9 && c.known && p.days >= 7 &&
       (c.both || 0) + (c.left || 0) >= 50 && (c.both || 0) + (c.right || 0) >= 50;
     const verdict = b.groups[p.baseline] === b.groups[p.challenger] ? "Same normalized rules" :
-      !enough ? "Too early or incomplete" : +c.delta > 0 ? "Challenger ahead" : +c.delta < 0 ? "Current recipe ahead" : "Tied";
+      !enough ? (b.finished ? "Insufficient evidence" : "Too early or incomplete") : +c.delta > 0 ? "Challenger ahead" : +c.delta < 0 ? "Current recipe ahead" : "Tied";
     el("summary").innerHTML = metric("Each solo copy", dollars(p.budget), p.size + " contracts per buy") +
       metric("Shared result", b.rounds ? gain(result) : "—", slots.length+" slots · finished trades only") +
       metric("Challenger minus current", c.known ? gain(c.delta) : "—", verdict) +

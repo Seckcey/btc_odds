@@ -120,7 +120,8 @@ def old_totals(root, markets, now):
                                         if since <= v and (eid, t) not in blocked}
             for eid, ticker, spent, back in db.execute(
                 "SELECT experiment_id,ticker,committed_cash_usd,realized_net_proceeds_usd "
-                "FROM paper_episodes WHERE state='closed' AND closed_at_utc >= ?", (start.date().isoformat(),)
+                "FROM paper_episodes WHERE state='closed' AND exit_reason IS NOT 'unobserved_entry' "
+                "AND closed_at_utc >= ?", (start.date().isoformat(),)
             ):
                 stamp = closes.get(ticker)
                 if stamp and start < stamp <= end and eid in keys:

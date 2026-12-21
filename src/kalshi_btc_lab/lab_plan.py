@@ -105,6 +105,7 @@ def catalog():
         items.append(dict(key=r.key, name=r.name, version=r.digest, group=getattr(r, "group", "first"),
                           family=seen.setdefault(family(r), r.key),
                           desk=r.key not in STRESS, hold=r.hold, minute=int(spec.min_seconds_elapsed // 60),
+                          entry_goal=float(spec.target_roi * 100) if r.hold and spec.target_roi is not None else None,
                           entry_room=r.hold and spec.target_roi is not None,
                           goal=None if r.hold or spec.target_roi is None else int(spec.target_roi * 100),
                           loss=None if r.hold or spec.loss_stop_net_roi is None else int(-spec.loss_stop_net_roi * 100),

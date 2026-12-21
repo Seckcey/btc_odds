@@ -43,7 +43,7 @@ const PracticeCompare = (() => {
     const key = el("left").value, other = el("right").value;
     const x = a.scores[key].all, y = a.scores[other].all;
     const names = [key,other].map(k => a.catalog.find(r => r.key === k));
-    const differences = Object.entries({minute:"start minute",goal:"profit target",loss:"loss trigger",minutes:"exit time",hold:"holding to settlement",low:"entry price",entry_room:"room for profit at entry"}).filter(([k])=>names[0][k] !== names[1][k]).map(([,text])=>text);
+    const differences = Object.entries({minute:"start minute",goal:"profit target",loss:"loss trigger",minutes:"exit time",hold:"holding to settlement",low:"minimum entry price",high:"maximum entry price",entry_goal:"room for profit at entry"}).filter(([k])=>names[0][k] !== names[1][k]).map(([,text])=>text);
     const heading = a.groups[key] === a.groups[other] ? "Both use the same rules in this test." :
       "Different rules include " + (differences.join(", ") || "the full-size entry screen or simulated fills") + ".";
     const notes = [x,y].map((r,i) => "<p><b>"+esc(label(names[i]))+"</b> · "+esc(rule(names[i],a.plan.size))+

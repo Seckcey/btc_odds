@@ -182,6 +182,7 @@ def test_unknown_arrival_is_not_no_trade(lab):
     e = a["settle"].event(T)
     assert e["state"] == "unknown" and measure([e], 1)["missing"] == 1
     assert a["settle"].broker.available_cash_usd == 80
+    assert a["settle"].broker.episode_meta[f"{a['settle'].id}:{T}"]["state"] == "cancelled_unfilled"
 
 
 def test_no_double_count_or_missing_profit():
@@ -268,11 +269,13 @@ def test_old_views_use_market_close_and_never_charge_fees_twice(tmp_path):
             f.parent.mkdir(exist_ok=True)
             with closing(sqlite3.connect(f)) as ledger:
                 ledger.execute("CREATE TABLE paper_episodes(experiment_id,ticker,committed_cash_usd,"
-                               "realized_net_proceeds_usd,state,closed_at_utc)")
+                               "realized_net_proceeds_usd,state,closed_at_utc,exit_reason)")
                 if path == "quiet/practice":
                     for t in [T, "past", "future"]:
-                        ledger.execute("INSERT INTO paper_episodes VALUES(?,?,?,?,?,?)",
+                        ledger.execute("INSERT INTO paper_episodes VALUES(?,?,?,?,?,?,NULL)",
                                        (key.experiment_id,t,"2.9","3","closed",utc_iso(END)))
+                    ledger.execute("INSERT INTO paper_episodes VALUES(?,?,?,?,?,?,?)",
+                                   (RECIPES[-1].experiment_id,T,"0","0","closed",utc_iso(END),"unobserved_entry"))
                 ledger.commit()
         result = old_totals(tmp_path,db,END)
         assert len(result["rows"]) == 37
@@ -370,7 +373,7 @@ def test_busy_is_not_a_false_signal_and_goal_survives(lab):
     rotate_accounts(s.accounts,END,None)
     assert a["goal_7"].event(T)["state"] == "goal"
     info = next(r for r in catalog() if r["key"]=="hold")
-    assert info["entry_room"] and info["goal"] is info["loss"] is info["minutes"] is None
+    assert info["entry_room"] and info["entry_goal"] == 3 and info["goal"] is info["loss"] is info["minutes"] is None
 
 
 def test_restart_timestamp_does_not_predate_buys(lab):
