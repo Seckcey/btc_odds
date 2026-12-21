@@ -1,6 +1,40 @@
 name: kalshi-btc-lab
 
 services:
+  # Optional hosted commentary. Starts only with the "analysts" profile and its own setup folder.
+  analysts:
+    profiles: ["analysts"]
+    image: kalshi-btc-lab:0.1.0
+    command: ["python", "-m", "kalshi_btc_lab.analysts.worker"]
+    networks: [analysts_egress]
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    cpus: 0.25
+    pids_limit: 48
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/input/discovery:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/control:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker:/analysts
+      - ${KALSHI_ANALYST_SETUP:-/srv/kalshi-btc-lab/analyst-setup}:/run/analysts:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/analysts/report/index.json').st_mtime < 100"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+
   discovery:
     image: kalshi-btc-lab:0.1.0
     command: ["python", "-m", "kalshi_btc_lab.discovery.worker"]
@@ -195,6 +229,8 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/maker/report:/data/maker:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/report:/data/lab:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker/report:/data/analysts:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/data/analysts-control
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/inbox:/data/lab-inbox
       - ${KALSHI_RESEARCH_ROOT:-./research}:/data/research:ro
     read_only: true
@@ -222,3 +258,7 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+networks:
+  analysts_egress:
+    driver: bridge

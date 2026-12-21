@@ -15,6 +15,8 @@ from flask import Flask, Response, g, jsonify, redirect, render_template_string,
 from flask.json.provider import DefaultJSONProvider
 from waitress.proxy_headers import proxy_headers_middleware
 
+from .analysts.page import ANALYST_PANEL, ANALYST_TABS
+from .analysts.routes import register as register_analysts
 from .analytics import ParquetAnalytics
 from .auth import (
     LOGIN_CSRF_COOKIE_NAME,
@@ -181,6 +183,7 @@ DASHBOARD_HTML = (
 <link rel="stylesheet" href="/static/maker.css">
 <link rel="stylesheet" href="/static/lab.css">
 <link rel="stylesheet" href="/static/research.css">
+{% if auth_enabled %}<link rel="stylesheet" href="/static/analysts.css">{% endif %}
 </head>
 <body>
 <header class="hero-header">
@@ -274,8 +277,10 @@ DASHBOARD_HTML = (
 <section id="research" class="glance-section" aria-labelledby="research-title" hidden>
   <span class="lab-kicker">PAPER ONLY · AUTOMATIC RESEARCH</span>
   <h2 id="research-title">Daily briefing</h2>
+""" + ANALYST_TABS + """
   <p id="research-status" role="status">Waiting for the first report…</p>
   <div id="research-body"></div>
+""" + ANALYST_PANEL + """
 </section>
 <section id="maker-test" class="glance-section card" aria-labelledby="maker-title" hidden></section>
 
@@ -440,6 +445,7 @@ DASHBOARD_HTML = (
 <script src="/static/lab_compare.js" defer></script>
 <script src="/static/lab.js" defer></script>
 <script src="/static/research.js" defer></script>
+{% if auth_enabled %}<script src="/static/analysts.js" defer></script>{% endif %}
 <script src="/static/maker.js" defer></script>
 <script src="/static/round.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
@@ -1103,6 +1109,9 @@ def create_app(
         except OSError:
             return jsonify(error="Waiting for the research report."), 503
         return Response(data, mimetype="application/json")
+
+    # Owner-only switches and saved commentary. The dashboard never calls a provider.
+    register_analysts(app, config)
 
     @app.get("/api/practice/maker")
     def maker_results() -> Response:

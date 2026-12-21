@@ -1,0 +1,45 @@
+/* Owner-only analyst view. Shares the lab tables, metrics and callouts. */
+#research-views { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 4px 16px; }
+#research-views button, #analysts :is(button, select) {
+  font: inherit; font-size: .94rem; min-height: 44px; max-width: 100%; padding: 9px 14px; border-radius: 8px;
+  color: var(--text); background: var(--panel-elev); border: 1px solid var(--border); color-scheme: dark;
+}
+#research-views button, #analysts button { cursor: pointer; font-weight: 650; }
+#research-views button[aria-pressed=true], #analysts .analysts-switch[aria-checked=true] { background: var(--accent); color: var(--bg); }
+#analysts button:disabled { opacity: .6; cursor: default; }
+:is(#research-views, #analysts) button:enabled:hover, #analysts select:hover { border-color: var(--accent); }
+:is(#research-views, #analysts) :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+#analysts-status { padding-inline-start: 12px; border-inline-start: 3px solid var(--accent); }
+#analysts-error:empty { display: none; }
+#research #analysts-error { color: #ffa49a; }
+#analysts :is(h4, ul, p) { margin: 0 0 10px; }
+#analysts h4 { font-size: 1.05rem; line-height: 1.35; }
+#analysts .lab-table + h4, #analysts small + h4, #analysts p + h4 { margin-top: 24px; }
+#analysts ul { padding-inline-start: 20px; }
+#analysts li { margin-bottom: 8px; }
+#analysts label { display: block; font-weight: 600; margin-block: 12px; }
+#analysts select { display: block; width: min(100%, 420px); margin-top: 5px; }
+#analysts .lab-fields select { width: 100%; }
+#analysts summary { cursor: pointer; color: var(--accent); font-weight: 600; padding-block: 12px; }
+#analysts .lab-table { margin-block: 12px; }
+#analysts .lab-table tbody td { white-space: normal; }
+#analysts .lab-callout { margin-block: 12px; }
+#analysts .lab-callout > strong { display: block; margin-bottom: 8px; font-size: 1.05rem; }
+.analysts-switch { min-width: 68px; }
+.analysts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 14px; margin-block: 14px; }
+.analysts-answer, .analysts-draft, .analysts-blind { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
+.analysts-draft { margin-block: 14px; }
+.analysts-blind { background: var(--panel-elev); }
+#research #analysts .analysts-label { margin-top: 14px; color: var(--accent); font-weight: 650; }
+#research #analysts .analysts-focus { color: var(--text); font-weight: 600; }
+.analysts-score { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; }
+.analysts-score span { flex-basis: 100%; }
+#analysts .analysts-score button { min-width: 44px; padding-inline: 0; }
+.analysts-pill { display: inline-block; margin-bottom: 10px; padding: 3px 10px; font-size: .85rem; border: 1px solid var(--border); border-radius: 999px; }
+@media (max-width: 920px) {
+  #analysts .lab-table tbody td > :is(span, button) { margin-inline-start: auto; }
+}
+@media (max-width: 560px) {
+  #research-views { display: grid; grid-template-columns: 1fr 1fr; }
+  #analysts-pause { width: 100%; }
+}
