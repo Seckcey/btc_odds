@@ -49,6 +49,16 @@ Check free space on the mounted filesystem and measure daily growth. Full WebSoc
 
 When adding the comparisons to an existing five-account installation, choose a window with no open orders or positions. After loading the tested image, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps collector comparisons`. Leave the existing `quiet` service running. Check both health indicators, recent timestamps in `data/quiet/results.json` and `data/quiet-comparisons/report/results.json`, and the groups under **Practice recipes**. An incomplete first round has no new purchases. To roll back the comparisons, stop only `comparisons`, retain its ledger, and restore the previous image and manifest for the collector. Verify the original accounts and prices are current.
 
+### Fair tests upgrade
+
+Under the application release lock, verify the practice source, image, existing account IDs, fresh quotes and empty orders and positions on both desks. Use the early part of a new round. Retain the previous public manifest and immutable collector and maker images. Preserve the original practice and fee ledgers and journals. No existing ledger migration is required.
+
+Create `/srv/kalshi-btc-lab/data/lab` with child directories `inbox` and `report`, all owned by UID 1000 and writable only by the owner. The collector mounts only the inbox for writing and the reports for reading. The new networkless lab service only writes its own directory. It needs read-only access to public price files, market state and both practice ledger directories. Keep the inbox, report and all run databases together for recovery.
+
+With the tested practice image tagged, run `docker compose -f deploy/proxmox-vm/compose.public.yaml up -d --no-build --no-deps --wait collector maker lab`. Verify all three health checks, advancing prices and refreshed maker and lab reports. Confirm all 37 accounts and their original ledger fingerprints. The new authenticated routes under `/api/practice/lab` should reject signed-out requests. Signed-in users can inspect **Fair tests** and sort **Practice recipes**. The lab remains idle until a user starts a test. Only a new test creates its own database, never an account connection.
+
+For rollback, stop only `lab`. Keep its files. Restore the previous image tag and public manifest, recreate only `collector maker` with `--no-build --no-deps --wait`, and recheck the original accounts and feeds. Preserve new fee records. Earlier maker code ignores the added queue fields. A subsequent rules change leaves the saved results available and marks any unfinished test interrupted. Start a fresh test to use the new rules.
+
 ### Add the practice Fee test
 
 For an existing 37-account installation, use the application release lock and check the collector, practice accounts and private desk for open orders and positions. Use an empty window near the start of a round. Save the previous collector image, public manifest and source revision for rollback. Preserve all existing databases and journals.

@@ -1,6 +1,41 @@
 name: kalshi-btc-lab-public
 
 services:
+  lab:
+    image: kalshi-btc-lab:0.2.0
+    command: ["python", "-m", "kalshi_btc_lab.lab_worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    depends_on:
+      collector:
+        condition: service_healthy
+    volumes:
+      - /srv/kalshi-btc-lab/data/raw:/input/raw:ro
+      - /srv/kalshi-btc-lab/data/state:/input/state:ro
+      - /srv/kalshi-btc-lab/data/quiet:/input/quiet:ro
+      - /srv/kalshi-btc-lab/data/quiet-comparisons:/input/trials:ro
+      - /srv/kalshi-btc-lab/data/lab:/lab
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 896m
+    cpus: 0.90
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/lab/report/status.json').st_mtime < 45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   maker:
     image: kalshi-btc-lab:0.2.0
     command: ["python", "-m", "kalshi_btc_lab.maker_worker"]
@@ -126,6 +161,8 @@ services:
       - /srv/kalshi-btc-lab/data/quiet:/data/quiet:ro
       - /srv/kalshi-btc-lab/data/quiet-comparisons/report:/data/comparisons:ro
       - /srv/kalshi-btc-lab/data/maker/report:/data/maker:ro
+      - /srv/kalshi-btc-lab/data/lab/report:/data/lab:ro
+      - /srv/kalshi-btc-lab/data/lab/inbox:/data/lab-inbox
       - /srv/kalshi-btc-lab/data/research:/data/research:ro
       - /srv/kalshi-btc-lab/keys:/run/kalshi-keys:ro
     networks:

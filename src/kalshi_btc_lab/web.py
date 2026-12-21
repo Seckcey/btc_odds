@@ -25,6 +25,8 @@ from .auth import (
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
+from .lab_plan import ALL as LAB_RECIPES, RUN_ID, request_test
+from .lab_view import LAB_PAGE
 from .replay import get_cached_or_run_replay
 from .round_view import round_snapshot
 from .storage import OperationalStore
@@ -177,6 +179,7 @@ DASHBOARD_HTML = (
 <link rel="stylesheet" href="/static/dashboard.css">
 <link rel="stylesheet" href="/static/round.css">
 <link rel="stylesheet" href="/static/maker.css">
+<link rel="stylesheet" href="/static/lab.css">
 </head>
 <body>
 <header class="hero-header">
@@ -208,6 +211,7 @@ DASHBOARD_HTML = (
 <nav class="page-nav" aria-label="Main menu">
   <a href="#today">Current round</a>
   <a href="#recipes">Practice recipes</a>
+  <a href="#lab">Fair tests</a>
   <a href="#maker-test">Fee test</a>
   <a href="#history">Past results</a>
   <a href="#details">More details</a>
@@ -219,6 +223,7 @@ DASHBOARD_HTML = (
     <span class="pill-state info" id="quiet-status" role="status">Checking prices…</span>
   </div>
   <p>Each recipe follows the same Bitcoin rounds with its own pretend money. Nothing here can place a real order.</p>
+  <p class="lab-callout"><a href="#lab">Try the same budget on all 37 recipes →</a> Compare the last day or week, try four slots together and check for overlapping bets.</p>
   <p><a href="#maker-test">Compare buying now with waiting up to 10 seconds to save on fees</a></p>
   <div class="recipe-panel">
     <label for="quiet-group">What do you want to compare?</label>
@@ -236,7 +241,20 @@ DASHBOARD_HTML = (
         <option value="all">All 25 new tests</option>
       </optgroup>
     </select>
+    <label for="quiet-sort">Sort results</label>
+    <select id="quiet-sort">
+      <option value="original">Original order</option>
+      <option value="24">Hot · last 24 hours</option>
+      <option value="168">Last 7 days</option>
+      <option value="6">Last 6 hours · preview</option>
+      <option value="net">Most profit since starting</option>
+      <option value="drop">Smallest drop since starting</option>
+      <option value="fee">Lowest fees per finished trade</option>
+      <option value="trades">Most finished trades</option>
+      <option value="name">Recipe name</option>
+    </select>
     <p id="quiet-guide"></p>
+    <p class="muted" id="quiet-sort-note"></p>
   </div>
   <div id="quiet-health" class="muted"></div>
   <div id="quiet-results" class="card">Loading the practice accounts…</div>
@@ -250,6 +268,7 @@ DASHBOARD_HTML = (
   </div>
 </section>
 
+""" + LAB_PAGE + """
 <section id="maker-test" class="glance-section card" aria-labelledby="maker-title" hidden></section>
 
 <section id="history" class="glance-section" aria-labelledby="past-title" hidden>
@@ -409,6 +428,9 @@ DASHBOARD_HTML = (
 </details>
 
 <script src="/static/practice.js" defer></script>
+<script src="/static/lab_stats.js" defer></script>
+<script src="/static/lab_compare.js" defer></script>
+<script src="/static/lab.js" defer></script>
 <script src="/static/maker.js" defer></script>
 <script src="/static/round.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
@@ -1022,6 +1044,47 @@ def create_app(
         except OSError:
             return jsonify({"mode": "practice", "accounts": [], "as_of": None})
         return Response(data, mimetype="application/json")
+
+    @app.get("/api/practice/lab/<name>")
+    @app.get("/api/practice/lab/<run>/<name>")
+    def lab_report(name, run=None):
+        folder = config.data_dir / "lab"
+        if run is not None:
+            if not RUN_ID.fullmatch(run):
+                return jsonify(error="Unknown practice test."), 404
+            folder = folder / run
+            if name not in {*LAB_RECIPES, "scores", "slot1", "slot2", "slot3", "slot4"}:
+                from .lab_plan import read
+                if not name.isascii() or not name.replace("_", "").isalnum():
+                    return jsonify(error="Unknown practice test."), 404
+                archive = read(folder / "scores.json") or {}
+                if not any(r["key"] == name for r in archive.get("catalog", [])):
+                    return jsonify(error="Unknown practice test."), 404
+        elif name not in {"status", "recent"}:
+            return jsonify(error="Unknown report."), 404
+        try:
+            return Response((folder / (name + ".json")).read_bytes(), mimetype="application/json")
+        except OSError:
+            return jsonify(error="Waiting for the practice lab."), 503
+
+    @app.post("/api/practice/lab")
+    def lab_start():
+        token = request.headers.get("X-Practice-CSRF", "")
+        if not token.isascii() or not token or (config.auth_enabled and (
+                not g.auth_session or not hmac.compare_digest(token, g.auth_session["csrf_token"]))):
+            return jsonify(error="Refresh the page and sign in again."), 403
+        if not request.is_json or not request.content_length or request.content_length > 4096:
+            return jsonify(error="Send a small practice plan."), 400
+        try:
+            plan = request_test(config.data_dir / "lab-inbox", config.data_dir / "lab",
+                                request.get_json(silent=True))
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        except RuntimeError as exc:
+            return jsonify(error=str(exc)), 409
+        except OSError:
+            return jsonify(error="The lab is unavailable. Check the test list before retrying."), 503
+        return jsonify(plan), 202
 
     @app.get("/api/practice/maker")
     def maker_results() -> Response:

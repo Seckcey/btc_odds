@@ -1,6 +1,41 @@
 name: kalshi-btc-lab
 
 services:
+  lab:
+    image: kalshi-btc-lab:0.1.0
+    command: ["python", "-m", "kalshi_btc_lab.lab_worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    depends_on:
+      collector:
+        condition: service_healthy
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/raw:/input/raw:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/state:/input/state:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet:/input/quiet:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet-comparisons:/input/trials:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/lab:/lab
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 896m
+    cpus: 0.90
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/lab/report/status.json').st_mtime < 45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   maker:
     image: kalshi-btc-lab:0.1.0
     command: ["python", "-m", "kalshi_btc_lab.maker_worker"]
@@ -126,6 +161,8 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/quiet:/data/quiet:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/quiet-comparisons/report:/data/comparisons:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/maker/report:/data/maker:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/lab/report:/data/lab:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/lab/inbox:/data/lab-inbox
       - ${KALSHI_RESEARCH_ROOT:-./research}:/data/research:ro
     read_only: true
     tmpfs:
