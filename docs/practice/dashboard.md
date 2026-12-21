@@ -75,6 +75,8 @@ The display can label rows comparable after 90% known rounds and 50 clean purcha
 
 **Daily briefing** shows recording quality for the last 96 closed markets, current stage, processing backlog, exclusions, discovered challenger, historical check, fresh evidence and cash and stress outcomes as they become available. Distinguish recent price coverage from the backlog's processed calendar. Expand the details for the fixed assumptions and completed studies. A provisional chart can move in either direction. The [research field guide](research.md) explains what each stage can establish.
 
+**Why did each round fail?** lists recent failures in the first quality check. Look for the time the round opened, the first recorded price when known, and the longest pause for each reader. Expand the list to see earlier failures. A round can have several problems. [Read the evidence for a pause](quote-coverage.md) before comparing the results. Check the time range on each panel because the status and research reports refresh separately.
+
 **Analysts** shows switches, costs, anonymous commentary, the statistics template, reliability and usefulness comparisons, an idea inbox and the status of prospective model evaluation. The statistics still work with every analyst off. [How to compare models](analysts.md#how-to-compare-models) explains blind scoring.
 
 ## Fee test · `/#maker-test`

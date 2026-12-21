@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from datetime import datetime
 from decimal import Decimal
 import json
+import math
 import time
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -26,6 +29,31 @@ def is_valid_kxbtc15m_ticker(ticker: str) -> bool:
     )
 
 
+def _valid_close_window(query: dict[str, list[str]]) -> bool:
+    """A close-time filter must name one round's end, within a second either side."""
+    low, high = query.get("min_close_ts"), query.get("max_close_ts")
+    if low is None and high is None:
+        return True
+    if low is None or high is None or len(low) != 1 or len(high) != 1:
+        return False
+    if not all(v.isascii() and v.isdigit() and len(v) <= 10 for v in (low[0], high[0])):
+        return False
+    return 0 <= int(high[0]) - int(low[0]) <= 2
+
+
+def retry_after_seconds(resp: Any, default: float = 2.0) -> float:
+    """Read a rate-limit reply's Retry-After, whatever its letter case. Unusable values give the default."""
+    headers = resp.get("http_headers") if isinstance(resp, dict) else None
+    for name, value in (headers.items() if isinstance(headers, dict) else ()):
+        if str(name).lower() == "retry-after":
+            try:
+                seconds = float(value)
+            except (TypeError, ValueError):
+                return default
+            return seconds if math.isfinite(seconds) and seconds >= 0 else default
+    return default
+
+
 def allowed_kalshi_url(url: str) -> bool:
     """Allowlist strictly read-only Kalshi KXBTC15M public market-data GET URLs."""
     parsed = urlsplit(url)
@@ -41,8 +69,8 @@ def allowed_kalshi_url(url: str) -> bool:
         return query.get("series_ticker") == [ALLOWED_SERIES]
     if path == "/trade-api/v2/markets":
         status_vals = query.get("status")
-        valid_status = status_vals is None or (len(status_vals) == 1 and status_vals[0] in {"open", "settled", "closed"})
-        return query.get("series_ticker") == [ALLOWED_SERIES] and valid_status
+        valid_status = status_vals is None or (len(status_vals) == 1 and status_vals[0] in {"open", "settled", "closed", "unopened"})
+        return query.get("series_ticker") == [ALLOWED_SERIES] and valid_status and _valid_close_window(query)
     if path == "/trade-api/v2/markets/trades":
         tickers = query.get("ticker", [])
         return len(tickers) == 1 and is_valid_kxbtc15m_ticker(tickers[0])
@@ -80,6 +108,9 @@ class KalshiPublicClient:
     ) -> None:
         self.api_base = api_base.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        # A collector sets this to the seconds left on the rate limit all its requests share.
+        # This client then never waits out a 429 itself, and never retries during that wait.
+        self.held: Callable[[], float] | None = None
         self._client = httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=False,
@@ -173,12 +204,17 @@ class KalshiPublicClient:
             if record["ok"]:
                 return record
             if attempt < max_retries and record.get("http_status") in (429, 500, 502, 503, 504):
+                if self.held is not None and record["http_status"] == 429:
+                    return record
                 retry_after_raw = (record.get("http_headers") or {}).get("Retry-After")
                 try:
                     sleep_s = min(5.0, float(retry_after_raw)) if retry_after_raw else min(2.0, 0.5 * (2**attempt))
                 except ValueError:
                     sleep_s = 0.5
                 await asyncio.sleep(sleep_s)
+                # Another request may have been rate limited in the meantime.
+                if self.held is not None and self.held() > 0:
+                    return record
                 continue
             return record
         return last_record
@@ -186,20 +222,32 @@ class KalshiPublicClient:
     async def get_series(self) -> dict[str, Any]:
         return await self.get_json(f"/series/{ALLOWED_SERIES}", source="kalshi_series")
 
-    async def get_markets(self, *, status: str = "open", limit: int = 100) -> dict[str, Any]:
+    async def get_markets(self, *, status: str = "open", limit: int = 100, max_retries: int = 1) -> dict[str, Any]:
         return await self.get_json(
             "/markets",
             source=f"kalshi_{status}_markets",
             params={"series_ticker": ALLOWED_SERIES, "status": status, "limit": limit},
+            max_retries=max_retries,
         )
 
-    async def get_market(self, ticker: str) -> dict[str, Any]:
+    async def get_markets_closing(self, closes_at: datetime, *, max_retries: int = 0) -> dict[str, Any]:
+        """List this series' markets that close at one exact time, whatever their status."""
+        end = int(closes_at.timestamp())
+        return await self.get_json(
+            "/markets",
+            source="kalshi_round_markets",
+            params={"series_ticker": ALLOWED_SERIES, "min_close_ts": end - 1, "max_close_ts": end + 1, "limit": 100},
+            max_retries=max_retries,
+        )
+
+    async def get_market(self, ticker: str, *, max_retries: int = 1) -> dict[str, Any]:
         if not is_valid_kxbtc15m_ticker(ticker):
             raise ValueError(f"Refused non-KXBTC15M ticker for market lookup: {ticker!r}")
         encoded = quote(ticker, safe="")
         return await self.get_json(
             f"/markets/{encoded}",
             source="kalshi_single_market",
+            max_retries=max_retries,
         )
 
     async def get_historical_market(self, ticker: str) -> dict[str, Any]:

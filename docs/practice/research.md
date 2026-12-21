@@ -40,6 +40,8 @@ Now subtract one extra cent per filled contract on the challenger. Its $2.20 bec
 
 ## Understand the automatic researcher
 
+First [inspect quote coverage](quote-coverage.md). Compare like time slots, especially top-of-hour openings. Save the release time and report the number of scheduled, screened and replayed rounds before and after a feed change. A change in which rounds qualify can move a strategy's average result even when its instructions stay identical. Do not rank two strategies on different sets of rounds without disclosing that difference.
+
 The networkless discovery service does **not** use a manual slot. It neither consumes approved analyst ideas nor learns a rule from the owner's ratings. Each step has a distinct purpose.
 
 | Stage | Code and evidence | Permitted interpretation |

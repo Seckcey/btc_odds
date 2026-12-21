@@ -6,10 +6,10 @@ The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules wit
 
 ## Start an independent Practice lab
 
-**[Practice handbook for owners and research agents](docs/practice/README.md)**
+**[Practice handbook for owners and research agents](docs/practice/README.md)** · [Practice to-do list](docs/practice/TODO.md)
 
 1. [Launch a private six-service copy from GitHub](docs/practice/launch.md). The offline rehearsal uses generated credentials and synthetic data. Keep every project, image, container, port and data folder separate.
-2. [Learn each dashboard page](docs/practice/dashboard.md), [look up all 37 recipe keys](docs/practice/recipes.md) and [check how a Fair test works](docs/practice/interfaces.md#fair-test-requests).
+2. [Learn each dashboard page](docs/practice/dashboard.md), [explain a round that failed the five-second check](docs/practice/quote-coverage.md), [look up the 37 recipes and contract sizes](docs/practice/recipes.md) and [check how a Fair test works](docs/practice/interfaces.md#fair-test-requests).
 3. [Reproduce a depth experiment](docs/practice/first-study.md) and [a second researcher's round-limit study](docs/practice/agent-study.md). Then [plan a new study and prepare evidence for human review](docs/practice/research.md).
 4. [Configure an independent data source](docs/practice/launch.md#collecting-new-evidence) only when ready for ongoing collection. [Hosted analysts](docs/practice/analysts.md) are optional and can incur API charges. The statistical worker needs no AI account.
 

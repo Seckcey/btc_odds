@@ -19,6 +19,23 @@ See [the policy and entry checks](../../src/kalshi_btc_lab/walk_forward.py), [bo
 
 Unless overridden below, these accounts start at $2,000 and try to buy 100 contracts. Early exits aim for 3% **net**, stop at a modeled 20% loss, or try to sell after five minutes or with 15 seconds left. These are sale triggers. They cannot guarantee the target price. A missed entry can leave the account unchanged. A partial exit can leave exposure through settlement. Each account has its own cash, reserves, broker and history. No automatic refill or borrowing occurs.
 
+### Why a loss can cost many wins
+
+Imagine a 95¢ ticket on one outcome. A correct ticket held to settlement pays $1. The first 95¢ returns what you spent. Only 5¢ is profit. If the prediction is wrong, the ticket pays $0 and the full 95¢ is gone. [Kalshi explains the distinction between payout and profit](https://help.kalshi.com/en/articles/13823844-portfolio-balances-and-positions).
+
+| Identical contracts on one outcome | Money spent | Profit if right | Loss if wrong |
+|---:|---:|---:|---:|
+| 1 | $0.95 | $0.05 | $0.95 |
+| 5 | $4.75 | $0.25 | $4.75 |
+| 52 | $49.40 | $2.60 | $49.40 |
+| 100 | $95.00 | $5.00 | $95.00 |
+
+This example assumes all contracts fill at 95¢ and ignores fees. They all settle on the same result. One loss offsets 19 wins at any of these sizes. Fees increase the number of wins required. A larger order can also get a worse average fill when the best price has limited quantity.
+
+A **$50 position** describes the total purchase across all tickets. Each winning ticket in these games pays $1. At a price of 50¢, 100 tickets cost $50 and return $100 if they win, a $50 gain before fees. At 95¢, 52 whole tickets cost $49.40 and return $52 if they win, a $2.60 gain before fees. Paying a full $1 per ticket would leave no potential gain at settlement. A spending limit must also leave room for fees. The number of contracts is a different setting from the dollars available in the account.
+
+The Original paper test specifies 100 contracts so you can compare repeated attempts at the same size. This is a choice in the experiment. The size comparisons below vary that choice. Early sales have a different payoff. The Original recipe seeks about $3 in profit per $100 committed and attempts a sale at about $20 in losses per $100 committed. At exactly those two outcomes, seven wins cover one loss. Actual fills, timed exits, fees and settlement matter. Compare **average net win**, **average net loss**, **trade count** and **total net result** alongside the win percentage.
+
 ### Five original accounts
 
 | Key | Change |

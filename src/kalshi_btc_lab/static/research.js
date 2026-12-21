@@ -2,8 +2,11 @@
   "use strict";
   const root = document.getElementById("research");
   if (!root) return;
-  const body = document.getElementById("research-body");
+  const frame = document.getElementById("research-body");
   const status = document.getElementById("research-status");
+  // Two boxes, so a problem with one report never clears the other.
+  const body = document.createElement("div"), failures = document.createElement("div");
+  frame.replaceChildren(body, failures);
   const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
   const money = n => n == null ? "—" : price.format(Number(n));
   const when = iso => new Date(iso).toLocaleString();
@@ -137,9 +140,105 @@
     put(health, "small", "Practice only. No account connection or real orders. " + (r ? "Protocol " + r.version : ""));
     body.replaceChildren(out);
   }
-  let busy = false;
+  // --- Why each round failed ---
+  const readers = {quiet: "Main reader", trials: "Trial reader"};
+  const inputs = {calendar: "market calendar", quiet: "main reader’s records", trials: "trial reader’s records"};
+  const clock = new Intl.DateTimeFormat("en-US", {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+  const closing = new Intl.DateTimeFormat("en-US", {hour: "numeric", minute: "2-digit", timeZoneName: "short"});
+  const span = r => clock.format(new Date(r.open)) + " to " + closing.format(new Date(r.close));
+  // Cut, never round up. A pause of 4.999 must not look like the limit.
+  const secs = n => (Math.floor(n * 100 + 1e-6) / 100).toFixed(2) + " s";
+  function headline(r, limit) {
+    if (!r.market) return "No single matching market is on record, so the readers could not be checked.";
+    if (r.cause === "late_first_book") return "Late first book. The first saved update came " + secs(r.first_book) + " after the round opened.";
+    if (r.cause === "other_pause") return "Usable prices paused for " + limit + " seconds or more. The first book was not late" +
+      (r.first_book >= 0 ? ". It came " + secs(r.first_book) + " after the round opened." : ". It was saved before the round opened.");
+    if (r.cause === "one_reader") return "Only one reader recorded a pause of " + limit + " seconds or more.";
+    if (r.cause === "other_unmeasured") return "One reader recorded a pause of " + limit + " seconds or more. The other has no full measurement, so its pauses are unknown.";
+    if (r.cause === "unknown") return "Both readers recorded a pause of " + limit + " seconds or more. The saved book cannot show yet whether the first update was late.";
+    const codes = r.readers.flatMap(one => one.issues);
+    if (codes.includes("missing")) return "A reader has no complete record for this round.";
+    if (codes.includes("no_samples")) return "A reader recorded no usable prices for this round.";
+    if (codes.includes("invalid_pause")) return "A recorded pause is not a valid measurement.";
+    if (codes.includes("partial")) return "A reader covered only part of this round. Pauses outside that part are unknown.";
+    return "Every measured pause was under " + limit + " seconds. Another check failed.";
+  }
+  function finding(r, limit) {
+    const facts = [], has = code => r.issues.includes(code);
+    if (has("missing")) facts.push("no complete record");
+    if (has("no_samples")) facts.push("no usable prices");
+    if (has("invalid_pause")) facts.push("pause not measured correctly");
+    else if (r.pause != null && !has("missing") && !has("no_samples")) facts.push("longest pause " + secs(r.pause) + (has("pause") ? ", limit is under " + limit + " s" : ""));
+    if (has("gap")) facts.push(r.gaps === 1 ? "1 break in the book" : (r.gaps ?? "Some") + " breaks in the book");
+    if (has("partial")) facts.push("round only partly covered");
+    return (readers[r.reader] || "Reader") + (r.issues.length ? " failed" : " passed") + (facts.length ? " · " + facts.join(" · ") : "");
+  }
+  function failureList(parent, rounds, limit) {
+    const list = put(parent, "ol", null, "feed-rounds");
+    for (const r of rounds) {
+      const row = put(list, "li");
+      put(put(row, "strong"), "time", span(r)).dateTime = r.open;
+      put(row, "p", headline(r, limit));
+      if (r.market) for (const one of r.readers) put(row, "small", finding(one, limit));
+    }
+  }
+  let shown = "", latest = null, asked = 0, asking = false;
+  function renderFailures(data) {
+    const mark = JSON.stringify([data.state, data.stale && data.at, data.awaiting, data.missing, data.end, data.rounds]);
+    if (mark === shown) return;
+    const older = Boolean(failures.querySelector("details")?.open);
+    const out = document.createDocumentFragment(), box = card(out, "Why did each round fail?");
+    const missing = (data.missing || []).map(k => inputs[k]).filter(Boolean).join(", ");
+    if (data.state !== "ready") {
+      put(box, "p", (missing ? "Not available yet · " + missing + "." : "The round summary is not available right now.") + " Retrying automatically.");
+    } else {
+      if (data.stale) put(box, "p", "This check is out of date. It was made " + when(data.at) + ". Retrying automatically.");
+      put(box, "p", data.failed + " of " + data.count + " closed rounds failed · " + when(data.start) + " to " + when(data.end) + " · newest first.");
+      if (data.awaiting) put(box, "p", "The round that just closed will appear here once both readers finish recording it.");
+      put(box, "p", "A clean round needs one matching market. Both readers must also have usable prices, no breaks in the book, full coverage and every pause under " +
+        data.limit + " seconds. This is only the first screen. The final replay can still leave a round out.");
+      if (data.failed) failureList(box, data.rounds.slice(0, 12), data.limit);
+      else put(box, "p", "Every round passed this screen.");
+      if (data.rounds.length > 12) {
+        const rest = put(box, "details");
+        rest.open = older;
+        put(rest, "summary", "Show " + (data.rounds.length - 12) + " older failed rounds");
+        failureList(rest, data.rounds.slice(12), data.limit);
+      }
+    }
+    failures.replaceChildren(out);
+    shown = mark;
+  }
+  async function refreshFailures() {
+    if (asking || document.hidden || location.hash !== "#research" || frame.hidden) return;
+    // Wall time, because some browsers stop the page timer while the device sleeps.
+    const since = Date.now() - asked;
+    // A tab can come back hours later. Mark the old list before asking for a new one.
+    if (latest?.state === "ready" && latest.age * 1000 + since > 180000) renderFailures({...latest, stale: true});
+    if (since >= 0 && since < (latest?.awaiting ? 25000 : 55000)) return;
+    asking = true;
+    try {
+      const reply = await fetch("/api/practice/research/rounds", {cache: "no-store", signal: AbortSignal.timeout(10000)});
+      if (!reply.ok) throw new Error();
+      const data = await reply.json();
+      renderFailures(data);
+      latest = data;
+      asked = Date.now();
+    } catch {
+      // Say so instead of leaving an old list that looks current.
+      latest = null;
+      asked = 0;
+      renderFailures({state: "unavailable"});
+    } finally { asking = false; }
+  }
+  // The analyst view hides this panel. Catch up when the owner comes back to the briefing.
+  document.getElementById("research-views")?.addEventListener("click", () => setTimeout(refreshFailures));
+
+  let busy = false, briefed = 0;
   async function refresh() {
+    refreshFailures();
     if (busy || document.hidden || location.hash !== "#research") return;
+    if (briefed && Date.now() - briefed > 100000) status.textContent = "Checking for an update. The figures below may be old.";
     busy = true;
     try {
       const reply = await fetch("/api/practice/research", {cache: "no-store", signal: AbortSignal.timeout(10000)});
@@ -147,6 +246,7 @@
       const data = await reply.json(), age = Date.now() - Date.parse(data.at);
       status.textContent = (age >= -10000 && age < 100000 ? data.state : "Stale report") + " · service update " + when(data.at);
       render(data);
+      briefed = Date.now();
     } catch {
       status.textContent = "Research unavailable. Retrying automatically.";
       body.replaceChildren();

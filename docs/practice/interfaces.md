@@ -93,7 +93,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   --latency-ms 250 --depth-haircut 1.0 --eval-interval-ms 250 --output /output/replay.json
 ```
 
-The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `discovery.worker` and `analysts.worker`. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
+The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `feed_quality` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
 
 ## Authentication and HTTP reads
 
@@ -114,6 +114,7 @@ The worker entry points run as Python modules under `kalshi_btc_lab`. Compose su
 | `/api/practice/comparisons` | 25 `accounts` and seven `execution` rows for execution version 2. A missing report can omit the execution array. |
 | `/api/practice/maker` | Pair summaries and queue sensitivity. Missing output becomes an empty offline response. |
 | `/api/practice/research` | Atomic statistical briefing. Missing file returns 503. Read only. |
+| `/api/practice/research/rounds` | [Quote coverage](quote-coverage.md) for closed games. Read-only summary with one entry per failed round. No parameters, raw price frames, account results or changes to the study. |
 | `/api/practice/lab/status` | Current run ID, saved runs, rules hash, catalog, closure state and current balances/reservations when a plan exists |
 | `/api/practice/lab/recent` | Recent totals for the original recipe list |
 | `/api/practice/lab/<run>/<name>` | Use a 24-character lowercase hex run ID with `scores`, a recipe key or `slot1` through `slot4`. Older catalog keys are validated against saved scores. Unknown route names return 404. An accepted name with no published file returns 503. |
