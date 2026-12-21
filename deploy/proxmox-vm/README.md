@@ -1,5 +1,7 @@
 # Proxmox Ubuntu VM Deployment Guide — Apex Odds (Public HTTPS + Auth)
 
+> This guide configures a public installation with host-wide services and fixed paths. To run an agent's independent Practice copy, use the [isolated launch](../../docs/practice/launch.md). The [operator guide](../../docs/practice/operations.md) covers every worker's data and consistent backups. The [verification guide](../../docs/practice/maintenance.md) lists the synthetic checks. Do not run the public bootstrap on an existing research or shared development host.
+
 ## Recommended Proxmox VM Sizing
 
 Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB/day` compressed trade Parquet, `~150 MB/day` gzipped raw JSONL, and `~200–350 MB` compact SQLite steady state via 12-hour hot `seen_trade_receipts` retention + on-demand cold Parquet deduplication):
@@ -131,7 +133,7 @@ Every test in this one file must pass with zero skipped, including the wizard te
    ```bash
    ssh -t -o StrictHostKeyChecking=yes <user>@btc-bets python3 -I -B /srv/kalshi-btc-lab/app/deploy/proxmox-vm/analyst_setup.py
    ```
-6. Turn on the chosen analysts under **Research → Analysts**. Steps 5 and 6 can happen in either order. The first paid calls start about a minute after both are done and the practice summary is current. If that summary is about to expire, the run waits for the next one. If the readers are still finishing a round, it waits for them for up to ten minutes.
+6. Turn on the chosen analysts under **Settings** (`/#settings`) or **Research → Analysts**. Both views share the same switches. See [operator controls and connection states](../../docs/practice/analysts.md). Steps 5 and 6 can happen in either order. The first paid calls start about a minute after both are done and the practice summary is current. If that summary is about to expire, the run waits for the next one. If the readers are still finishing a round, it waits for them for up to ten minutes.
 7. The wizard checked only the format of each key. Access is verified by the first actual reply, so look at every analyst's status. A first run with a bad key can fail and does not repeat that day. After a later key change, the status still describes earlier replies until the next one arrives. Then check the worker's health, the first results, the recorded cost and a next run on the following morning. Compare the first charges with each provider's usage page.
 
 The shared pause control on that page stops new requests. To roll back, stop only `analysts`. Keep `data/analysts` and the setup folder. Never copy key files into a release bundle, backup archive or message.

@@ -1,0 +1,105 @@
+# Verify and maintain Practice
+
+[Handbook](README.md) · [Isolated launch](launch.md) · [Data and recovery](operations.md)
+
+## Which checks to run
+
+| Question | Evidence |
+|---|---|
+| Did I get the intended source and image? | Record the full Git commit, image ID, overlay files and service image identities using [launch steps 1–3](launch.md#1-take-a-clean-snapshot). A tag or branch name alone can move. |
+| Does a clean install work? | Complete the [disposable login and Fair test](launch.md#4-sign-in-and-prove-the-controls-work), reproduce the [fixture](launch.md#5-run-a-reproducible-first-experiment) and check the saved hashes. |
+| Do the engines still behave as expected? | Run the Practice suite below, including the discovery, analyst, order, fee, account, API and recovery tests. |
+| Can the browser complete the task? | Use the signed-in synthetic fixtures and Chromium/WebKit checks below. Also inspect keyboard use, selected state, wrapping, zoom and narrow layouts. |
+| Can I recover my experiment? | Verify the [backup and restore](operations.md#backup-and-restore), snapshot replay and saved ledger identities before a release. |
+| Did GitHub verify my exact revision? | Inspect both the pull request run and the default-branch run. The [workflow](../../.github/workflows/ci.yml) also tests a separate application and validates Compose manifests. Those checks do not deploy an image. |
+| Is the connected system collecting useful evidence? | Verify the authorized source, sample times, fees, shared complete rounds and settlement joins. Synthetic tests cannot answer this question. |
+
+## Full Practice suite
+
+Use the shell from the [launch guide](launch.md). The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` is outside the normal image. Activation tests import it from the read-only mount. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
+
+```bash
+# step: suite
+cd "$RUN"
+test -x "$NODEBIN"
+test -f "$RUN/app/deploy/proxmox-vm/analyst_setup.py"
+docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=800m \
+  --memory 2400m --cpus 2 --pids-limit 240 \
+  -v "$NODEBIN:/usr/local/bin/node:ro" -v "$RUN/app/deploy:/app/deploy:ro" \
+  "$PAPER_IMAGE" python -m pytest -q -rs -p no:cacheprovider --disable-warnings tests \
+  | tee "$RUN/practice-tests.log"
+```
+
+Compare the exit status and final summary. On the published Settings source at [4c036b9](https://github.com/Seckcey/btc_odds/commit/4c036b92f26005be3a37cf29a111bfad06d64090), the isolated Practice suite passed 667 tests. One full import was skipped because large historical archives are excluded from Git. The archive path is a separate qualification. The public repository is sufficient for the synthetic experiment. Do not create an empty file to defeat the skip. If a test fails, keep its exact name, revision, exit code and sanitized trace. Reproduce the single failure with the same environment before expanding the run.
+
+## Browser fixtures
+
+Use a trusted, prebuilt Linux browser image with Node, the `playwright` module on the Node resolution path and matching Chromium and WebKit executables and OS libraries. Set `BROWSER_IMAGE` to its local pinned tag or digest. Verify `node -e "require('playwright')"` inside that image. Browser downloads must already be complete. These checks run on synthetic localhost fixtures with no published ports. The browser shares **only** its temporary fixture's network namespace. The tests may save synthetic artifacts to a new private output directory. Run with the isolated machine's normal Docker permissions.
+
+- `analysts_preview.py` uses ports 8108 and 8109 for an authenticated owner and a sign-in-disabled demonstration. It supplies fake providers, briefings, Settings and rating cases.
+- `lab_preview.py` serves both the lab and research scripts at 8107. The fee test has its own `maker_preview.py` on 8107. Use separate namespaces or run them one at a time.
+- Each fixture is removed by its own container ID. A failure should leave the earlier research instance unchanged. The Bash block uses `set -euo pipefail` from the launch instructions.
+
+```bash
+# step: browser
+cd "$RUN"
+docker image inspect "$BROWSER_IMAGE" --format '{{.Id}}'
+preview_check() (
+  set -euo pipefail
+  local test_name="$1" engine="$2" fixture="$1" port=8107
+  case "$test_name" in
+    research) fixture=lab ;;
+    analysts) port=8108 ;;
+    maker|lab) ;;
+    *) exit 2 ;;
+  esac
+  local name="$PROJECT-qa-$test_name-$engine" cid
+  cid=$(docker run -d --network none --read-only --tmpfs /tmp:rw,nosuid,size=512m \
+    --name "$name" --memory 1024m --cpus 1 --pids-limit 96 \
+    "$PAPER_IMAGE" python -u "tests/${fixture}_preview.py")
+  trap 'docker container rm -f "$cid" >/dev/null' EXIT
+  for n in $(seq 1 40); do
+    if docker exec "$cid" python -c \
+      "import socket; socket.create_connection(('127.0.0.1',$port),2).close()" 2>/dev/null
+    then break; fi
+    test "$n" -lt 40 || exit 1
+    sleep 1
+  done
+  local out
+  out=$(mktemp -d "$RUN/$test_name-$engine-XXXXXXXX")
+  docker run --rm --name "$name-browser" --network "container:$cid" \
+    --shm-size 512m --memory 1800m --cpus 2 --pids-limit 320 \
+    -v "$RUN/app/tests:/tests:ro" -v "$out:/out" --entrypoint node "$BROWSER_IMAGE" \
+    "/tests/${test_name}_browser.cjs" "$engine"
+)
+for fixture in analysts lab research; do
+  for engine in chromium webkit; do preview_check "$fixture" "$engine"; done
+done
+preview_check maker chromium
+```
+
+For a manual check, verify sign-in, Settings, pause/resume and an individual saved selection, stale-window behavior, the Research view, no disclosure before rating, a Fair test start/finish and Fee test layout. Exercise only disposable data. Record browser versions, viewport, unexpected console messages and observed failures separately. A mobile-width screenshot does not establish keyboard or screen-reader behavior.
+
+## Where to change or investigate behavior
+
+Paths in this table are relative to [the Practice package](../../src/kalshi_btc_lab/). Test names are file suffixes in [tests](../../tests/) after `test_` and before `.py`. Each row gives an entry point and the most relevant checks.
+
+| Responsibility | Source | Tests |
+|---|---|---|
+| Process startup, limits, configuration and CLI | [cli.py](../../src/kalshi_btc_lab/cli.py), `config.py`, `time_utils.py` | `importer_and_api`, `auth_and_security` |
+| Scheduled REST collection, WebSocket sequencing, restart and tape | [collectors/](../../src/kalshi_btc_lab/collectors/), `orderbook.py`, `models.py` | `orderbook_and_guards`, `quiet_feed`, `ws_replay_and_diagnostics` |
+| Storage, export manifests and import validation | [storage.py](../../src/kalshi_btc_lab/storage.py), `analytics.py`, `importer.py` | `storage_scaling`, `importer_and_api` |
+| Price grids, fees, broker reservations and outcomes | [economics.py](../../src/kalshi_btc_lab/economics.py), `paper_broker.py` | `economics_and_targets`, `replay_and_paper_broker` |
+| Original paper engine, final-minute policy, features and latches | [coordinator.py](../../src/kalshi_btc_lab/coordinator.py), `fair_value.py`, `features.py` | `coordinator`, `p0_hardening_and_exp004_fair_value` |
+| Historical simulated outcomes, walk-forward analysis and diagnostics | [ws_replay.py](../../src/kalshi_btc_lab/ws_replay.py), `replay.py`, `walk_forward.py` | `ws_replay_and_diagnostics`, `walk_forward_and_selective_policy` |
+| Original five, comparisons and timing cases | [quiet.py](../../src/kalshi_btc_lab/quiet.py), `quiet_worker.py`, `quiet_trials.py`, `quiet_trial_worker.py`, `practice_health.py` | `quiet`, `quiet_feed`, `quiet_trials` |
+| Fair test registration, slots, outcomes, reporting | [lab_plan.py](../../src/kalshi_btc_lab/lab_plan.py), `lab_accounts.py`, `lab_worker.py`, `lab_results.py`, `lab_view.py` | `lab` |
+| Maker queue assumptions and fee experiment | [maker.py](../../src/kalshi_btc_lab/maker.py), `maker_tape.py`, `maker_worker.py` | `maker`, `maker_tape`, `maker_worker` |
+| Statistical research and recovery | [discovery/](../../src/kalshi_btc_lab/discovery/) contains `design`, `source`, `execution`, `queue`, `selection`, `evidence`, `brief` and `worker` | `discovery` |
+| Analyst setup, provider calls, costs and scheduling | [analysts/](../../src/kalshi_btc_lab/analysts/) contains `catalog`, `provision`, `providers`, `engine` and `worker`. The [interactive wizard](../../deploy/proxmox-vm/analyst_setup.py) targets the dedicated public host. | `analysts_activation`, `analysts` |
+| AI input restrictions, proposals, blind feedback and controls | `analysts/facts.py`, `findings.py`, `ideas.py`, `scores.py`, `control.py`, `routes.py` and `page.py` in the same package | `analysts_rules`, `analysts_publisher`, `analysts` |
+| HTTP, sessions and page rendering | [web.py](../../src/kalshi_btc_lab/web.py), `auth.py`, `round_view.py` and [static assets](../../src/kalshi_btc_lab/static/) | `auth_and_security`, `round_view`, `importer_and_api`, browser fixtures |
+
+### Maintaining a reproducible history
+
+Preserve the old recipe and protocol identifiers when they describe historical results. Record a new version for changed assumptions. Check that the dashboard can read old run files, compare only compatible cohorts and preserve each setting across recreation. Test late and missing facts, just-below and just-above thresholds, reversed outcomes, a partially filled order, an interrupted write and an unknown charge. Keep fixtures synthetic. Update the affected chapter, examples and expected outputs in the same review. Explain any change to a reference digest.

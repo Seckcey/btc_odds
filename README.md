@@ -4,6 +4,17 @@ The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules wit
 
 [Apex Live](apex_live/README.md) is a separate, optional app for real orders with a live round tile, up to four individually budgeted recipes and a shared round limit. It starts disconnected and stopped on first use. The practice dashboard has no access to its account key, funds or order controls. No practice result can automatically switch on real trading.
 
+## Start an independent Practice lab
+
+**[Practice handbook for owners and research agents](docs/practice/README.md)**
+
+1. [Launch a private six-service copy from GitHub](docs/practice/launch.md). The offline rehearsal uses generated credentials and synthetic data. Keep every project, image, container, port and data folder separate.
+2. [Learn each dashboard page](docs/practice/dashboard.md), [look up all 37 recipe keys](docs/practice/recipes.md) and [check how a Fair test works](docs/practice/interfaces.md#fair-test-requests).
+3. [Reproduce a depth experiment](docs/practice/first-study.md) and [a second researcher's round-limit study](docs/practice/agent-study.md). Then [plan a new study and prepare evidence for human review](docs/practice/research.md).
+4. [Configure an independent data source](docs/practice/launch.md#collecting-new-evidence) only when ready for ongoing collection. [Hosted analysts](docs/practice/analysts.md) are optional and can incur API charges. The statistical worker needs no AI account.
+
+The repository also contains a separate real-money application. The independent Practice procedure exports just the files needed for Practice. Never copy a running installation's credentials or private data.
+
 ## Current Bitcoin round
 
 The **Kalshi · Bitcoin 15m** tile is at the top of **Current round** and below the account table on **Practice recipes**. **Pop out** opens the same tile in its own resizable, signed-in window. It can stay open when you leave the dashboard. The standalone page is `/round`.
@@ -18,7 +29,7 @@ Open **Research** on the signed-in practice dashboard (`/#research`). The networ
 
 These are local statistical tests with no AI API charges. There is no real account connection or automatic promotion. See the [research protocol and operations guide](PAPER_RESEARCH.md) for execution assumptions, timing, cash scenarios, limits and recovery.
 
-**Analysts** is an optional view beside the daily briefing for the signed-in owner. Up to six hosted models can comment on the same morning fact sheet. All six start off and need a separate service, credentials, rates and spending limits. The daily briefing works the same without them. They cannot change a figure, a verdict, a study or an order. API charges apply once an analyst is connected and switched on. See [optional analysts](PAPER_RESEARCH.md#optional-analysts).
+Open **Settings** (`/#settings`) to turn each of the six hosted analysts on or off, or pause all calls while keeping those choices. **Research → Analysts** shares the same saved switches and includes morning briefings, comparisons and idea reviews. A new, unconfigured installation begins with no analysts selected. A returning installation reads its saved controls. The optional worker requires its own credentials, prices and budget. A switch shows the owner's choice. The latest result shows whether a provider actually answered. Analysts cannot change a figure, a verdict, a study or an order. See [controls and troubleshooting](docs/practice/analysts.md) and [the scheduling specification](PAPER_RESEARCH.md#optional-analysts).
 
 ## Fair tests and shared practice wallet
 
@@ -122,7 +133,7 @@ Keep the original 30 accounts unchanged. Review each after **at least 30 distinc
 
 ## Empirical Phase A–C Findings & Phase D (`exp_004`) Fair-Value Engine
 
-- **Phases A–C (L2 Friction Proof)**: Replay and walk-forward studies across live recorded `KXBTC15M` L2 order-book windows proved that naive mid-price scalping with a `+3%` net early-exit target loses after Kalshi's quadratic taker fee (`0.07 * mult * C * P * (1 - P)` rounded up to `$0.000001` plus the per-order balance-precision rounding accumulator on both entry and early exit). By contrast, holding a contract to terminal expiration incurs **$0.00 settlement exit fee**.
+- **Phases A–C** examined a `+3%` early-exit target on previously recorded `KXBTC15M` order books. In the archived sample, fees erased the apparent benefit of the simple mid-price rule. The simulator applies `0.07 * mult * C * P * (1 - P)` with fee and order rounding on entry and on any early taker exit. Settlement has no extra modeled exit fee. These sample observations do not predict future performance.
 - **Empirically Reconciled Settlement Rule**: Verified directly against `40/40` audited official `KXBTC15M` settlements (`$0.00` error) that contracts settle on the 60-second simple average of 1-second CF Benchmarks `BRTI` ticks over the half-open window `[T - 60s, T)`.
 - **Phase D Shadow Experiment (`exp_004_brti_fair_value_settlement_hold`)**: Registered in `src/kalshi_btc_lab/fair_value.py`, `src/kalshi_btc_lab/coordinator.py`, and `research/kalshi_research/FAIR_VALUE_SETTLEMENT_PROTOCOL.md`:
   - **Final-Minute WS-Only Gate**: Evaluates strictly inside the final 60 seconds (`15 <= k <= 57` locked 1-second `BRTI` ticks in `FAIR_VALUE_SETTLEMENT_POLICY`, `seconds_to_close` in `[max(2.5s, latency + 2.0s), 46.0s]`) using live authenticated WebSocket L2 (`ws_stream` only, no REST fallback) and 1-second `BRTI` ticks.
@@ -136,53 +147,11 @@ Keep the original 30 accounts unchanged. Review each after **at least 30 distinc
 - **Feed boundary**: Kalshi public REST + optional authenticated Kalshi WebSockets (`orderbook_delta`, `trade`, `cfbenchmarks_value:BRTI`). Outside exchanges and cross-venue signals are disabled and blocked.
 - **Execution mode**: Strictly `paper_readonly`. No live order submission, portfolio mutation, deposit, or withdrawal endpoints exist or are permitted.
 - **Exact economics**: `Decimal` arithmetic (`$0.0001` direct precision, `$0.000001` fee precision, dynamic `price_ranges`, per-order fee rounding accumulator, depth-walking liquidation checks).
-- **Bounded Storage & Verified Archival**: Per-market SHA-256-manifested Zstd Parquet archival (`books_by_market/`, `trades_by_market/`) and 6-hour hot / paged `brti_by_date/` Parquet archival (`~78 MB/day` compressed trade Parquet, `~150 MB/day` gzipped raw JSONL), paired with bounded 12-hour hot SQLite `seen_trade_receipts` retention and on-demand cold Parquet deduplication so SQLite stays compact (~200–350 MB steady state instead of unbounded growth).
+- **Archival** uses per-market Parquet partitions, six hours of hot BRTI history, a 12-hour hot trade receipt index and cold deduplication. Keep the original receipts, export manifests, journals and all worker data. Measure actual growth on the host. A small hot index does not limit archive size.
 - **Sample separation**: Model evaluations, submitted paper orders, fills, contracts, completed episodes, and distinct markets are tracked in separate counters.
 
-## Local Verification (Python 3.12+)
+## Local verification and deployment
 
-```bash
-export PYTHONPATH=src
-python -m pytest -v tests apex_live/tests
-python -m kalshi_btc_lab.cli friction-report
-```
+The [verification runbook](docs/practice/maintenance.md) documents Python 3.12, the Node dependency, the optional archive fixture and the browser tests. Use the [standalone launch procedure](docs/practice/launch.md) for a private copy and the [configuration reference](docs/practice/interfaces.md) for command options and routes. The base manifest specifies a fixed collector name and image tag. Use the instance overrides before starting a second copy.
 
-## Container Deployment
-
-`compose.yaml` parameterizes host paths via `.env` interpolation variables (`KALSHI_DATA_ROOT`, `KALSHI_RESEARCH_ROOT`, `KALSHI_ENV_FILE`, `KALSHI_BIND_ADDR`).
-
-```bash
-# Create directories writable by UID 1000 before first launch
-mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,discovery/report,analysts/control,analysts/worker/report}
-# Build and run in background
-docker compose -p kalshi-btc-lab build
-docker compose -p kalshi-btc-lab up -d
-
-# Check status and logs
-docker compose -p kalshi-btc-lab ps
-docker compose -p kalshi-btc-lab logs -f --tail=100
-
-# Run verification tests inside the container image
-docker compose -p kalshi-btc-lab run --rm --no-deps collector pytest -v -o cache_dir=/tmp/pytest_cache
-
-# Restart / stop
-docker compose -p kalshi-btc-lab restart
-docker compose -p kalshi-btc-lab down
-```
-
-### SSH Tunnel for Local Loopback Inspection
-
-```bash
-ssh -N -L 14415:127.0.0.1:14415 <user>@<server-host>
-```
-
-Then open `http://127.0.0.1:14415/`.
-
-### Backup Persistent State
-
-```bash
-tar -czf ~/kalshi-btc-lab-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz \
-  "${KALSHI_DATA_ROOT}/raw" \
-  "${KALSHI_DATA_ROOT}/state" \
-  "${KALSHI_DATA_ROOT}/parquet"
-```
+The [operations guide](docs/practice/operations.md) covers owner access, health, data ownership, updates and [a tested backup and restore](docs/practice/operations.md#backup-and-restore). The [public VM runbook](deploy/proxmox-vm/README.md) applies to a separately authorized public deployment. A documentation update requires no application restart.

@@ -1,5 +1,7 @@
 # Automatic paper research
 
+For a new research instance, start with the [Practice handbook](docs/practice/README.md). It includes a [clean GitHub launch](docs/practice/launch.md), [worked experiments](docs/practice/agent-study.md), [dashboard reference](docs/practice/dashboard.md), [analyst settings](docs/practice/analysts.md) and [evidence handoff](docs/practice/research.md). This document specifies the automatic study and its optional commentary service.
+
 Research runs independently of **Fair tests**. The existing tests, orders and scores are untouched. The worker reads only practice inputs, has no network or credentials and cannot promote a result. The dashboard reads one atomic summary at the existing practice authentication boundary (`GET /api/practice/research`, no writes or caching). No other application or public route is required. Keep the data and reports private.
 
 ## Reading the briefing
@@ -36,11 +38,11 @@ Both practice Compose files define `discovery`. Precreate a private `discovery/r
 
 ## Optional analysts
 
-**Research → Analysts** lets the signed-in owner ask up to six hosted models to comment on one morning fact sheet. Every switch starts off. The view is absent when dashboard sign-in is disabled. The statistics worker, its database, its studies and its verdicts are unchanged and do not know this feature exists.
+The signed-in owner can select each analyst in **Settings** (`/#settings`) or **Research → Analysts**. The two views use the same saved choices. **Pause all calls** preserves the individual selections. A new, unconfigured installation has no individual analysts selected. Returning installations preserve the control log. The owner views require sign-in. The statistical worker runs independently and never consumes analyst output.
 
 ### What leaves the machine
 
-The `analysts` service reads only `brief.json`. Around 7:05 AM Pacific it freezes one fact sheet. Every request contains the following.
+The only market evidence read by the `analysts` service comes from `brief.json`. The service also reads its own setup, ledger and the owner controls. Around 7:05 AM Pacific it freezes one fact sheet. Every request contains the following.
 
 - The fact sheet. It holds counts, rounded paper results with the previous sheet's values, the study number, the study stage, the first 12 characters of the protocol hash, codes for this verdict and the last finished one, and three times. Those are when the figures were computed, how far the reader checks reach and when the previous sheet was computed.
 - Fixed instructions and an answer format. They describe the lab, its test rules and the allowed codes.
@@ -147,7 +149,7 @@ Amounts are quoted decimals. Optional model settings are `cached_input_usd_per_m
 
 ### Switches, retries and cost
 
-- Turning an analyst on needs the latest page state and joins the next morning batch. Turning one off always saves, even from an old page. Any off and on cycle invalidates earlier work. The worker checks the switch again as the last step before sending, before a retry and before accepting an answer.
+- Turning an analyst on needs the latest page state. It joins the next eligible batch. The optional first-on-connection run can happen earlier than the normal morning schedule. Turning one off always saves, even from an old page. Any off and on cycle invalidates earlier work. The worker checks the switch again as the last step before sending, before a retry and before accepting an answer.
 - Each batch freezes the exact request. Withdrawing approval or changing the private check, weekly ideas, reasoning, output allowance or prompt cancels its unfinished work, including after an update. Charges already made are kept.
 - The last check runs immediately before each call. It reads the settings, the credential and then the switches again. If the credential, rates, rate verification date, either limit or accepted versions differ from those used for the reserve, nothing is sent, the reserve is freed and that request is cancelled for the day. Later requests use the new values, including a rotated key. A change after this check cannot recall the request. Its answer can still be used after a valid rate, limit or key change, and its charge uses the reserved rates.
 - The provider calls used here cannot be cancelled once sent. A late answer is discarded and its charge is kept. If the switches or settings cannot be read when a reply arrives, the reply is held until they can be read or the deadline passes. A reply that cannot be saved, for example because a backup has the ledger open, is also held and saved on a later pass. It is not requested or charged again, and other analysts continue.
