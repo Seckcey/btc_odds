@@ -1077,7 +1077,7 @@ def create_app(
             return jsonify(error="Send a small practice plan."), 400
         try:
             plan = request_test(config.data_dir / "lab-inbox", config.data_dir / "lab",
-                                request.get_json(silent=True), utc_now())
+                                request.get_json(silent=True))
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         except RuntimeError as exc:

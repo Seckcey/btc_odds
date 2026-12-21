@@ -13,7 +13,7 @@ import tempfile
 
 from .quiet import RECIPES
 from .quiet_trials import EXECUTION_TRIALS, TRIALS
-from .time_utils import parse_utc, utc_iso
+from .time_utils import parse_utc, utc_iso, utc_now
 
 ALL = {r.key: r for r in (*RECIPES, *TRIALS, *EXECUTION_TRIALS)}
 STRESS = {"half", "slow"}
@@ -146,11 +146,20 @@ def effective_end(plan, stop):
     return min(end, parse_utc(stop["end"])) if stop and stop["id"] == plan["id"] else end
 
 
-def request_test(inbox, report, data, now):
-    # Only the web process writes requests. One lock covers multiple dashboard sessions.
+def round_end(inbox, plan):
+    # An accepted stop must be visible before the worker opens the next round.
+    import fcntl
+    with (inbox / "submit.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        return effective_end(plan, read(inbox / "finish.json"))
+
+
+def request_test(inbox, report, data, now=None):
+    # Timestamp after locking so a queued request cannot predate an open round.
     import fcntl
     with (inbox / "submit.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        now = now or utc_now()
         status = read(report / "status.json")
         if not status or status["rules"] != RULES or not -5 <= (now - parse_utc(status["at"])).total_seconds() < 45:
             raise RuntimeError("The practice lab is offline or updating. Try again shortly.")

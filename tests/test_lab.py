@@ -38,6 +38,27 @@ def test_validate(change):
         settings({**PLAN, **change})
 
 
+def test_finish_uses_time_inside_shared_mailbox_lock(tmp_path, monkeypatch):
+    import fcntl
+    from kalshi_btc_lab import lab_plan
+    plan = freeze(PLAN, OPEN - timedelta(minutes=1))
+    atomic(tmp_path / "plan.json", plan)
+    atomic(tmp_path / "status.json", dict(at=utc_iso(OPEN), rules=RULES, id=plan["id"], finished=False))
+    calls = []
+    original = fcntl.flock
+
+    def acquire(handle, mode):
+        original(handle, mode)
+        calls.append((handle.name, mode))
+
+    monkeypatch.setattr(fcntl, "flock", acquire)
+    monkeypatch.setattr(lab_plan, "utc_now", lambda: OPEN if calls else OPEN-timedelta(seconds=1))
+    stop = request_test(tmp_path, tmp_path, {"finish": plan["id"]})
+    assert stop["end"] == utc_iso(END)
+    assert lab_plan.round_end(tmp_path, plan) == END
+    assert calls == [(str(tmp_path / "submit.lock"), mode) for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH)]
+
+
 def test_locked_plan_and_early_finish(tmp_path):
     now = OPEN - timedelta(seconds=15)
     def submit(data):

@@ -9,7 +9,7 @@ import sqlite3
 import time
 
 from .lab_accounts import copies
-from .lab_plan import PERIOD, RULES, RUN_ID, atomic, boundary, catalog, effective_end, read
+from .lab_plan import PERIOD, RULES, RUN_ID, atomic, boundary, catalog, effective_end, read, round_end
 from .lab_results import PENDING, old_totals, scores
 from .quiet_trial_worker import TrialRound
 from .quiet_worker import INPUT, Tape, current_market, open_reader, rotate_accounts, settle_open
@@ -114,7 +114,7 @@ class Session:
     def step(self, markets, root, now):
         if self.finish:
             return
-        end = effective_end(self.plan, read(self.home / "inbox/finish.json"))
+        end = round_end(self.home / "inbox", self.plan)
         through = min(end, max(self.start, boundary(now)))
         previous = self.current
         market = current_market(markets, now) if self.start <= now < end else None
