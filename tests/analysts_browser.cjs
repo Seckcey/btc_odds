@@ -236,6 +236,12 @@ const origin = "http://127.0.0.1:8108";
     assert.equal(await page.locator("#analysts #analysts-error").textContent(), "");
     assert.equal(await supported.locator("select").inputValue(), "reject|weak_mechanism");
     assert.equal(reviews, 1);
+    // A dropped connection points to the result below, not to a setting. This newer route wins until both are removed.
+    await page.route("**/analysts/review", r => r.abort());
+    await commit.click();
+    await settled("#analysts", "Sol 6.2", false);
+    assert.equal(await researchError.textContent(), "The request could not be confirmed. Check the result below before trying again.");
+    assert.equal(await supported.locator("select").inputValue(), "reject|weak_mechanism");
     // The next successful review clears it.
     await page.unroute("**/analysts/review");
     await commit.click();

@@ -47,7 +47,7 @@
 #settings small { display: block; margin-top: 3px; font-size: .85rem; line-height: 1.45; color: var(--muted); }
 #settings .card { padding: 20px; }
 #settings #analysts-pause { margin-bottom: 14px; }
-#settings .lab-table { margin-block: 16px; overflow-x: auto; }
+#settings .lab-table { margin-block: 16px; max-height: none; overflow-x: auto; }
 #settings .lab-table table { min-width: 0; font-family: var(--sans); font-size: .94rem; }
 #settings .lab-table :is(th, td) { padding: 12px 10px; text-align: left; vertical-align: top; white-space: normal; }
 #settings .lab-table tbody th { color: var(--text); font-weight: 650; }

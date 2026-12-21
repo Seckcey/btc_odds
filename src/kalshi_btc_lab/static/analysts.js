@@ -107,8 +107,9 @@
         headers: {"Content-Type": "application/json", "X-Practice-CSRF": controls.dataset.token}});
       saved?.();
     } catch (err) {
-      problem.textContent = err.status ? err.message :
-        "The change could not be confirmed. Check the setting shown here before trying again.";
+      problem.textContent = err.status ? err.message : path === "/switch" ?
+        "The change could not be confirmed. Check the setting shown here before trying again." :
+        "The request could not be confirmed. Check the result below before trying again.";
     } finally {
       saving = false;
       // Read the result back even if the owner has moved to another page.
