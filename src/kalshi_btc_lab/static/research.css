@@ -1,0 +1,10 @@
+#research { max-width: 1200px; margin: auto; line-height: 1.5; overflow-wrap: anywhere; }
+#research .card { padding: clamp(14px, 2vw, 24px); margin-block: 16px; }
+#research :is(h2, h3) { margin: 0 0 10px; }
+#research :is(p, small) { color: var(--muted); }
+#research small { display: block; }
+#research .lab-metrics { gap: 1px; align-items: stretch; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+#research .lab-metrics strong { color: var(--accent); }
+#research .lab-table { overflow-wrap: normal; }
+#research-status { padding-inline-start: 12px; border-inline-start: 3px solid var(--accent); }
+#research .lab-table:focus-visible { outline: 2px solid var(--accent); }
