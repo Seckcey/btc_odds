@@ -18,6 +18,8 @@ const assert = require("node:assert/strict");
     }, offset);
     await page.goto("http://127.0.0.1:8107/#lab");
     await q("new").click();
+    const instructions = await q("plan").innerText();
+    assert(instructions.includes("at least 7 days") && instructions.includes("without a challenge verdict"));
     await q("budget").fill("80.01");
     assert.equal(await q("challenger").locator('option[value=settle]').count(),0);
     assert.equal(await q("base").locator('option[value=hundred]').count(),0);

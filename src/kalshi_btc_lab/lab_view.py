@@ -17,9 +17,10 @@ LAB_PAGE = """
     <div class="lab-fields">
       <label>Practice budget ($)<input id="lab-budget" required type="number" step="0.01" min="0.01" max="9999999.99" placeholder="Example 100"></label>
       <label>Contracts per solo buy<input id="lab-size" required type="number" min="1" max="100" value="5"></label>
-      <label>Test length<select id="lab-days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></label>
+      <label>Test length<select id="lab-days"><option value="1">1 day · no verdict</option><option value="7" selected>7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></label>
     </div>
     <h3>2 · Pick two recipes to test on new rounds</h3>
+    <p>A one-day test ranks recipes without a challenge verdict. For a verdict, complete the full planned test of at least 7 days with at least 50 purchases per recipe on shared clean rounds and known results for both recipes in at least 90% of rounds.</p>
     <div class="lab-fields">
       <label>Current recipe<select id="lab-base" required></select></label>
       <label>Challenger<select id="lab-challenger" required></select></label>
