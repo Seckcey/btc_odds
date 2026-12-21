@@ -2,13 +2,13 @@
 
 [Handbook](README.md) · [Research workflow](research.md) · [Operating and recovering the lab](operations.md)
 
-This path builds the actual Practice image and starts six services with an empty private data root. It exercises sign-in, a real test submission and the deterministic replay engine. **No exchange account, AI account, production data or real money is required.** A synthetic win proves a piece of arithmetic. It supplies no evidence about market performance.
+This path builds the actual Practice image and starts seven services with an empty private data root. It exercises sign-in, a real test submission and the deterministic replay engine. **No exchange account, AI account, production data or real money is required.** A synthetic win proves a piece of arithmetic. It supplies no evidence about market performance.
 
 For an ongoing study, read [Collecting new evidence](#collecting-new-evidence) before starting a **second fresh** instance. A networkless test has no new market tape. A REST-only instance still lacks the WebSocket receipts needed for most experiments.
 
 ## Before starting
 
-Use Bash on a dedicated Linux host with Git, Python 3, OpenSSL, Docker Engine and recent Docker Compose with `--wait`, `env_file.required` and `!reset` support. Use a trusted Docker daemon on that host. The commands assume the shell user and group are 1000, matching the image. Have the host administrator prepare ownership if different. Leave space for the build, the database, raw receipts and backups. The build fetches the base image and locked packages. The six running containers below have no external network. Host setup and release procedures for the public deployment are [separate](../../deploy/proxmox-vm/README.md).
+Use Bash on a dedicated Linux host with Git, Python 3, OpenSSL, Docker Engine and recent Docker Compose with `--wait`, `env_file.required` and `!reset` support. Use a trusted Docker daemon on that host. The commands assume the shell user and group are 1000, matching the image. Have the host administrator prepare ownership if different. Leave space for the build, the database, raw receipts and backups. The build fetches the base image and locked packages. The seven running containers below have no external network. Host setup and release procedures for the public deployment are [separate](../../deploy/proxmox-vm/README.md).
 
 Choose a private parent directory. The default is `$HOME/paper-work`. On a managed host, verify the host, read its local testing rules and set `PAPER_PARENT` to the approved isolated directory. Use only synthetic inputs in shared test environments. Keep this shell throughout. Do not run these commands in a production checkout. Never run a public bootstrap installer to launch a test.
 
@@ -58,7 +58,7 @@ test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")"
 test -z "$(docker ps -aq --filter "name=^/${PROJECT}-collector$")"
 if docker image inspect "$PAPER_IMAGE" >/dev/null 2>&1; then exit 1; fi
 mkdir -p data/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report}
-mkdir -p data/{lab/report,lab/inbox,discovery/report,analysts/control,analysts/worker/report}
+mkdir -p data/{lab/report,lab/inbox,discovery/report,favorites/report,analysts/control,analysts/worker/report}
 mkdir research analyst-setup
 touch runtime.env
 cat > own.yaml <<EOF
@@ -71,6 +71,7 @@ services:
   lab: {image: "$PAPER_IMAGE"}
   maker: {image: "$PAPER_IMAGE"}
   discovery: {image: "$PAPER_IMAGE"}
+  favorites: {image: "$PAPER_IMAGE"}
   analysts: {image: "$PAPER_IMAGE"}
 EOF
 cat > offline.yaml <<'EOF'
@@ -89,7 +90,7 @@ pc build collector
 docker image inspect "$PAPER_IMAGE" --format '{{.Id}}' > image-id
 ```
 
-Expect `collector`, `quiet`, `comparisons`, `lab`, `maker` and `discovery`. Only `collector` defines a build. The others use that exact image. The optional analyst profile is absent. Avoid printing expanded Compose configuration once credentials exist.
+Expect `collector`, `quiet`, `comparisons`, `lab`, `maker`, `discovery` and `favorites`. Only `collector` defines a build. The others use that exact image. The optional analyst profile is absent. Avoid printing expanded Compose configuration once credentials exist.
 
 ### 3. Create the local owner and start
 
@@ -120,9 +121,9 @@ EOF
 unset HASH SESSION
 chmod 600 runtime.env rehearsal-login
 pc config -q
-pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery
+pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites
 pc ps
-test "$(pc ps -q | wc -l)" -eq 6
+test "$(pc ps -q | wc -l)" -eq 7
 for id in $(pc ps -q); do
   test "$(docker inspect -f '{{.Image}}' "$id")" = "$(cat image-id)"
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" = none
@@ -130,7 +131,7 @@ for id in $(pc ps -q); do
 done
 ```
 
-Expect **six healthy services and no published ports**. The collector's connection errors are expected in this rehearsal. Health means the process can publish or answer. It cannot establish that a recording is usable. The dashboard listens on the container's internal loopback as well as its internal interfaces. Its cookie setting here is for isolated HTTP. Use secure cookies with HTTPS.
+Expect **seven healthy services and no published ports**. The collector's connection errors are expected in this rehearsal. Health means the process can publish or answer. It cannot establish that a recording is usable. The dashboard listens on the container's internal loopback as well as its internal interfaces. Its cookie setting here is for isolated HTTP. Use secure cookies with HTTPS.
 
 ### 4. Sign in and prove the controls work
 
@@ -166,6 +167,8 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
     assert len(get("/lab/status")["catalog"]) == 37
     assert len(get("/analysts")["models"]) == 6
     assert not get("/analysts")["online"]
+    favorites = get("/favorites")
+    assert favorites["mode"] == "paper" and len(favorites["recipes"]) == 20 and favorites["forward"]["online"]
     for path in ("/research", "/maker"):
         assert isinstance(get(path), dict)
     endpoint = "/api/practice/lab"
@@ -284,7 +287,7 @@ Compose resolves this relative path from the first manifest in `$RUN/app`. The f
 # step: connected-start
 test -s "$KALSHI_ENV_FILE"
 pc config -q
-pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery
+pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites
 pc ps
 pc port collector 8000
 ```

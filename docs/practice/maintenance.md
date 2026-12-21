@@ -40,7 +40,7 @@ Compare the exit status and final summary. On the published Settings source at [
 Use a trusted, prebuilt Linux browser image with Node, the `playwright` module on the Node resolution path and matching Chromium and WebKit executables and OS libraries. Set `BROWSER_IMAGE` to its local pinned tag or digest. Verify `node -e "require('playwright')"` inside that image. Browser downloads must already be complete. These checks run on synthetic localhost fixtures with no published ports. The browser shares **only** its temporary fixture's network namespace. The tests may save synthetic artifacts to a new private output directory. Run with the isolated machine's normal Docker permissions.
 
 - `analysts_preview.py` uses ports 8108 and 8109 for an authenticated owner and a sign-in-disabled demonstration. It supplies fake providers, briefings, Settings and rating cases.
-- `lab_preview.py` serves both the lab and research scripts at 8107. The fee test has its own `maker_preview.py` on 8107. Use separate namespaces or run them one at a time.
+- `lab_preview.py` serves the lab, research and favorites scripts at 8107. The fee test has its own `maker_preview.py` on 8107. Use separate namespaces or run them one at a time.
 - Each fixture is removed by its own container ID. A failure should leave the earlier research instance unchanged. The Bash block uses `set -euo pipefail` from the launch instructions.
 
 ```bash
@@ -51,7 +51,7 @@ preview_check() (
   set -euo pipefail
   local test_name="$1" engine="$2" fixture="$1" port=8107
   case "$test_name" in
-    research) fixture=lab ;;
+    research|favorites) fixture=lab ;;
     analysts) port=8108 ;;
     maker|lab) ;;
     *) exit 2 ;;
@@ -75,7 +75,7 @@ preview_check() (
     -v "$RUN/app/tests:/tests:ro" -v "$out:/out" --entrypoint node "$BROWSER_IMAGE" \
     "/tests/${test_name}_browser.cjs" "$engine"
 )
-for fixture in analysts lab research; do
+for fixture in analysts lab research favorites; do
   for engine in chromium webkit; do preview_check "$fixture" "$engine"; done
 done
 preview_check maker chromium
@@ -100,6 +100,7 @@ Paths in this table are relative to [the Practice package](../../src/kalshi_btc_
 | Fair test registration, slots, outcomes, reporting | [lab_plan.py](../../src/kalshi_btc_lab/lab_plan.py), `lab_accounts.py`, `lab_worker.py`, `lab_results.py`, `lab_view.py` | `lab` |
 | Maker queue assumptions and fee experiment | [maker.py](../../src/kalshi_btc_lab/maker.py), `maker_tape.py`, `maker_worker.py` | `maker`, `maker_tape`, `maker_worker` |
 | Statistical research and recovery | [discovery/](../../src/kalshi_btc_lab/discovery/) contains `design`, `source`, `execution`, `queue`, `selection`, `evidence`, `brief` and `worker` | `discovery` |
+| Five-Minute Favorites rules, wallets, replay, live test, reports and page | [favorites/](../../src/kalshi_btc_lab/favorites/) contains `recipes`, `rules`, `source`, `execution`, `ledger`, `history`, `forward`, `worker`, `report`, `api`, `evidence` and `page`, with [favorites.js](../../src/kalshi_btc_lab/static/favorites.js). `rules` also freezes shared broker, fee, order book and reader code | `favorites`, `favorites_worker`, `favorites_page`, Favorites browser fixture |
 | Analyst setup, provider calls, costs and scheduling | [analysts/](../../src/kalshi_btc_lab/analysts/) contains `catalog`, `provision`, `providers`, `engine` and `worker`. The [interactive wizard](../../deploy/proxmox-vm/analyst_setup.py) targets the dedicated public host. | `analysts_activation`, `analysts` |
 | AI input restrictions, proposals, blind feedback and controls | `analysts/facts.py`, `findings.py`, `ideas.py`, `scores.py`, `control.py`, `routes.py` and `page.py` in the same package | `analysts_rules`, `analysts_publisher`, `analysts` |
 | HTTP, sessions and page rendering | [web.py](../../src/kalshi_btc_lab/web.py), `auth.py`, `round_view.py` and [static assets](../../src/kalshi_btc_lab/static/) | `auth_and_security`, `round_view`, `importer_and_api`, browser fixtures |

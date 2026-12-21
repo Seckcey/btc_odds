@@ -27,6 +27,8 @@ from .auth import (
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
+from .favorites.api import register as register_favorites
+from .favorites.page import FAVORITES_PAGE
 from .feed_quality import read_report
 from .lab_plan import ALL as LAB_RECIPES, RUN_ID, request_test
 from .lab_view import LAB_PAGE
@@ -184,6 +186,7 @@ DASHBOARD_HTML = (
 <link rel="stylesheet" href="/static/maker.css">
 <link rel="stylesheet" href="/static/lab.css">
 <link rel="stylesheet" href="/static/research.css">
+<link rel="stylesheet" href="/static/favorites.css">
 {% if auth_enabled %}<link rel="stylesheet" href="/static/analysts.css">{% endif %}
 </head>
 <body>
@@ -218,6 +221,7 @@ DASHBOARD_HTML = (
   <a href="#recipes">Practice recipes</a>
   <a href="#lab">Fair tests</a>
   <a href="#research">Research</a>
+  <a href="#favorites">Five-minute favorites</a>
   <a href="#maker-test">Fee test</a>
   <a href="#history">Past results</a>
   <a href="#details">More details</a>
@@ -284,7 +288,7 @@ DASHBOARD_HTML = (
   <div id="research-body"></div>
 """ + ANALYST_PANEL + """
 </section>
-""" + SETTINGS_PAGE + """
+""" + FAVORITES_PAGE + SETTINGS_PAGE + """
 <section id="maker-test" class="glance-section card" aria-labelledby="maker-title" hidden></section>
 
 <section id="history" class="glance-section" aria-labelledby="past-title" hidden>
@@ -448,6 +452,7 @@ DASHBOARD_HTML = (
 <script src="/static/lab_compare.js" defer></script>
 <script src="/static/lab.js" defer></script>
 <script src="/static/research.js" defer></script>
+<script src="/static/favorites.js" defer></script>
 {% if auth_enabled %}<script src="/static/analysts.js" defer></script>{% endif %}
 <script src="/static/maker.js" defer></script>
 <script src="/static/round.js" defer></script>
@@ -1117,6 +1122,9 @@ def create_app(
     def research_rounds() -> Response:
         # One small summary written by the research service. No DB access, parameters, raw books, accounts or results.
         return jsonify(read_report(config.data_dir / "discovery" / "rounds.json"))
+
+    # Two separate paper experiments. Published aggregates only, behind the same sign-in check.
+    register_favorites(app, config)
 
     # Owner-only switches and saved commentary. The dashboard never calls a provider.
     register_analysts(app, config)

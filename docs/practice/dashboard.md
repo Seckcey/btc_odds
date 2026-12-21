@@ -14,6 +14,7 @@ Start by confirming the header says **Practice only**. It shows the collection c
 | Fair tests | `lab` is online and an owner starts a plan | No plan, scheduled start, interrupted version, finishing, unresolved results |
 | Fee test | `maker` sees new qualifying signals | No signal, warm-up, missing evidence, unresolved pairing |
 | Automatic research | `discovery` processes closed rounds in order | Catch-up, missing readers, load, storage, operator pause, protocol conflict |
+| Five-Minute Favorites | `favorites` judges each new game live and replays recorded games beside it | First partial round, missing feed, no large enough gap, load, storage, operator pause of the replay, changed rules |
 | Hosted analysts | An enabled, configured analyst becomes eligible for a batch | Individual off, master pause, profile absent, missing key, no provider credits, rate limits, private mode hiding responses, insufficient budget or evidence |
 | Past results | The corresponding replay or study has generated its cache | No suitable archive or no completed computation |
 | Real orders | Never a capability of this Practice app | The separate real-money system has its own operation and authorization |
@@ -78,6 +79,24 @@ The display can label rows comparable after 90% known rounds and 50 clean purcha
 **Why did each round fail?** lists recent failures in the first quality check. Look for the time the round opened, the first recorded price when known, and the longest pause for each reader. Expand the list to see earlier failures. A round can have several problems. [Read the evidence for a pause](quote-coverage.md) before comparing the results. Check the time range on each panel because the status and research reports refresh separately.
 
 **Analysts** shows switches, costs, anonymous commentary, the statistics template, reliability and usefulness comparisons, an idea inbox and the status of prospective model evaluation. The statistics still work with every analyst off. [How to compare models](analysts.md#how-to-compare-models) explains blind scoring.
+
+## Five-Minute Favorites · `/#favorites`
+
+Twenty paper wallets back the leader at exactly 5:00 left and hold to the official result. Each combines a minimum gap ($150, $200, $250, $300) with a share of available cash (5, 10, 25, 50, 100 percent). Open **How does it work?** on the page for the full rules, the words and the limits.
+
+1. **Start with the two cards.** Forward test covers new games only. History replay covers recorded games from before it began. Each card shows its best combination, how many quarter hours were judged and when it last reported. Never add the two together.
+2. **Which combinations hold up?** lists a combination only when it is ahead in both experiments with at least 30 settled games in each.
+3. **Choose an experiment** with the two buttons. The small table shows return by gap and share of cash. The large one has every figure. Select a heading to sort by it and again to reverse. On a phone use **Sort by**. A dash means nothing to measure yet and always sorts last.
+4. **Select a combination** to see its balance line, its reasons for missed games and its newest 200 opportunities, with the limit, fill, fees and result.
+5. **Which games are counted?** splits every quarter hour into judged, no reliable price, left out and no market record, with reasons. Compare coverage before comparing profit.
+
+| Status | Meaning |
+|---|---|
+| Active | The wallet can take part in the next qualifying game. |
+| Budget too small | Its share of cash could not buy one contract at the latest opportunity. A cheaper contract can still fit later. |
+| Bankrupt | No cash is left and nothing is waiting for a result. A balance under $1 is not bankrupt. |
+
+**Ask an AI analyst to evaluate it** copies or downloads the evidence without sending it. See [how to use the pack](analysts.md#evaluate-five-minute-favorites).
 
 ## Fee test · `/#maker-test`
 

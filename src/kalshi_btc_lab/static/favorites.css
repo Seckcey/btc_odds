@@ -1,0 +1,61 @@
+/* Five-Minute Favorites. Shares the lab tables, metrics and cards. */
+#favorites { max-width: 1280px; margin-inline: auto; line-height: 1.55; overflow-wrap: anywhere; }
+#favorites .lab-kicker { display: block; margin-bottom: 8px; font-size: .75rem; font-weight: 750; letter-spacing: .12em; }
+#favorites h2 { margin: 0 0 10px; font-size: clamp(1.4rem, 3vw, 2rem); line-height: 1.25; letter-spacing: -.02em; }
+#favorites h3 { margin: 0 0 10px; font-size: 1.1rem; line-height: 1.35; }
+#favorites :is(p, dd, ol) { max-width: 85ch; }
+#favorites :is(p, small, dd, li) { color: #b9c8db; }
+#favorites p { margin: 0 0 12px; }
+#favorites small { display: block; font-size: .85rem; }
+#favorites .card { padding: clamp(14px, 2vw, 24px); margin-block: 16px; }
+#favorites-status { padding-inline-start: 12px; border-inline-start: 3px solid var(--accent); }
+#favorites-glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; }
+#favorites-glance .card { margin-block: 0; }
+#favorites .favorites-lead { color: var(--text); font-size: 1.05rem; font-weight: 600; }
+
+#favorites :is(button, select, textarea), #favorites .favorites-actions a {
+  font: inherit; font-size: .94rem; max-width: 100%; min-height: 44px; padding: 9px 14px; border-radius: 8px;
+  color: var(--text); background: var(--panel-elev); border: 1px solid var(--border); color-scheme: dark;
+}
+#favorites button { cursor: pointer; font-weight: 650; }
+#favorites :is(button, select, .favorites-actions a):hover { border-color: var(--accent); }
+#favorites :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+#favorites-views, .favorites-actions, .favorites-sort { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-block: 16px; }
+#favorites-views button[aria-pressed=true] { background: var(--accent); color: var(--bg); }
+#favorites .favorites-actions a { display: inline-flex; align-items: center; font-weight: 650; text-decoration: none; }
+#favorites label { display: block; font-weight: 600; }
+#favorites label :is(select, textarea) { display: block; margin-top: 5px; }
+#favorites textarea { width: 100%; font-family: var(--mono); font-size: .82rem; }
+#favorites .lab-metrics { gap: 1px; align-items: stretch; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+
+#favorites .lab-table { overflow-wrap: normal; }
+#favorites .lab-table thead button { min-height: 0; padding: 4px 2px; border: 0; background: none; color: inherit; font-size: .84rem; text-align: right; }
+#favorites .lab-table [aria-sort] button { color: var(--accent); }
+#favorites .lab-table tbody th button { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); text-align: left; }
+#favorites .lab-table button:hover { text-decoration: underline; }
+#favorites .lab-table tbody th { color: var(--text); font-weight: 600; }
+#favorites .lab-table tbody tr[data-chosen] :is(th, td) { background: var(--panel-elev); }
+#favorites .favorites-up { color: #65e8a3; }
+#favorites .favorites-down { color: #ffa49a; }
+@media (min-width: 921px) {
+  #favorites .lab-table td, #favorites .lab-table thead th:not(:first-child) { text-align: right; }
+  #favorites .lab-table tbody th { position: sticky; left: 0; z-index: 1; background: var(--panel); }
+  #favorites .lab-table thead th { z-index: 2; }
+  #favorites .lab-table thead th:first-child { left: 0; z-index: 3; }
+  #favorites .lab-table .favorites-words { text-align: left; white-space: normal; min-width: 190px; }
+}
+
+.favorites-chart { width: 100%; height: 200px; margin-block: 6px; border-block: 1px solid var(--border); }
+.favorites-chart polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.favorites-chart line { stroke: var(--gold); stroke-width: 1.5; stroke-dasharray: 6 5; vector-effect: non-scaling-stroke; }
+.favorites-ends { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-bottom: 14px; }
+#favorites :is(ul, ol) { margin: 0 0 12px; padding-inline-start: 22px; }
+#favorites li { margin-bottom: 6px; }
+#favorites summary { cursor: pointer; padding-block: 12px; color: var(--accent); font-weight: 600; }
+#favorites dt { margin-top: 10px; color: var(--text); font-weight: 650; }
+#favorites dd { margin: 0; }
+@media (max-width: 560px) {
+  #favorites-views, .favorites-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #favorites .lab-metrics { grid-template-columns: 1fr 1fr; }
+  #favorites .lab-metrics > div { min-width: 0; padding: 12px; }
+}

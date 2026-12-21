@@ -54,6 +54,16 @@ The networkless discovery service does **not** use a manual slot. It neither con
 
 For example, $12 net less $3.40 drawdown, eight extra attempts and two duplicate entries gives a screening score of $7.70. Do not report that score as profit. The final comparison uses a $100 portfolio against a separate $100 standard settlement benchmark with seven contracts and a $7 cap, plus idle cash. Alternative funding, deposit and withdrawal scenarios are descriptive. [The protocol](../../PAPER_RESEARCH.md#what-a-replay-means) defines exactly how cash is assigned.
 
+### Read Five-Minute Favorites separately
+
+[Five-Minute Favorites](../../PAPER_RESEARCH.md#five-minute-favorites) is a third experiment beside the manual test and the automatic study. It has no verdict and spends none of their statistical budget.
+
+- **History is for ideas.** The rules came after the recordings, and 20 combinations were tried on the same games. Expect the best one to look better than it is.
+- **Forward is the check.** Before looking, write down one combination, the measure and the number of settled games you will wait for. Count games, not wallets. Wallets with the same gap make the same picks, and a larger gap is a subset of a smaller one.
+- **Compare coverage first.** Report judged, unpriced, excluded and missing quarter hours for both experiments. Lost games can be the fast ones.
+- **Look at the shape of losses.** Compare the win rate with the average win, average loss and largest loss. At these prices one loss can erase many wins. A 100 percent share can fall to a budget too small to buy in a single loss.
+- **Ask for outside opinions with the same evidence.** Use the [evidence pack](analysts.md#evaluate-five-minute-favorites) and record its digest.
+
 ## Decide whether the automatic study found anything
 
 Read the [verdict code](../../src/kalshi_btc_lab/discovery/evidence.py) before translating “ahead” to the owner. Count consecutive 96-opening blocks starting at the study boundary. Compare the challenger's net with the benchmark's net and separately with zero in each block. Remove ties separately in each comparison.

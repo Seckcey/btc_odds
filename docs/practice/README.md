@@ -8,11 +8,12 @@ Practice records what the market showed and simulates what a rule could have don
 
 | I want to… | Read and do |
 |---|---|
-| Launch an agent's private copy from GitHub | [Launch](launch.md). Create a new directory and image, run six services offline, sign in, submit a disposable Fair test and check replay. No production access or API account is needed. |
+| Launch an agent's private copy from GitHub | [Launch](launch.md). Create a new directory and image, run seven services offline, sign in, submit a disposable Fair test and check replay. No production access or API account is needed. |
 | Make a first measurement | [Depth study](first-study.md). Change one quote's size and reconcile both outcomes. |
 | Check an independent researcher's prediction | [Round-limit study](agent-study.md). Reproduce seven caps and a follow-up cent test. The original stress prediction failed. |
 | Record fresh observations over time | [Connected instance](launch.md#collecting-new-evidence). Use separate authorized data access and storage. REST and WebSocket coverage differ. |
-| Navigate all eight main views | [Dashboard](dashboard.md). See what runs continuously, what needs a plan and what each number means. |
+| Back the leader with five minutes left | [Five-Minute Favorites](dashboard.md#five-minute-favorites--favorites). Compare 20 paper wallets on recorded and new games. Read [the method](../../PAPER_RESEARCH.md#five-minute-favorites) first. |
+| Navigate all nine main views | [Dashboard](dashboard.md). See what runs continuously, what needs a plan and what each number means. |
 | Explain a five-second pause | [Quote coverage](quote-coverage.md). Follow a game change and read each reason a round missed the initial screen. |
 | Understand the rules under test | [Recipes](recipes.md). Look up 37 catalog keys, entry and exit rules, fill assumptions, timing, fees and accounting. |
 | Run an independent comparison | [Research workflow](research.md). Register the question, define a comparison, measure coverage and hand over a [decision packet](research.md#hand-the-owner-a-decision-packet). |
@@ -41,6 +42,7 @@ An authorized longer experiment requires an [independent connected instance](lau
 | Collector and dashboard | Core service starts | Private owner login and storage. Ongoing prices require data access. |
 | Practice recipes, timing comparisons and fee testing | Core readers start | Complete, usable observations and subsequent results. A blank report at first is expected. |
 | Automatic statistics | Discovery starts | Eligible sealed rounds. No AI account. Validation can take weeks. |
+| Five-Minute Favorites | Favorites service starts | Nothing to set up. The live test begins with the next full game. The replay needs recorded index prices, targets, books and results. |
 | Fair tests | Owner saves a plan | Budget, size, cap, duration, comparison and priority slots. One pending or active test per instance. |
 | Hosted commentary and weekly ideas | Worker, schedule, controls and budget allow it | Separate provisioning, current prices and funded API access. The six analysts are independently selectable. |
 | Real-money decisions | Owner reviews evidence independently | Separate execution evidence and a human decision. No automatic promotion. |
@@ -49,7 +51,7 @@ The **round cap** governs simulated purchases in one market. The **wallet** trac
 
 ## Acceptance checklist
 
-- [ ] Record the revision, image, project, network mode and storage. Verify six healthy services and zero host ports in the offline rehearsal.
+- [ ] Record the revision, image, project, network mode and storage. Verify seven healthy services and zero host ports in the offline rehearsal.
 - [ ] Confirm login, six owner controls, a rejected missing CSRF token, one accepted plan, duplicate protection and a finish boundary. The example has 37 recipe copies and two slots.
 - [ ] Check the reference replay, paired accounting and result hashes. Preserve discrepancies. Image IDs can differ across builds.
 - [ ] For connected studies, verify both readers, sealed rounds, official settlements, fees, gaps and protocol version. Keep generated evidence separate.

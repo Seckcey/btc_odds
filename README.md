@@ -8,7 +8,7 @@ The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules wit
 
 **[Practice handbook for owners and research agents](docs/practice/README.md)** · [Practice to-do list](docs/practice/TODO.md)
 
-1. [Launch a private six-service copy from GitHub](docs/practice/launch.md). The offline rehearsal uses generated credentials and synthetic data. Keep every project, image, container, port and data folder separate.
+1. [Launch a private seven-service copy from GitHub](docs/practice/launch.md). The offline rehearsal uses generated credentials and synthetic data. Keep every project, image, container, port and data folder separate.
 2. [Learn each dashboard page](docs/practice/dashboard.md), [explain a round that failed the five-second check](docs/practice/quote-coverage.md), [look up the 37 recipes and contract sizes](docs/practice/recipes.md) and [check how a Fair test works](docs/practice/interfaces.md#fair-test-requests).
 3. [Reproduce a depth experiment](docs/practice/first-study.md) and [a second researcher's round-limit study](docs/practice/agent-study.md). Then [plan a new study and prepare evidence for human review](docs/practice/research.md).
 4. [Configure an independent data source](docs/practice/launch.md#collecting-new-evidence) only when ready for ongoing collection. [Hosted analysts](docs/practice/analysts.md) are optional and can incur API charges. The statistical worker needs no AI account.
@@ -30,6 +30,18 @@ Open **Research** on the signed-in practice dashboard (`/#research`). The networ
 These are local statistical tests with no AI API charges. There is no real account connection or automatic promotion. See the [research protocol and operations guide](PAPER_RESEARCH.md) for execution assumptions, timing, cash scenarios, limits and recovery.
 
 Open **Settings** (`/#settings`) to turn each of the six hosted analysts on or off, or pause all calls while keeping those choices. **Research → Analysts** shares the same saved switches and includes morning briefings, comparisons and idea reviews. A new, unconfigured installation begins with no analysts selected. A returning installation reads its saved controls. The optional worker requires its own credentials, prices and budget. A switch shows the owner's choice. The latest result shows whether a provider actually answered. Analysts cannot change a figure, a verdict, a study or an order. See [controls and troubleshooting](docs/practice/analysts.md) and [the scheduling specification](PAPER_RESEARCH.md#optional-analysts).
+
+## Five-Minute Favorites
+
+Open **Five-minute favorites** (`/#favorites`) to see whether it pays to back the leader five minutes before a game closes. Twenty separate $100 paper wallets combine a minimum gap between Bitcoin and the price to beat ($150, $200, $250 or $300) with a share of available cash per game (5, 10, 25, 50 or 100 percent). Winnings compound. No wallet is topped up.
+
+- **Forward test** starts by itself with the first full game after deployment. **History replay** works through every recorded game from before that point. Each has its own wallets and page view. Never add their results together.
+- Sort all 20 combinations by any figure, compare returns by gap and share of cash, and open one to see its games. The page shows which combinations are ahead in both experiments after at least 30 settled games in each.
+- The coverage panel counts every quarter hour, including games without a reliable price, signal or market record. Lost games never count as a win, a loss or $0.
+- **Budget too small** means the wallet’s share could not buy one contract. **Bankrupt** means no cash and nothing left to settle. A balance under $1 can still buy a cheaper contract.
+- **Copy evidence pack** prepares the figures for any AI analyst. It sends nothing and costs nothing.
+
+The networkless `favorites` service never touches the 37 accounts, Fair tests or the automatic study. Paper fills can be better than real ones. See the [rules and limits](src/kalshi_btc_lab/favorites/README.md) and the [upgrade and rollback steps](deploy/proxmox-vm/README.md#add-five-minute-favorites).
 
 ## Fair tests and shared practice wallet
 
