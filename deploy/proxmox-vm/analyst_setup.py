@@ -40,7 +40,7 @@ class Provider(NamedTuple):
 PROVIDERS = (
     Provider("OpenAI", "openai.key", "Astra 6.3 and Sol 6.2", "https://platform.openai.com/api-keys",
              re.compile(r"sk-(?!ant-|admin-)[\w-]{20,500}", re.ASCII)),
-    Provider("Anthropic", "anthropic.key", "Opus 5.5 and Fable 5.2", "https://platform.claude.com/settings/keys",
+    Provider("Anthropic", "anthropic.key", "Opus 5.6 and Fable 5.2", "https://platform.claude.com/settings/keys",
              re.compile(r"sk-ant-(?!admin|oat|ort)[\w-]{20,500}", re.ASCII)),
     Provider("Google Gemini", "google.key", "Gemini Neon and Gemini Carbon", "https://aistudio.google.com/apikey",
              re.compile(r"(?:AIza|AQ)[\w.=-]{20,500}", re.ASCII)),
@@ -51,7 +51,7 @@ VERIFIED_ON = "2026-12-21"
 RATES = {
     "gpt-6.3-astra": ("8", "40", "0.40"),
     "gpt-6.2-sol": ("2", "10", "0.10"),
-    "claude-opus-5-5": ("4", "20", "0.20"),
+    "claude-opus-5-6": ("4", "20", "0.20"),
     "claude-fable-5-2": ("8", "40", "0.20"),
     "gemini-4-neon": ("3", "15", "0.15"),
     "gemini-4-carbon": ("4", "20", "0.20"),

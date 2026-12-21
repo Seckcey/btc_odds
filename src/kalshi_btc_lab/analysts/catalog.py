@@ -14,17 +14,29 @@ class Model:
     id: str
     name: str
     provider: str
+    before: tuple[Model, ...] = ()  # Retired models that held this analyst's switch and budget.
 
 
 # Exact public IDs. There is no alias, default or substitute.
 MODELS = {m.id: m for m in (
     Model("gpt-6.3-astra", "Astra 6.3", "openai"),
     Model("gpt-6.2-sol", "Sol 6.2", "openai"),
-    Model("claude-opus-5-5", "Opus 5.5", "anthropic"),
+    Model("claude-opus-5-6", "Opus 5.6", "anthropic", (Model("claude-opus-5-5", "Opus 5.5", "anthropic"),)),
     Model("gemini-4-neon", "Gemini Neon", "google"),
     Model("gemini-4-carbon", "Gemini Carbon", "google"),
     Model("claude-fable-5-2", "Fable 5.2", "anthropic"),
 )}
+# Kept only to read saved records. Nothing here can be turned on, configured anew, called or scored.
+RETIRED = {old.id: old for m in MODELS.values() for old in m.before}
+# Only for a page opened before an upgrade, whose Off must still reach the analyst that took over. Never for On.
+SUCCESSOR = {old.id: m.id for m in MODELS.values() for old in m.before}
+NAMES = {m.id: m.name for m in (*MODELS.values(), *RETIRED.values())}
+
+
+def seat(model):
+    """Every ID whose saved switch and spending belong to this current analyst. Answers and scores never carry over."""
+    return model, *(old.id for old in MODELS[model].before)
+
 
 WINDOWS = {
     "latest_96_markets": "latest 96 closed markets",

@@ -4,7 +4,7 @@ Anything missing or malformed blocks the affected connection. Nothing is guessed
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal as D, InvalidOperation, ROUND_UP
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import stat
 
-from .catalog import MODELS
+from .catalog import MODELS, RETIRED, seat
 from .providers import is_release
 
 KEY_FILES = {"openai": "openai.key", "anthropic": "anthropic.key", "google": "google.key"}
@@ -160,6 +160,20 @@ def _connection(model, raw):
         return Connection(model, "The connection settings contain a mistake")
 
 
+def _seated(model, models):
+    """Read one analyst's block. A file from before an upgrade may still hold it under the replaced ID.
+
+    The approval, rates, limit and reasoning carry over. Accepted versions name releases of the
+    old model, so they are checked against that model and then dropped.
+    """
+    found = [name for name in seat(model) if name in models]
+    if len(found) > 1:
+        return Connection(model, f"The settings list both {MODELS[model].name} and a model it replaced. Keep only {model}")
+    if not found or found[0] == model:
+        return _connection(model, models.get(model))
+    return replace(_connection(found[0], models[found[0]]), model=model, versions=())
+
+
 def load(folder):
     folder = Path(folder)
 
@@ -176,10 +190,11 @@ def load(folder):
                                                          "first_on_connection", "max_output_tokens", "monthly_limit_usd", "models"}:
             raise ValueError("Unknown setting")
         models = raw["models"]
-        if type(raw["version"]) is not int or raw["version"] != 1 or not isinstance(models, dict) or not set(models) <= set(MODELS):
+        if (type(raw["version"]) is not int or raw["version"] != 1 or not isinstance(models, dict) or
+                not set(models) <= {*MODELS, *RETIRED}):
             raise ValueError("Unknown model or version")
         return Provision(
-            {m: _connection(m, models.get(m)) for m in MODELS}, folder, None,
+            {m: _seated(m, models) for m in MODELS}, folder, None,
             shadow=_flag(raw.get("shadow", True)), weekly=_flag(raw.get("weekly_ideas", False)),
             hour=_integer(raw.get("hour_pacific", 7), 4, 11), minute=_integer(raw.get("minute", 5), 0, 59),
             first=_flag(raw.get("first_on_connection", False)),

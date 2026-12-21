@@ -7,7 +7,7 @@
 These are plans for Paper. Nothing on this list changes a running test or places a real order.
 
 - [ ] [Test one recipe with the same controls as a Live slot](#test-a-recipe)
-- [ ] [Have Fable 5.2 review every page and simplify the tabs](#make-every-page-easier-to-understand)
+- [ ] [Have Opus 5.6 walk through every page and simplify the tabs](#make-every-page-easier-to-understand)
 - [ ] [Save ticket prices, odds and the distance from the target](#record-price-and-odds-history)
 
 ## Test a recipe
@@ -35,7 +35,7 @@ The dollar limit covers all slots together for one game. With a single slot, the
 
 ## Make every page easier to understand
 
-Have **Fable 5.2** walk through every Paper page on desktop and phone before the redesign. Include the signed-in dashboard, setup forms, pop-outs, saved tests, recipe details, analyst controls, error messages and empty screens. For each page, name the question it answers, what the user can do next and which parts to keep, combine, move or remove.
+Have **Opus 5.6** walk through every Paper page on desktop and phone before the redesign. Include the signed-in dashboard, setup forms, pop-outs, saved tests, recipe details, analyst controls, error messages and empty screens. For each page, name the question it answers, what the user can do next and which parts to keep, combine, move or remove.
 
 - Reorganize the tabs around what someone came to do. Make it easy to test a recipe, see how it is doing, compare results, read research and change settings. Review **Practice recipes**, **Fair tests**, **Research**, **Fee test**, **Past results**, **More details**, **Settings** and any new pages together.
 - Retire **Current round** as a separate tab. Today it shows the Bitcoin chart and the original simulated account’s decisions. Put useful information such as time left, **To Beat**, **Now**, the gap and Up/Down prices next to the recipe being watched. Label which account made each decision. Keep useful history accessible.

@@ -444,6 +444,19 @@ def test_later_visits_only_touch_the_new_key(tool):
         **before, "openai.key": rotated.encode(), "anthropic.key": ANTHROPIC.encode()}
 
 
+def test_a_later_visit_keeps_settings_from_before_an_upgrade(tool):
+    wizard(tool, "", ANTHROPIC, "", "yes")
+    settings = Path(tool.SETUP) / "settings.json"
+    data = json.loads(settings.read_text())
+    data["models"]["claude-opus-5-5"] = dict(data["models"].pop(OPUS), monthly_limit_usd="3.00")
+    settings.write_text(json.dumps(data))
+    before = settings.read_bytes()
+    text = wizard(tool, OPENAI, "", "", "yes")
+    assert "Anthropic runs Opus 5.6 and Fable 5.2." in text and "not changed" in text and settings.read_bytes() == before
+    rules = provision.load(tool.SETUP)
+    assert rules.error is None and rules.problem(OPUS) is None and rules.connections[OPUS].limit == 3
+
+
 def test_no_key_means_no_settings(tool):
     wizard(tool, "", "", "")
     assert contents(tool) == {}

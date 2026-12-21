@@ -22,7 +22,7 @@ import sqlite3
 from ..lab_plan import atomic
 from ..time_utils import parse_utc, resolve_timezone, utc_iso, utc_now
 from . import facts, findings, ideas, providers, scores
-from .catalog import EXPECTATIONS, EXTRAS, FALSIFIERS, MECHANISMS, MODELS
+from .catalog import EXPECTATIONS, EXTRAS, FALSIFIERS, MECHANISMS, MODELS, NAMES, RETIRED, seat
 from .control import ControlError
 from .provision import WORKLOADS
 
@@ -56,6 +56,7 @@ UNREADABLE = "The switches or settings could not be read in time"
 KEY_GONE = "The provider credential became unavailable"
 KEY_CHANGED = "The provider credential changed before this request was sent"
 TERMS_CHANGED = "The rates, limits or accepted versions changed before this request was sent"
+REPLACED = "A newer model replaced this one before the request could be sent"
 OWN_LIMIT = "This analyst's monthly limit leaves too little room"
 SHARED_LIMIT = "The combined monthly limit leaves too little room. The order of analysts rotates each run"
 FIRST_RUN = "The first run starts about a minute after an analyst is on and its key is saved"
@@ -163,12 +164,19 @@ class Engine:
         self.db.close()
 
     def _recover(self):
-        """A request that was in flight at a stop is ambiguous. Keep its reserve and never resend it."""
-        now = utc_iso(self.clock())
+        """A request that was in flight at a stop is ambiguous. Keep its reserve and never resend it.
+
+        Waiting work of a retired model ends here too, before any switch or setting is read. Its
+        successor joins the next batch and never takes over a request. An ID this code does not know
+        was not replaced, so its work is left to the ordinary checks.
+        """
+        now, replaced = utc_iso(self.clock()), [m for m in RETIRED if m not in MODELS]
         with self.db:
             self.db.execute("UPDATE attempts SET outcome='unknown',finished=? WHERE outcome='sending'", (now,))
             self.db.execute("UPDATE jobs SET status='failed',finished=?,reason=? WHERE status='sending'",
                             (now, "The worker stopped before the reply was accepted. The request was not sent again"))
+            self.db.execute("UPDATE jobs SET status='cancelled',finished=?,reason=? WHERE status IN('queued','retry') "
+                            f"AND model IN({','.join('?' * len(replaced))})", (now, REPLACED, *replaced))
 
     def step(self):
         """Run one pass and return the number of seconds to wait before the next."""
@@ -334,12 +342,16 @@ class Engine:
             if reason := obstacle(job, rules, state):
                 self._finish(job["key"], "cancelled", reason)
 
+    def _charges(self, month, model):
+        """One analyst's attempts this month. Calls by a model it replaced still use up the same allowance."""
+        ids = seat(model)
+        return self.db.execute("SELECT j.model,a.cost,a.reserve FROM attempts a JOIN jobs j ON j.key=a.job "
+                               f"WHERE a.month=? AND j.model IN({','.join('?' * len(ids))})", (month, *ids)).fetchall()
+
     def committed(self, month, model=None):
         """Known charges plus the full reserve for every request without a confirmed charge."""
-        rows = self.db.execute(
-            "SELECT a.cost,a.reserve FROM attempts a JOIN jobs j ON j.key=a.job WHERE a.month=? AND (? IS NULL OR j.model=?)",
-            (month, model, model))
-        return sum((D(cost if cost is not None else reserve) for cost, reserve in rows), D(0))
+        rows = self._charges(month, model) if model else self.db.execute("SELECT cost,reserve FROM attempts WHERE month=?", (month,))
+        return sum((D(r["cost"] if r["cost"] is not None else r["reserve"]) for r in rows), D(0))
 
     def _held(self, month):
         """Reserves of calls still in flight. Most of this returns once their real charges are known."""
@@ -536,7 +548,7 @@ class Engine:
         for job in jobs:
             visible = job["status"] == "valid" and not batch["shadow"]
             entries.append(dict(
-                model=job["model"], name=MODELS[job["model"]].name, version=job["version"], status=job["status"],
+                model=job["model"], name=NAMES[job["model"]], version=job["version"], status=job["status"],
                 state=STATUS_TEXT[job["status"]], reason=job["reason"], label=job["label"] if visible else None,
                 brief=json.loads(job["brief"]) if visible else None))
         return dict(
@@ -613,9 +625,8 @@ class Engine:
 
     def _account(self, rules, model, month, since):
         connection = rules.connections[model]
-        month_rows = self.db.execute(
-            "SELECT a.cost,a.reserve FROM attempts a JOIN jobs j ON j.key=a.job WHERE a.month=? AND j.model=?",
-            (month, model)).fetchall()
+        month_rows = self._charges(month, model)
+        earlier = {r["model"] for r in month_rows if r["model"] != model and (r["cost"] is None or D(r["cost"]))}
         estimate, basis = self._projection(rules, model, since)
         problem = rules.problem(model)
         last = self.db.execute("SELECT j.status,j.reason,j.version,b.day FROM jobs j JOIN batches b ON b.id=j.batch WHERE j.model=? "
@@ -630,6 +641,7 @@ class Engine:
             spent=str(sum((D(r["cost"]) for r in month_rows if r["cost"] is not None), D(0))),
             unpriced=sum(r["cost"] is None for r in month_rows),
             reserved=str(sum((D(r["reserve"]) for r in month_rows if r["cost"] is None), D(0))),
+            earlier=[NAMES[m] for m in seat(model) if m in earlier],
             limit=str(connection.limit) if connection.limit else None, estimate=estimate, basis=basis)
 
     def _queue(self, proposals, reviews):
@@ -641,7 +653,7 @@ class Engine:
                 recipe=p["recipe"], text=view["text"], extra=view["extra"], known=p["known"], proposers=[]))
             item["known"] = item["known"] or p["known"]
             item["proposers"].append(dict(
-                model=p["model"], name=MODELS[p["model"]].name, version=p["version"], day=p["day"], rank=p["rank"],
+                model=p["model"], name=NAMES[p["model"]], version=p["version"], day=p["day"], rank=p["rank"],
                 created=p["created"], digest=p["digest"], mechanism=view["mechanism"],
                 expectation=view["expectation"], falsifier=view["falsifier"]))
         newest = list(queue.values())[::-1]

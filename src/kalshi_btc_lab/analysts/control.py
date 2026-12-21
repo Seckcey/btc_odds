@@ -11,7 +11,7 @@ from pathlib import Path
 import sqlite3
 
 from ..time_utils import utc_iso, utc_now
-from .catalog import MODELS
+from .catalog import MODELS, seat
 
 ALL = "all"
 # Every column the queries below rely on. `_check` refuses a log that lacks any of them.
@@ -47,8 +47,10 @@ class State:
         return self.changes[-1][0] if self.changes else 0
 
     def _last(self, target, until):
+        # A new model version keeps the choice saved under the ID it replaced. The old ID itself is never on.
+        names = seat(target) if target in MODELS else (ALL,) if target == ALL else ()
         for revision, at, name, value in reversed(self.changes):
-            if name == target and (until is None or at <= until):
+            if name in names and (until is None or at <= until):
                 return revision, bool(value)
         # Models start off. The overall control starts running.
         return 0, target == ALL
