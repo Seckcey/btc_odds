@@ -18,6 +18,7 @@ from waitress import serve as waitress_serve
 
 from .analytics import ParquetAnalytics
 from .auth import hash_password
+from .collectors.archive_store import CollectorStore
 from .collectors.public_poller import PublicRestCollector
 from .collectors.ws_adapter import WEBSOCKETS_AVAILABLE, KalshiWebSocketAdapter
 from .config import LabConfig
@@ -63,7 +64,7 @@ def cmd_import_package(config: LabConfig, force: bool) -> int:
 def cmd_collect_once(config: LabConfig) -> int:
     config.ensure_directories()
     session_id = f"once-{uuid.uuid4().hex[:12]}"
-    store = OperationalStore(config.db_path)
+    store = CollectorStore(config.db_path)
     raw = RawEventWriter(config.raw_dir, session_id)
     analytics = ParquetAnalytics(config.parquet_dir)
     store.start_session(session_id, config.execution_mode, "public_rest", config.to_public_dict())
@@ -122,7 +123,7 @@ def cmd_serve(config: LabConfig) -> int:
     config.ensure_directories()
 
     session_id = f"srv-{uuid.uuid4().hex[:12]}"
-    store = OperationalStore(config.db_path)
+    store = CollectorStore(config.db_path)
     raw = RawEventWriter(config.raw_dir, session_id)
     analytics = ParquetAnalytics(config.parquet_dir)
 
@@ -155,7 +156,7 @@ def cmd_serve(config: LabConfig) -> int:
         raw_writer=raw,
         session_id=session_id,
         coordinator=coordinator,
-        get_active_market_meta=lambda: collector_holder["c"].active_market if "c" in collector_holder else None,
+        get_active_market_meta=lambda: collector_holder["c"].live_market if "c" in collector_holder else None,
     )
     collector = PublicRestCollector(
         config=config,
@@ -179,7 +180,7 @@ def cmd_serve(config: LabConfig) -> int:
         async def _runner() -> None:
             tasks = [asyncio.create_task(collector.run_forever(stop_event))]
             if config.credentials_configured:
-                tasks.append(asyncio.create_task(ws_adapter.run(stop_event, lambda: collector.active_ticker)))
+                tasks.append(asyncio.create_task(ws_adapter.run(stop_event, lambda: collector.live_ticker)))
             await asyncio.gather(*tasks)
 
         try:

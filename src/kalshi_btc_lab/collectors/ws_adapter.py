@@ -247,8 +247,22 @@ class KalshiWebSocketAdapter:
     # The price readers reject anything older than 1.5 seconds. Two
     # consecutive stale batches mean we need a fresh snapshot.
     STALE_L2_FAST_FORWARD_SECONDS = 1.5
-    L2_SILENCE_SECONDS = 5.0
+    # One update this late with nothing newer queued has already used most of
+    # the five seconds a round allows. Do not wait for a second one.
+    SEVERE_L2_LAG_SECONDS = 3.0
+    # Both clocks run from when the last fresh book was sent. First ask for a
+    # snapshot on the open socket, which also covers a quiet market. Then replace
+    # the socket early enough for a new book to arrive within five seconds.
+    L2_SNAPSHOT_SECONDS = 2.5
+    L2_SNAPSHOT_GAP_SECONDS = 1.0
+    L2_SILENCE_SECONDS = 3.5
+    L2_HEALTHY_SECONDS = 5.0
+    L2_WAKE_SECONDS = 0.25
+    L2_CLOSE_SECONDS = 0.25
+    ROTATION_DRAIN_SECONDS = 1.0
     FAST_FORWARD_RECONNECT_BACKOFF_SECONDS = 0.15
+    # After a healthy spell the first retry is quick. Repeated failures still back off.
+    HEALTHY_RECONNECT_BACKOFF_SECONDS = 0.25
 
     def __init__(
         self,
@@ -267,6 +281,8 @@ class KalshiWebSocketAdapter:
         self.get_active_market_meta = get_active_market_meta
         self.books: dict[str, OrderBookState] = {}
         self.active_tickers: set[str] = set()
+        # Subscribed rounds that are out of use. Their frames are recorded as inactive and never applied.
+        self._paused_tickers: set[str] = set()
         self._sid_tickers: dict[str, set[str]] = {"orderbook_delta": set(), "trade": set()}
         self._pending_initial_tickers: set[str] = set()
         self.orderbook_sid: int | None = None
@@ -293,6 +309,8 @@ class KalshiWebSocketAdapter:
         self._adapter_proc_seq: int = 0
         self._l2_clear_gen: int = 0
         self._refresh_counts = {"silence": 0, "stale": 0}
+        self._snapshot_requests = 0
+        self._round_close: tuple[str, Any] | None = None
         self._l2_batch_seq: int = 0
         self._current_l2_batch_id: int | None = None
         self._staged_raw_ws_writes: list[dict[str, Any]] | None = None
@@ -578,6 +596,36 @@ class KalshiWebSocketAdapter:
         ctrl_text = json.dumps(ctrl_obj, separators=(",", ":"))
         self._append_ws_raw(stream="ws_subscription", raw_text=ctrl_text, data=ctrl_obj, ticker=None, ts=eff_ts)
 
+    def _is_active(self, ticker: str) -> bool:
+        return ticker not in self._paused_tickers and (not self.active_tickers or ticker in self.active_tickers)
+
+    def pause(self, ticker: str) -> None:
+        """Stop using a round's prices at once. Sends nothing, and drops its book so it cannot come back later."""
+        if ticker in self._paused_tickers:
+            return
+        self._paused_tickers.add(ticker)
+        if ticker in self.books:
+            self._record_l2_books_cleared(reason="round_paused")
+
+    def _build_resume_commands(self, ticker: str) -> list[dict[str, Any]] | None:
+        """Subscribe a paused round again for a new snapshot. It stays paused until that can be sent."""
+        if self.orderbook_sid is None:
+            return None
+        self._paused_tickers.discard(ticker)
+        # An update that arrives before the snapshot must not send the same request again.
+        self._last_gap_recovery_mono[ticker] = time.monotonic()
+        return self._resubscribe_commands(self.orderbook_sid, [ticker])
+
+    def _resubscribe_commands(self, sid: int, tickers: list[str]) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": self._next_id(),
+                "cmd": "update_subscription",
+                "params": {"sid": sid, "action": action, "market_tickers": tickers},
+            }
+            for action in ("delete_markets", "add_markets")
+        ]
+
     def _flush_deferred_ws_trades(self) -> None:
         if self._deferred_ws_trades:
             pending = list(self._deferred_ws_trades)
@@ -663,6 +711,7 @@ class KalshiWebSocketAdapter:
             "ws_url": self.config.kalshi_ws_url,
             "active_tickers": sorted(self.active_tickers),
             "orderbook_refreshes": dict(self._refresh_counts),
+            "orderbook_snapshot_requests": self._snapshot_requests,
             "orderbook_sid": self.orderbook_sid,
             "trade_sid": self.trade_sid,
             "brti_sid": self.brti_sid,
@@ -680,6 +729,9 @@ class KalshiWebSocketAdapter:
         if not self._pending_initial_tickers and self.active_tickers:
             self._pending_initial_tickers = set(self.active_tickers)
         expired = sorted(t for t in self.active_tickers if t != new_ticker)
+        if new_ticker not in self.active_tickers:
+            # A new round starts from its own snapshot, never from a book left over from before.
+            self.books.pop(new_ticker, None)
         commands: list[dict[str, Any]] = []
         for ch_name, sid in (("orderbook_delta", self.orderbook_sid), ("trade", self.trade_sid)):
             if sid is None:
@@ -717,6 +769,7 @@ class KalshiWebSocketAdapter:
             self._last_eval_mono.pop(old_t, None)
             self._last_top_quote.pop(old_t, None)
         self.active_tickers = {new_ticker}
+        self._paused_tickers.clear()
         self.store.record_health_event(
             session_id=self.session_id,
             severity="info",
@@ -760,26 +813,7 @@ class KalshiWebSocketAdapter:
         target_sid = self.orderbook_sid if self.orderbook_sid is not None else (int(raw_sid) if raw_sid is not None else None)
         if target_sid is None:
             return None
-        return [
-            {
-                "id": self._next_id(),
-                "cmd": "update_subscription",
-                "params": {
-                    "sid": target_sid,
-                    "action": "delete_markets",
-                    "market_tickers": due_tickers,
-                },
-            },
-            {
-                "id": self._next_id(),
-                "cmd": "update_subscription",
-                "params": {
-                    "sid": target_sid,
-                    "action": "add_markets",
-                    "market_tickers": due_tickers,
-                },
-            },
-        ]
+        return self._resubscribe_commands(target_sid, due_tickers)
 
     def _maybe_evaluate_live(
         self,
@@ -1007,7 +1041,7 @@ class KalshiWebSocketAdapter:
                 t_cand = str(msg_obj.get("market_ticker") or "")
                 if msg_type != "orderbook_snapshot":
                     if t_cand.startswith(ALLOWED_SERIES + "-"):
-                        is_act_rej = not (bool(self.active_tickers) and t_cand not in self.active_tickers)
+                        is_act_rej = self._is_active(t_cand)
                         self._append_ws_raw(
                             stream="orderbook_ws",
                             raw_text=raw_text,
@@ -1038,7 +1072,7 @@ class KalshiWebSocketAdapter:
                         raw_sid=raw_sid,
                     )
                     if t_cand.startswith(ALLOWED_SERIES + "-"):
-                        is_act_snap = not bool(self.active_tickers) or (t_cand in self.active_tickers)
+                        is_act_snap = self._is_active(t_cand)
                         staged_gap_snap = self._append_ws_raw(
                             stream="orderbook_ws",
                             raw_text=raw_text,
@@ -1061,7 +1095,7 @@ class KalshiWebSocketAdapter:
             if not ticker.startswith(ALLOWED_SERIES + "-"):
                 return None
             seq = int(data["seq"])
-            is_act = not (bool(self.active_tickers) and ticker not in self.active_tickers)
+            is_act = self._is_active(ticker)
             staged_ob = self._append_ws_raw(
                 stream="orderbook_ws",
                 raw_text=raw_text,
@@ -1350,6 +1384,28 @@ class KalshiWebSocketAdapter:
             details={"timeout_seconds": self.L2_SILENCE_SECONDS} if lag_ms is None else {"lag_ms": round(lag_ms, 1)},
         )
 
+    def _book_expected(self, ticker: str) -> bool:
+        """A closed round has no more prices. Its silence or lag is not a fault."""
+        if self.get_active_market_meta is not None:
+            meta = self.get_active_market_meta()
+            if isinstance(meta, dict) and meta.get("ticker") == ticker:
+                self._round_close = (ticker, parse_utc(meta.get("close_time")))
+        if self._round_close is None or self._round_close[0] != ticker or self._round_close[1] is None:
+            return True
+        now = parse_utc(utc_iso())
+        return now is None or now < self._round_close[1]
+
+    def _build_snapshot_command(self, ticker: str) -> dict[str, Any] | None:
+        """Ask for a new snapshot on the open subscription. The current book keeps its own old timestamp."""
+        if self.orderbook_sid is None:
+            return None
+        self._snapshot_requests += 1
+        return {
+            "id": self._next_id(),
+            "cmd": "update_subscription",
+            "params": {"sid": self.orderbook_sid, "action": "get_snapshot", "market_tickers": [ticker]},
+        }
+
     async def _run_l2_loop(self, stop_event: asyncio.Event, get_active_ticker: Any) -> None:
         """Market L2 orderbook_delta + trade socket with micro-batching and stale-backlog fast-forward."""
         backoff = 1.0
@@ -1378,7 +1434,7 @@ class KalshiWebSocketAdapter:
                     additional_headers=headers,
                     ping_interval=20,
                     ping_timeout=20,
-                    close_timeout=0.75,
+                    close_timeout=self.L2_CLOSE_SECONDS,
                 ) as ws:
                     self._l2_connected = True
                     self._refresh_conn_state()
@@ -1388,8 +1444,11 @@ class KalshiWebSocketAdapter:
                     self._clear_conn_seq_state("l2")
                     self._record_l2_books_cleared(reason="ws_l2_connect_init")
                     self.active_tickers = {ticker}
+                    # A new subscription starts from its own snapshot. The loop below pauses it again if needed.
+                    self._paused_tickers.clear()
                     self._pending_initial_tickers = {ticker}
                     self._sid_tickers = {"orderbook_delta": {ticker}, "trade": {ticker}}
+                    self._book_expected(ticker)
                     await ws.send(
                         json.dumps(
                             {
@@ -1425,24 +1484,80 @@ class KalshiWebSocketAdapter:
 
                     pump_task = asyncio.create_task(_recv_pump())
                     stale_l2_batch_streak = 0
-                    last_book = time.monotonic()
+                    last_fresh = time.monotonic()
+                    clock_for: str | None = ticker
+                    snapshot_requested = False
+                    snapshot_sent_at = float("-inf")
                     healthy_since = None
+                    drain_left: int | None = None
+                    drain_until = 0.0
                     try:
                         while not stop_event.is_set():
                             current = get_active_ticker()
+                            if current != clock_for:
+                                # Each round has its own clock. The old one's silence is not the new one's fault.
+                                clock_for = current
+                                last_fresh = time.monotonic()
+                                stale_l2_batch_streak = 0
+                                snapshot_requested = False
+                                healthy_since = None
+                            if not current:
+                                for paused in self.active_tickers:
+                                    self.pause(paused)
+                            elif current in self._paused_tickers and current in self.active_tickers:
+                                resume_cmds = self._build_resume_commands(current)
+                                if resume_cmds is not None:
+                                    for resume_cmd in resume_cmds:
+                                        await ws.send(json.dumps(resume_cmd))
+                                    last_fresh = time.monotonic()
+                                    stale_l2_batch_streak = 0
+                                    snapshot_requested = False
+                                    healthy_since = None
                             if (
                                 current
                                 and current not in self.active_tickers
                                 and (self.orderbook_sid is not None or self.trade_sid is not None)
                             ):
-                                for rot_cmd in self.build_rotation_commands(current):
-                                    await ws.send(json.dumps(rot_cmd))
-                            if current and recv_queue.empty() and time.monotonic() - last_book >= self.L2_SILENCE_SECONDS:
-                                fast_forwarded = True
-                                self._request_fresh_l2(current)
-                                break
+                                # Frames already received belong to the round that just ended. Record
+                                # them under it before switching, but never let a backlog hold the switch.
+                                if drain_left is None:
+                                    drain_left = recv_queue.qsize()
+                                    drain_until = time.monotonic() + self.ROTATION_DRAIN_SECONDS
+                                if drain_left <= 0 or time.monotonic() >= drain_until:
+                                    for rot_cmd in self.build_rotation_commands(current):
+                                        await ws.send(json.dumps(rot_cmd))
+                                    self._book_expected(current)  # Note this round's close while it is known.
+                                    drain_left = None
+                                    last_fresh = time.monotonic()
+                            else:
+                                drain_left = None
+                            now_m = time.monotonic()
+                            quiet_for = now_m - last_fresh
+                            if not current:
+                                last_fresh = now_m
+                            elif recv_queue.empty() and quiet_for >= self.L2_SNAPSHOT_SECONDS:
+                                if not self._book_expected(current):
+                                    # Between rounds. Start the clock again when prices are due.
+                                    last_fresh = now_m
+                                elif quiet_for >= self.L2_SILENCE_SECONDS:
+                                    fast_forwarded = True
+                                    self._request_fresh_l2(current)
+                                    break
+                                elif (
+                                    not snapshot_requested
+                                    and current in self.active_tickers
+                                    and now_m - snapshot_sent_at >= self.L2_SNAPSHOT_GAP_SECONDS
+                                ):
+                                    snap_cmd = self._build_snapshot_command(current)
+                                    # Without a subscription id nothing was sent, so keep trying.
+                                    if snap_cmd is not None:
+                                        await ws.send(json.dumps(snap_cmd))
+                                        snapshot_requested = True
+                                        snapshot_sent_at = now_m
                             try:
-                                first_msg, first_ts, first_err = await asyncio.wait_for(recv_queue.get(), timeout=1.0)
+                                first_msg, first_ts, first_err = await asyncio.wait_for(
+                                    recv_queue.get(), timeout=self.L2_WAKE_SECONDS
+                                )
                             except asyncio.TimeoutError:
                                 continue
                             if first_err is not None:
@@ -1462,17 +1577,22 @@ class KalshiWebSocketAdapter:
                                     batch.append(
                                         (nxt_msg.decode("utf-8") if isinstance(nxt_msg, bytes) else nxt_msg, nxt_ts)
                                     )
+                            if drain_left is not None:
+                                drain_left -= len(batch)
                             out_cmds = self.handle_ws_messages_batch(batch, conn_tag="l2")
                             for single_cmd in out_cmds:
                                 await ws.send(json.dumps(single_cmd))
                             if pending_err is not None:
                                 raise pending_err
 
+                            # Until the switch is sent, books still belong to the round that ended.
+                            # They must not refresh the new round's clock or count against it.
                             if (
-                                self._batch_latest_l2_exchange_ms is not None
+                                current in self.active_tickers
+                                and self._batch_latest_l2_exchange_ms is not None
                                 and self._batch_latest_l2_recv_utc is not None
                             ):
-                                last_book = time.monotonic()
+                                checked_at = time.monotonic()
                                 recv_dt = parse_utc(self._batch_latest_l2_recv_utc)
                                 if recv_dt is not None:
                                     # Include processing time. The reader can be caught up
@@ -1482,16 +1602,24 @@ class KalshiWebSocketAdapter:
                                     if lag_ms > self.STALE_L2_FAST_FORWARD_SECONDS * 1000.0:
                                         healthy_since = None
                                         stale_l2_batch_streak += 1
-                                        if stale_l2_batch_streak >= 2:
+                                        nothing_newer = (
+                                            lag_ms >= self.SEVERE_L2_LAG_SECONDS * 1000.0 and recv_queue.empty()
+                                        )
+                                        if (stale_l2_batch_streak >= 2 or nothing_newer) and self._book_expected(current):
                                             fast_forwarded = True
-                                            self._request_fresh_l2(current or ticker, lag_ms=lag_ms)
+                                            self._request_fresh_l2(current, lag_ms=lag_ms)
                                             break
                                     else:
                                         stale_l2_batch_streak = 0
+                                        # Count from when the book was sent. One that is already a
+                                        # second old has used a second of the time allowed.
+                                        last_fresh = max(last_fresh, checked_at - max(0.0, lag_ms) / 1000.0)
+                                        snapshot_requested = False
                                         if healthy_since is None:
-                                            healthy_since = last_book
-                                        elif last_book - healthy_since >= self.L2_SILENCE_SECONDS:
+                                            healthy_since = checked_at
+                                        elif checked_at - healthy_since >= self.L2_HEALTHY_SECONDS:
                                             refresh_delay = self.FAST_FORWARD_RECONNECT_BACKOFF_SECONDS
+                                            backoff = self.HEALTHY_RECONNECT_BACKOFF_SECONDS
                             await asyncio.sleep(0)
                     finally:
                         pump_task.cancel()

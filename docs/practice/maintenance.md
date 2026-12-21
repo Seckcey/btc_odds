@@ -16,16 +16,19 @@
 
 ## Full Practice suite
 
-Use the shell from the [launch guide](launch.md). The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` is outside the normal image. Activation tests import it from the read-only mount. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
+Use the shell from the [launch guide](launch.md). The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` and both Compose manifests live outside the image. Mount them read-only to test setup and verify that the collector and research service see the intended folders. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
 
 ```bash
 # step: suite
 cd "$RUN"
 test -x "$NODEBIN"
 test -f "$RUN/app/deploy/proxmox-vm/analyst_setup.py"
+test -f "$RUN/app/compose.yaml"
+test -f "$RUN/app/deploy/proxmox-vm/compose.public.yaml"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=800m \
   --memory 2400m --cpus 2 --pids-limit 240 \
   -v "$NODEBIN:/usr/local/bin/node:ro" -v "$RUN/app/deploy:/app/deploy:ro" \
+  -v "$RUN/app/compose.yaml:/app/compose.yaml:ro" \
   "$PAPER_IMAGE" python -m pytest -q -rs -p no:cacheprovider --disable-warnings tests \
   | tee "$RUN/practice-tests.log"
 ```
@@ -87,8 +90,9 @@ Paths in this table are relative to [the Practice package](../../src/kalshi_btc_
 | Responsibility | Source | Tests |
 |---|---|---|
 | Process startup, limits, configuration and CLI | [cli.py](../../src/kalshi_btc_lab/cli.py), `config.py`, `time_utils.py` | `importer_and_api`, `auth_and_security` |
-| Scheduled REST collection, WebSocket sequencing, restart and tape | [collectors/](../../src/kalshi_btc_lab/collectors/), `orderbook.py`, `models.py` | `orderbook_and_guards`, `quiet_feed`, `ws_replay_and_diagnostics` |
-| Storage, export manifests and import validation | [storage.py](../../src/kalshi_btc_lab/storage.py), `analytics.py`, `importer.py` | `storage_scaling`, `importer_and_api` |
+| Scheduled REST collection, [changing games](quote-coverage.md), WebSocket sequencing, restart and tape | [collectors/](../../src/kalshi_btc_lab/collectors/), `orderbook.py`, `models.py` | `feed_rotation`, `orderbook_and_guards`, `quiet_feed`, `ws_replay_and_diagnostics` |
+| Closed-round coverage and failure explanations | [feed_quality.py](../../src/kalshi_btc_lab/feed_quality.py), [discovery/source.py](../../src/kalshi_btc_lab/discovery/source.py) and [research.js](../../src/kalshi_btc_lab/static/research.js) | `feed_quality`, `discovery`, Research browser fixture |
+| Storage, export manifests and import validation | [storage.py](../../src/kalshi_btc_lab/storage.py), [collector archive cleanup](../../src/kalshi_btc_lab/collectors/archive_store.py), `analytics.py`, `importer.py` | `collector_archive`, `storage_scaling`, `importer_and_api` |
 | Price grids, fees, broker reservations and outcomes | [economics.py](../../src/kalshi_btc_lab/economics.py), `paper_broker.py` | `economics_and_targets`, `replay_and_paper_broker` |
 | Original paper engine, final-minute policy, features and latches | [coordinator.py](../../src/kalshi_btc_lab/coordinator.py), `fair_value.py`, `features.py` | `coordinator`, `p0_hardening_and_exp004_fair_value` |
 | Historical simulated outcomes, walk-forward analysis and diagnostics | [ws_replay.py](../../src/kalshi_btc_lab/ws_replay.py), `replay.py`, `walk_forward.py` | `ws_replay_and_diagnostics`, `walk_forward_and_selective_policy` |

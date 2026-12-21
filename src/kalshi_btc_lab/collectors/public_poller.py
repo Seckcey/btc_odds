@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import contextlib
 from datetime import datetime, timedelta
 from decimal import Decimal
 import logging
@@ -28,6 +29,17 @@ from .kalshi_http import (
     KalshiPublicClient,
     has_explicit_series_fee_multiplier,
     parse_series_fee_multiplier,
+)
+from .rollover import (
+    ACTIVE,
+    REJECTED,
+    ROUND,
+    WAITING,
+    RoundRollover,
+    answered_market,
+    read_round,
+    round_start,
+    withheld_until,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +73,14 @@ def choose_active_market(markets: list[dict[str, Any]], now_utc: datetime) -> di
 
 class PublicRestCollector:
     """Async public REST collector rotating across 15m windows and computing live target friction."""
+
+    # The practice readers may still be finishing a closed round. Sealing its book
+    # file at once would look like a break in the feed.
+    SEAL_GRACE_SECONDS = 20.0
+    DIRECT_CHECK_SECONDS = 3.0
+    LIST_REFRESH_SECONDS = 15.0
+    # A round can open before its strike is published. Look again sooner until it is.
+    STRIKE_REFRESH_SECONDS = 5.0
 
     def __init__(
         self,
@@ -116,9 +136,230 @@ class PublicRestCollector:
         self._compressed_tickers: set[str] = set()
         self._maintenance_task: asyncio.Task[None] | None = None
         self._pending_full_maintenance = False
+        self._direct_market: dict[str, Any] | None = None
+        self._rotation_unserved = False
+        self._retired: dict[str, float] = {}
+        # Rounds a direct lookup reported as paused, with their closing times.
+        # Only another direct lookup can bring one back. A cached or late list cannot.
+        self._suppressed: dict[str, datetime] = {}
+        # A book requested before a pause must not count as current after it, so captures carry this count.
+        self._pauses = 0
+        self._captures: dict[tuple[str, int], asyncio.Task[tuple[dict[str, Any] | None, int]]] = {}
+        self._captures_done = 0
+        self._last_capture: tuple[tuple[str, int], int, dict[str, Any]] | None = None
+        self.rollover = RoundRollover(
+            lambda: self.client,
+            current=self._current_market,
+            activate=self._open_confirmed_round,
+            withhold=self._suppress,
+        )
+        if isinstance(self.client, KalshiPublicClient):
+            self.client.held = self.rollover.held
+
+    async def _send(self, call: Any, *args: Any, **kwargs: Any) -> Any:
+        """Make one request unless Kalshi's rate limit is still running. Any reply can start or extend it."""
+        wait = self.rollover.held()
+        if wait > 0:
+            return dict(ok=False, http_status=None, data=None, http_headers={}, latency_ms=None, requested_at_utc=None,
+                        received_at_utc=None, error=f"Not sent. The rate limit has {wait:.1f} s left")
+        resp = await call(*args, **kwargs)
+        self.rollover.note(resp)
+        return resp
+
+    def _is_suppressed(self, ticker: Any) -> bool:
+        return ticker in self._suppressed or ticker in self.rollover.rejected
+
+    def _current_market(self, now: datetime) -> dict[str, Any] | None:
+        market = self.active_market
+        if not market or self._is_suppressed(market.get("ticker")):
+            return None
+        return choose_active_market([market], now)
+
+    @property
+    def live_market(self) -> dict[str, Any] | None:
+        """The round that may be evaluated right now. None as soon as it closes or is paused."""
+        return self._current_market(utc_now())
+
+    @property
+    def live_ticker(self) -> str | None:
+        """The round to stream. The last one stays until the next is confirmed, unless it was paused."""
+        return None if self._is_suppressed(self.active_ticker) else self.active_ticker
+
+    def _clear_book_view(self) -> None:
+        self.latest_book_summary = self.latest_friction_yes = self.latest_friction_no = None
+
+    def _suppress(self, ticker: str, status: str | None, until: datetime) -> None:
+        """Stop using a round at once: here, in the WebSocket stream and for everything that reads the saved market.
+
+        No status means that the round's details contradicted it.
+        """
+        repeated = ticker in self._suppressed
+        self._suppressed[ticker] = max(until, self._suppressed.get(ticker, until))
+        if self._direct_market is not None and self._direct_market["ticker"] == ticker:
+            self._direct_market = None
+        if self.active_ticker == ticker:
+            self.active_market = None
+            self._clear_book_view()
+        if hasattr(self.ws_adapter, "pause"):
+            self.ws_adapter.pause(ticker)
+        self._mark_not_active(ticker, status)
+        if repeated:
+            return
+        self._pauses += 1
+        self.store.record_health_event(
+            session_id=self.session_id,
+            severity="warning",
+            event_type="round_suspended",
+            source="collector",
+            ticker=ticker,
+            message=f"{ticker} is no longer confirmed as active",
+        )
+
+    def _mark_not_active(self, ticker: str, status: str | None) -> None:
+        """Change only the saved status, and only from active. The practice readers choose their round by it."""
+        saved = self.store.get_market(ticker)
+        if saved is None or saved["status"] not in ("active", "open"):
+            return
+        kept = {k: saved[k] for k in ("ticker", "fee_multiplier", "source_kind", "anomaly_flags_json")}
+        self.store.upsert_markets([kept | {"status": status or "unconfirmed"}])
+
+    def _with_known(self, market: dict[str, Any]) -> dict[str, Any]:
+        """Fill gaps in a newer reply with what an earlier one said about the same market."""
+        for known in (self.active_market, self._direct_market):
+            if known and known.get("ticker") == market["ticker"]:
+                return {**known, **{k: v for k, v in market.items() if v not in (None, "")}}
+        return market
+
+    def _select_round(self, market: dict[str, Any]) -> None:
+        """Make one validated, currently open market active. Shared by the open list and direct lookups."""
+        ticker = market["ticker"]
+        if ticker != self.active_ticker:
+            previous = self.active_ticker
+            self.active_ticker = ticker
+            self._clear_book_view()
+            if previous is not None:
+                self._rotation_unserved = True
+                # A one-off poll has no readers beside it, so its files can be sealed at once.
+                self._retired[previous] = time.monotonic() + (self.SEAL_GRACE_SECONDS if self.running else 0.0)
+            self.store.record_health_event(
+                session_id=self.session_id,
+                severity="info",
+                event_type="market_rotation" if previous is not None else "market_selected",
+                source="collector",
+                ticker=ticker,
+                message=f"Active market set to {ticker}" + (f" (rotated from {previous})" if previous else ""),
+                details={
+                    "previous_ticker": previous,
+                    "open_time": market.get("open_time"),
+                    "close_time": market.get("close_time"),
+                    "floor_strike": market.get("floor_strike"),
+                },
+            )
+        self.active_market = market
+
+    def _store_live_market(self, market: dict[str, Any]) -> None:
+        self.store.upsert_markets(
+            [market_payload_to_row(market, source_kind="live_collector", fee_multiplier=self.fee_multiplier)]
+        )
+
+    def _store_open_list(self, markets: list[dict[str, Any]], selected: dict[str, Any] | None) -> None:
+        """Save the open list without letting a late copy undo what a direct lookup or settlement showed."""
+        now = utc_now()
+        rows = []
+        for market in markets:
+            ticker = str(market.get("ticker", ""))
+            if not ticker.startswith(ALLOWED_SERIES + "-") or self._is_suppressed(ticker):
+                continue
+            if selected is not None and ticker == selected["ticker"]:
+                market = selected
+            else:
+                closes = parse_utc(market.get("close_time"))
+                if closes is not None and closes <= now and is_terminal_settled_market_row(self.store.get_market(ticker)):
+                    continue
+            rows.append(market_payload_to_row(market, source_kind="live_collector", fee_multiplier=self.fee_multiplier))
+        if rows:
+            self.store.upsert_markets(rows)
+
+    async def _open_confirmed_round(self, market: dict[str, Any]) -> None:
+        """Start a round that a direct lookup confirmed before the open list showed it."""
+        market = self._with_known(market)
+        self._store_live_market(market)
+        self._suppressed.pop(market["ticker"], None)
+        self._direct_market = market
+        self._select_round(market)
+        captures_before = self._captures_done
+        opened = parse_utc(market["open_time"])
+        self.store.record_health_event(
+            session_id=self.session_id,
+            severity="info",
+            event_type="round_confirmed_directly",
+            source="collector",
+            ticker=market["ticker"],
+            message=f"Confirmed {market['ticker']} directly",
+            details={"seconds_after_open": round((utc_now() - opened).total_seconds(), 3) if opened else None},
+        )
+        # The readers start once a new book is on record. The normal poll may be busy elsewhere.
+        for delay in (0.0, 1.0, 2.0):
+            if delay:
+                await asyncio.sleep(delay)
+            live = self.live_market
+            if live is None or live["ticker"] != market["ticker"] or self.rollover.held() > 0:
+                return
+            summary, _ = await self._capture_round(live, self.polls_completed, since=captures_before)
+            if summary is not None:
+                return
+
+    async def _keep_confirmed_round(
+        self, listed: dict[str, Any] | None, *, refreshed: bool
+    ) -> dict[str, Any] | None:
+        """Do not let a list that has not caught up undo a round confirmed directly."""
+        now = utc_now()
+        self._suppressed = {ticker: closes for ticker, closes in self._suppressed.items() if closes > now}
+        if self._direct_market is not None and choose_active_market([self._direct_market], now) is None:
+            self._direct_market = None
+        direct = self._direct_market
+        if direct is None:
+            return self._usable_round(listed, now)
+        if listed is not None and listed.get("ticker") == direct["ticker"] and all(
+            parse_utc(listed.get(k)) == parse_utc(direct[k]) for k in ("open_time", "close_time")
+        ):
+            self._direct_market = self._with_known(listed)
+            return self._direct_market
+        if not refreshed or self.rollover.held() > 0:
+            return direct
+        # A fresh list without this round may be late, or the round may have been paused. Ask about it directly.
+        ticker = direct["ticker"]
+        try:
+            resp = await asyncio.wait_for(
+                self._send(self.client.get_market, ticker, max_retries=0), timeout=self.DIRECT_CHECK_SECONDS
+            )
+        except asyncio.TimeoutError:
+            resp = None
+        now = utc_now()
+        # The next round can start while this request is in flight. Then this answer no longer matters.
+        if self._direct_market is direct and choose_active_market([direct], now) is not None:
+            opened = parse_utc(direct["open_time"]) or round_start(now)
+            verdict, market = read_round(resp, ticker, opened, now)
+            if verdict == ACTIVE and market is not None:
+                self._direct_market = self._with_known(market)
+                self._store_live_market(self._direct_market)
+            elif verdict == WAITING:
+                self._suppress(ticker, answered_market(resp)["status"], opened + ROUND)
+                self.rollover.requeue(ticker, opened)
+            elif verdict == REJECTED:
+                self._suppress(ticker, None, withheld_until(resp, ticker, opened))
+                self.rollover.reject(ticker)
+        return self._usable_round(self._direct_market, now) or self._usable_round(listed, now)
+
+    def _usable_round(self, market: dict[str, Any] | None, now: datetime) -> dict[str, Any] | None:
+        if market is None or self._is_suppressed(market.get("ticker")) or choose_active_market([market], now) is None:
+            return None
+        return self._with_known(market)
 
     async def refresh_series_metadata(self) -> None:
-        resp = await self.client.get_series()
+        if self.rollover.held() > 0:
+            return
+        resp = await self._send(self.client.get_series)
         safe_resp = _sanitize_nonfinite_json(resp)
         raw_ok = resp.get("ok") if isinstance(resp, dict) else None
         raw_status = resp.get("http_status") if isinstance(resp, dict) else None
@@ -259,9 +500,9 @@ class PublicRestCollector:
                 continue
             if not hasattr(self.client, "get_market"):
                 continue
-            resp = await self.client.get_market(tkr)
+            resp = await self._send(self.client.get_market, tkr)
             if not (resp.get("ok") and isinstance(resp.get("data"), dict)) and hasattr(self.client, "get_historical_market"):
-                resp = await self.client.get_historical_market(tkr)
+                resp = await self._send(self.client.get_historical_market, tkr)
             if resp.get("ok") and isinstance(resp.get("data"), dict):
                 raw_m = resp["data"].get("market")
                 if isinstance(raw_m, dict) and str(raw_m.get("ticker", "")) == tkr:
@@ -276,8 +517,15 @@ class PublicRestCollector:
                         )
 
     async def refresh_settled_markets(self, *, limit: int = 25) -> int:
-        resp = await self.client.get_markets(status="settled", limit=limit)
+        if self.rollover.held() > 0:
+            # Results already on record can still settle. Ask Kalshi again once the rate limit ends.
+            self._rotation_unserved = True
+            await self._drain_overdue_open_paper_episodes()
+            return 0
+        resp = await self._send(self.client.get_markets, status="settled", limit=limit)
         if not (resp["ok"] and isinstance(resp.get("data"), dict)):
+            if self.rollover.held() > 0:
+                self._rotation_unserved = True
             self.store.record_health_event(
                 session_id=self.session_id,
                 severity="warning",
@@ -313,6 +561,7 @@ class PublicRestCollector:
         self.last_poll_started_utc = poll_started_utc
         self.polls_completed += 1
         seq = self.polls_completed
+        captures_before = self._captures_done
 
         if self.coordinator is not None and hasattr(self.coordinator, "expire_stale_orders"):
             self.coordinator.expire_stale_orders(poll_started_utc)
@@ -337,30 +586,33 @@ class PublicRestCollector:
         now_dt = utc_now()
         active_close_dt = parse_utc(self.active_market.get("close_time")) if self.active_market else None
         active_remaining = (active_close_dt - now_dt).total_seconds() if active_close_dt else 0.0
+        strike_known = self.active_market is not None and self.active_market.get("floor_strike") not in (None, "")
         need_market_refresh = (
             self.active_market is None
             or active_remaining <= 30.0
-            or (time.monotonic() - self._last_open_markets_mono) >= 15.0
+            or (time.monotonic() - self._last_open_markets_mono)
+            >= (self.LIST_REFRESH_SECONDS if strike_known else self.STRIKE_REFRESH_SECONDS)
         )
 
         selected_market: dict[str, Any] | None = None
+        fresh_list: list[dict[str, Any]] | None = None
         markets_resp_ok = True
-        if need_market_refresh:
-            markets_resp = await self.client.get_markets(status="open", limit=100)
+        if need_market_refresh and self.rollover.held() > 0:
+            # Nothing can be asked right now. Keep the round only while it is open and not paused.
+            markets_resp_ok = False
+            selected_market = self._current_market(now_dt)
+        elif need_market_refresh:
+            markets_resp = await self._send(self.client.get_markets, status="open", limit=100)
             markets_resp_ok = bool(markets_resp["ok"])
             if markets_resp_ok and isinstance(markets_resp.get("data"), dict):
-                raw_markets = markets_resp["data"].get("markets", [])
-                self._cached_open_markets = raw_markets
+                fresh_list = [m for m in markets_resp["data"].get("markets") or [] if isinstance(m, dict)]
+                self._cached_open_markets = fresh_list
                 self._last_open_markets_mono = time.monotonic()
-                live_rows = [
-                    market_payload_to_row(m, source_kind="live_collector", fee_multiplier=self.fee_multiplier)
-                    for m in raw_markets
-                    if str(m.get("ticker", "")).startswith(ALLOWED_SERIES + "-")
-                ]
-                if live_rows:
-                    self.store.upsert_markets(live_rows)
-                selected_market = choose_active_market(raw_markets, now_dt)
+                # A slow reply can cross the boundary. Judge it by the time it arrived.
+                selected_market = self._choose_listed(utc_now())
             else:
+                if markets_resp.get("http_status") == 429:
+                    selected_market = self._current_market(utc_now())
                 self.errors_session += 1
                 self.consecutive_errors += 1
                 self.last_error = str(markets_resp.get("error"))
@@ -373,34 +625,19 @@ class PublicRestCollector:
                     details={k: v for k, v in markets_resp.items() if k != "data"},
                 )
         else:
-            selected_market = choose_active_market(self._cached_open_markets, now_dt)
+            selected_market = self._choose_listed(now_dt)
 
-        rotated = False
-        previous_rotated_ticker: str | None = None
+        selected_market = await self._keep_confirmed_round(
+            selected_market, refreshed=need_market_refresh and markets_resp_ok
+        )
+        # Save the list only after the direct answer, so a late list cannot overwrite it.
+        if fresh_list:
+            self._store_open_list(fresh_list, selected_market)
         if selected_market:
-            ticker = selected_market["ticker"]
-            if ticker != self.active_ticker:
-                previous = self.active_ticker
-                self.active_ticker = ticker
-                rotated = previous is not None
-                previous_rotated_ticker = previous
-                self.store.record_health_event(
-                    session_id=self.session_id,
-                    severity="info",
-                    event_type="market_rotation" if rotated else "market_selected",
-                    source="collector",
-                    ticker=ticker,
-                    message=f"Active market set to {ticker}" + (f" (rotated from {previous})" if previous else ""),
-                    details={
-                        "previous_ticker": previous,
-                        "open_time": selected_market.get("open_time"),
-                        "close_time": selected_market.get("close_time"),
-                        "floor_strike": selected_market.get("floor_strike"),
-                    },
-                )
-            self.active_market = selected_market
+            self._select_round(selected_market)
         else:
             self.active_market = None
+            self._clear_book_view()
             if markets_resp_ok:
                 self.store.record_health_event(
                     session_id=self.session_id,
@@ -410,16 +647,82 @@ class PublicRestCollector:
                     message="No active KXBTC15M window with open_time <= now_utc < close_time",
                 )
 
-        book_resp: dict[str, Any] | None = None
-        trades_resp: dict[str, Any] | None = None
+        obs_summary, new_trades_inserted = await self._capture_round(selected_market, seq, since=captures_before)
+
+        now_m = time.monotonic()
+        for previous in [t for t, due in self._retired.items() if due <= now_m]:
+            if previous not in self._compressed_tickers and previous != self.active_ticker:
+                await asyncio.to_thread(self.raw_writer.compress_market_raw_files, previous)
+                self._compressed_tickers.add(previous)
+            self._retired.pop(previous, None)
+
+        rotated, self._rotation_unserved = self._rotation_unserved, False
+        if rotated or seq == 1 or (time.monotonic() - self._last_settled_refresh >= self.config.settled_refresh_seconds):
+            await self.refresh_settled_markets(limit=25)
+
+        if (
+            self._last_parquet_refresh == 0.0 and self.valid_books_session >= 1
+        ) or (time.monotonic() - self._last_parquet_refresh >= self.config.parquet_refresh_seconds):
+            if self.running:
+                scheduled = self._schedule_maintenance(calibrate_only=False)
+                if scheduled:
+                    self._last_parquet_refresh = time.monotonic()
+            else:
+                self._last_parquet_refresh = time.monotonic()
+                await self._run_maintenance_async(calibrate_only=False)
+
+        self.last_poll_completed_utc = utc_iso()
+        self.last_poll_monotonic = time.monotonic()
+        elapsed_ms = round((self.last_poll_monotonic - poll_start) * 1000.0, 2)
+        return {
+            "poll_sequence": seq,
+            "active_ticker": self.active_ticker,
+            "book_usable": bool(obs_summary and obs_summary.get("usable")),
+            "new_trades_inserted": new_trades_inserted,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    def _choose_listed(self, now: datetime) -> dict[str, Any] | None:
+        return choose_active_market(
+            [m for m in self._cached_open_markets if not self._is_suppressed(m.get("ticker"))], now
+        )
+
+    async def _capture_round(
+        self, market: dict[str, Any] | None, seq: int, *, since: int | None = None
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Capture a round once at a time. The normal poll and an early switch share one request.
+
+        With `since`, reuse a capture of the same round that finished after that count.
+        """
+        if not market:
+            return None, 0
+        key = (market["ticker"], self._pauses)
+        running = self._captures.get(key)
+        if running is not None:
+            summary, _ = await asyncio.shield(running)
+            return summary, 0
+        last = self._last_capture
+        if since is not None and last is not None and last[0] == key and last[1] > since:
+            return last[2], 0
+        if self.rollover.held() > 0:
+            return None, 0
+        task = asyncio.create_task(self._record_round(market, seq, key))
+        self._captures[key] = task
+        task.add_done_callback(lambda _: self._captures.pop(key, None))
+        return await asyncio.shield(task)
+
+    async def _record_round(
+        self, selected_market: dict[str, Any], seq: int, key: tuple[str, int]
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Record one new REST book and any new trades. Return the book summary and the trade count."""
         new_trades_inserted = 0
         obs_summary: dict[str, Any] | None = None
 
         if selected_market:
             ticker = selected_market["ticker"]
             book_resp, trades_resp = await asyncio.gather(
-                self.client.get_orderbook(ticker, depth=self.config.orderbook_depth),
-                self.client.get_trades(ticker, limit=100),
+                self._send(self.client.get_orderbook, ticker, depth=self.config.orderbook_depth),
+                self._send(self.client.get_trades, ticker, limit=100),
             )
             assembled_dt = utc_now()
             assembled_utc = utc_iso(assembled_dt)
@@ -540,12 +843,20 @@ class PublicRestCollector:
                         "raw_ref": raw_ref,
                     }
                 )
-                self.latest_book_summary = book_sum
-                self.latest_friction_yes = friction_yes
-                self.latest_friction_no = friction_no
+                self._captures_done += 1
+                self._last_capture = (key, self._captures_done, book_sum)
+                # A reply can land after the switch, after the close or after a pause. Keep the
+                # record, but never show or score it as the current book.
+                current = self._current_market(assembled_dt) if key == (self.active_ticker, self._pauses) else None
+                still_current = current is not None
+                if still_current:
+                    self.latest_book_summary = book_sum
+                    self.latest_friction_yes = friction_yes
+                    self.latest_friction_no = friction_no
                 if book_sum["usable"]:
                     self.valid_books_session += 1
-                    self.last_valid_book_utc = book_resp["received_at_utc"]
+                    if still_current and self._is_newest(book_resp["received_at_utc"]):
+                        self.last_valid_book_utc = book_resp["received_at_utc"]
                     self.consecutive_errors = 0
                 if (book_resp.get("latency_ms") or 0.0) > self.config.stale_after_seconds * 1000.0:
                     self.store.record_health_event(
@@ -556,7 +867,7 @@ class PublicRestCollector:
                         ticker=ticker,
                         message=f"Slow REST orderbook latency: {book_resp['latency_ms']} ms",
                     )
-                if self.coordinator is not None:
+                if self.coordinator is not None and still_current:
                     eval_now_utc = assembled_utc
                     ws_driving_live = bool(
                         self.ws_adapter is not None
@@ -577,7 +888,7 @@ class PublicRestCollector:
                         )
                         # Preserve true book receipt timestamp on book_state while evaluating at assembled_utc (post-gather)
                         self.coordinator.evaluate_live_tick(
-                            market_meta=selected_market,
+                            market_meta=current,
                             book=book_state,
                             decision_utc=eval_now_utc,
                             poll_latency_ms=book_resp.get("latency_ms"),
@@ -600,34 +911,11 @@ class PublicRestCollector:
                     details={k: v for k, v in book_resp.items() if k != "data"},
                 )
 
-        if rotated and previous_rotated_ticker and previous_rotated_ticker not in self._compressed_tickers:
-            await asyncio.to_thread(self.raw_writer.compress_market_raw_files, previous_rotated_ticker)
-            self._compressed_tickers.add(previous_rotated_ticker)
+        return obs_summary, new_trades_inserted
 
-        if rotated or seq == 1 or (time.monotonic() - self._last_settled_refresh >= self.config.settled_refresh_seconds):
-            await self.refresh_settled_markets(limit=25)
-
-        if (
-            self._last_parquet_refresh == 0.0 and self.valid_books_session >= 1
-        ) or (time.monotonic() - self._last_parquet_refresh >= self.config.parquet_refresh_seconds):
-            if self.running:
-                scheduled = self._schedule_maintenance(calibrate_only=False)
-                if scheduled:
-                    self._last_parquet_refresh = time.monotonic()
-            else:
-                self._last_parquet_refresh = time.monotonic()
-                await self._run_maintenance_async(calibrate_only=False)
-
-        self.last_poll_completed_utc = utc_iso()
-        self.last_poll_monotonic = time.monotonic()
-        elapsed_ms = round((self.last_poll_monotonic - poll_start) * 1000.0, 2)
-        return {
-            "poll_sequence": seq,
-            "active_ticker": self.active_ticker,
-            "book_usable": bool(obs_summary and obs_summary.get("usable")),
-            "new_trades_inserted": new_trades_inserted,
-            "elapsed_ms": elapsed_ms,
-        }
+    def _is_newest(self, received_at_utc: str) -> bool:
+        received, last = parse_utc(received_at_utc), parse_utc(self.last_valid_book_utc)
+        return received is None or last is None or received >= last
 
     def _schedule_maintenance(self, *, calibrate_only: bool) -> bool:
         if self._shutting_down:
@@ -707,6 +995,7 @@ class PublicRestCollector:
         """Run continuous collection until stop_event is set, draining in-flight background threads before exit."""
         self.running = True
         self._shutting_down = False
+        rollover_task = asyncio.create_task(self.rollover.run())
         try:
             while not stop_event.is_set():
                 loop_start = time.monotonic()
@@ -725,9 +1014,10 @@ class PublicRestCollector:
                         ticker=self.active_ticker,
                         message=self.last_error,
                     )
+                # A rate limit holds back requests, not this loop, which also expires resting orders.
                 backoff = (
                     min(30.0, self.config.poll_interval_seconds * (2 ** min(self.consecutive_errors, 4)))
-                    if self.consecutive_errors > 0
+                    if self.consecutive_errors > 0 and self.rollover.held() <= 0
                     else self.config.poll_interval_seconds
                 )
                 sleep_seconds = max(0.1, backoff - (time.monotonic() - loop_start))
@@ -739,6 +1029,13 @@ class PublicRestCollector:
             self.running = False
             self._shutting_down = True
             self._pending_full_maintenance = False
+            rollover_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await rollover_task
+            captures = list(self._captures.values())
+            for capture in captures:
+                capture.cancel()
+            await asyncio.gather(*captures, return_exceptions=True)
             # Wait cleanly for any currently executing asyncio.to_thread maintenance step to finish before SQLite closes
             if self._maintenance_task is not None and not self._maintenance_task.done():
                 try:

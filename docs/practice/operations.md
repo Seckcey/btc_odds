@@ -118,7 +118,7 @@ All first-column paths below are relative to **`$RUN/data` on the host**. The sa
 | `maker/` | `maker.sqlite3` stores the cohort start and paired observations in `start` and `pairs`. `report/results.json` feeds the fee page. |
 | `lab/inbox/` | `plan.json`, optional `finish.json` and `submit.lock`. The web server writes requests here. Never synthesize a new plan by editing these files. |
 | `lab/` and `lab/report/` | Worker lock, one `<id>.sqlite3` per test, `status.json`, `recent.json`, then `<id>/plan.json`, `scores.json`, per-recipe and per-slot JSON histories under the report directory. |
-| `discovery/` | `research.db` with `cohorts` and `rounds`, `worker.lock`, optional operator `PAUSE` and `report/brief.json`. The container writes under `/research`. |
+| `discovery/` | `research.db` with `cohorts` and `rounds`, `worker.lock`, optional operator `PAUSE` and `report/brief.json`. The container writes under `/research`. The [coverage report](quote-coverage.md) lives alongside the briefing in `report/rounds.json`. |
 | `analysts/control/control.db` | The web server commits `changes`, `ratings`, `reveals` and `reviews`. The optional worker reads the controls at `/control`. |
 | `analysts/worker/` | `state/analysts.db` contains `meta`, `batches`, `jobs`, `attempts` and `proposals`. `report/index.json` and `report/day-YYYY-MM-DD.json` expose a bounded view. The writer retains a lock. The index lists at most 90 daily batches and 100 queued ideas. |
 
@@ -134,6 +134,8 @@ The collector's `/data/research` is a **separate read-only import** from `$RUN/r
 
 ## Routine checks and recovery
 
+When a new game appears late or a reader loses prices, start with [the per-round coverage checks](quote-coverage.md). Compare the two reader records, the scheduled opening, market selection and the first fresh book. Preserve the original timestamps, even if the price stream recovers later. If the briefing advances but the new round list is absent or stale, verify the discovery image, command, output directory and report mount first. The dashboard does not need direct access to the Comparisons database.
+
 From the recorded instance directory with its own `pc` function, inspect `pc --profile analysts ps -a`. An unconfigured analyst service can be absent. Inspect one worker privately with `pc logs --tail 80 discovery`. Do not publish logs, headers or full config output. For the specified project only, inspect service state, report age and disk space without displaying contents.
 
 ```bash
@@ -147,7 +149,8 @@ from pathlib import Path
 import time
 for name in ("quiet/results.json", "quiet-comparisons/report/results.json",
              "maker/report/results.json", "lab/report/status.json",
-             "discovery/report/brief.json", "analysts/worker/report/index.json"):
+             "discovery/report/brief.json", "discovery/report/rounds.json",
+             "analysts/worker/report/index.json"):
     p = Path("data") / name
     print(name, round(time.time() - p.stat().st_mtime, 1) if p.is_file() else "absent")
 PY

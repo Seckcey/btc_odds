@@ -27,6 +27,7 @@ from .auth import (
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
+from .feed_quality import read_report
 from .lab_plan import ALL as LAB_RECIPES, RUN_ID, request_test
 from .lab_view import LAB_PAGE
 from .replay import get_cached_or_run_replay
@@ -1111,6 +1112,11 @@ def create_app(
         except OSError:
             return jsonify(error="Waiting for the research report."), 503
         return Response(data, mimetype="application/json")
+
+    @app.get("/api/practice/research/rounds")
+    def research_rounds() -> Response:
+        # One small summary written by the research service. No DB access, parameters, raw books, accounts or results.
+        return jsonify(read_report(config.data_dir / "discovery" / "rounds.json"))
 
     # Owner-only switches and saved commentary. The dashboard never calls a provider.
     register_analysts(app, config)

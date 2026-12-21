@@ -1,6 +1,6 @@
 # Apex Odds Practice handbook
 
-[Repository](../../README.md) · [Launch a clean copy](launch.md) · [Dashboard](dashboard.md) · [Settings and AI](analysts.md) · [Troubleshooting](operations.md#routine-checks-and-recovery)
+[Repository](../../README.md) · [Launch a clean copy](launch.md) · [Dashboard](dashboard.md) · [Settings and AI](analysts.md) · [Troubleshooting](operations.md#routine-checks-and-recovery) · [Practice to-do list](TODO.md)
 
 Practice records what the market showed and simulates what a rule could have done. A reviewer can use the evidence to examine assumptions in a real-money system. All positions and trade balances in Practice are simulated. Hosted AI calls can cost real money. No result can place a real order or change a real-money recipe.
 
@@ -13,6 +13,7 @@ Practice records what the market showed and simulates what a rule could have don
 | Check an independent researcher's prediction | [Round-limit study](agent-study.md). Reproduce seven caps and a follow-up cent test. The original stress prediction failed. |
 | Record fresh observations over time | [Connected instance](launch.md#collecting-new-evidence). Use separate authorized data access and storage. REST and WebSocket coverage differ. |
 | Navigate all eight main views | [Dashboard](dashboard.md). See what runs continuously, what needs a plan and what each number means. |
+| Explain a five-second pause | [Quote coverage](quote-coverage.md). Follow a game change and read each reason a round missed the initial screen. |
 | Understand the rules under test | [Recipes](recipes.md). Look up 37 catalog keys, entry and exit rules, fill assumptions, timing, fees and accounting. |
 | Run an independent comparison | [Research workflow](research.md). Register the question, define a comparison, measure coverage and hand over a [decision packet](research.md#hand-the-owner-a-decision-packet). |
 | Check the automatic protocol | [Research specification](../../PAPER_RESEARCH.md). Follow study generation, screening, withheld data, confirmation and evidence limits. |

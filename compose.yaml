@@ -37,7 +37,7 @@ services:
 
   discovery:
     image: kalshi-btc-lab:0.1.0
-    command: ["python", "-m", "kalshi_btc_lab.discovery.worker"]
+    command: ["python", "-m", "kalshi_btc_lab.feed_quality"]
     network_mode: none
     restart: unless-stopped
     init: true
