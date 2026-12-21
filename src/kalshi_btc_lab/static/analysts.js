@@ -12,7 +12,7 @@
   // Everything the owner has picked but not saved lives here, so a redraw can never change it.
   const chosen = {day: "", show: "all", left: "", right: "", decisions: {}};
   let data = null, report = null, missing = "", view = "briefing", running = null, again = false, saving = false;
-  let failure = "", refused = "";  // Why the last read failed, and which kind of save was refused.
+  let failure = "";  // Why the last read failed.
   const inSettings = () => location.hash === "#settings";
   const reading = () => location.hash === "#research" && view === "analysts";
 
@@ -97,16 +97,17 @@
   async function save(path, body, saved) {
     if (saving) return;
     const focus = document.activeElement?.id;
+    // A refused switch travels with the controls. A refused score or review stays in Research, even if it arrives late.
+    const problem = el(path === "/switch" ? "error" : "research-error");
     saving = true;
-    el("error").textContent = "";
+    problem.textContent = "";
     render();
     try {
       await call(path, {method: "POST", body: JSON.stringify(body),
         headers: {"Content-Type": "application/json", "X-Practice-CSRF": controls.dataset.token}});
       saved?.();
     } catch (err) {
-      refused = path;
-      el("error").textContent = err.status ? err.message :
+      problem.textContent = err.status ? err.message :
         "The change could not be confirmed. Check the setting shown here before trying again.";
     } finally {
       saving = false;
@@ -138,7 +139,6 @@
     button(out, running ? "Pause all calls" : "Resume calls", "pause",
       () => save("/switch", {target: "all", on: !running, revision: data.revision}));
     if (!running) put(out, "p", "Calls are paused. Your choices below are kept. After you resume, calls start with the next planned run.");
-    put(out, "p", "Your choices stay saved if a provider runs out of credits or a spending limit is reached. Paid requests need credits in your own account with that provider. Provider setup covers the key and rates here. It does not show your credit balance.");
     table(out, "Analyst switches", ["Analyst", "Switch", "Provider setup", "Last result", "Next run", "This month", "30-day estimate"],
       models.map(m => [m.name,
         box => button(box, m.on ? "On" : "Off", "switch-" + m.id,
@@ -160,6 +160,7 @@
           if (m.limit) put(box, "small", "Limit " + usd(m.limit));
         },
         box => { put(box, "span", m.estimate == null ? "Unknown" : usd(m.estimate)); if (m.estimate != null) put(box, "small", "From " + m.basis); }]));
+    put(out, "p", "Provider setup does not show your credit balance. Paid requests need credits in your own account with each provider you turn on. Your choices stay saved if credits run out or a spending limit is reached.");
     const on = models.filter(m => m.on), month = spent(models);
     const totals = put(out, "div", null, {cls: "lab-metrics"});
     for (const [title, value, note] of [
@@ -444,8 +445,6 @@
     const place = inSettings() ? settings : home;
     if (controls.parentElement !== place) {
       const focused = controls.contains(document.activeElement) ? document.activeElement : null;
-      // A refused score or review says nothing about the switches, so it does not follow them.
-      if (refused !== "/switch") el("error").textContent = "";
       place.append(controls);
       focused?.focus({preventScroll: true});
     }

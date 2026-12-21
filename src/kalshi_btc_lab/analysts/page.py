@@ -27,6 +27,7 @@ ANALYST_PANEL = """
         </section>
       </div>
     </div>
+    <p id="analysts-research-error" role="alert"></p>
     <section class="card" aria-labelledby="analysts-brief-title">
       <h3 id="analysts-brief-title">What did they notice?</h3>
       <div id="analysts-brief"></div>

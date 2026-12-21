@@ -11,8 +11,8 @@
 :is(#research-views, #analysts, #settings) :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
 #analysts-controls .card { margin-block: 16px; }
 #analysts-status { padding-inline-start: 12px; border-inline-start: 3px solid var(--accent); }
-#analysts-error:empty { display: none; }
-:is(#research, #settings) #analysts-error { color: #ffa49a; }
+:is(#analysts-error, #analysts-research-error):empty { display: none; }
+:is(#research, #settings) :is(#analysts-error, #analysts-research-error) { color: #ffa49a; }
 #analysts :is(h4, ul, p) { margin: 0 0 10px; }
 #analysts h4 { font-size: 1.05rem; line-height: 1.35; }
 #analysts .lab-table + h4, #analysts small + h4, #analysts p + h4 { margin-top: 24px; }

@@ -213,6 +213,35 @@ const origin = "http://127.0.0.1:8108";
     assert.equal(writes, 1);
     await page.unroute("**/analysts/switch");
 
+    // A review refused after the owner has moved to Settings is reported in Research only.
+    const refusal = "The review was not saved. Try again.", researchError = page.locator("#analysts #analysts-research-error");
+    let answer, reviews = 0;
+    const delayed = new Promise(resolve => { answer = resolve; });
+    await page.route("**/analysts/review", async r => { reviews++; await delayed; await r.fulfill({status: 503, json: {error: refusal}}); });
+    await supported.locator("select").selectOption("reject|weak_mechanism");
+    await commit.click();
+    await menu("Settings").click();
+    await page.locator("#settings #analysts-pause:disabled").waitFor();
+    answer();
+    await settled("#settings", "Sol 6.2", false);
+    assert.equal(await page.locator("#settings #analysts-error").textContent(), "");
+    assert.equal(await settings.getByText(refusal).count(), 0);
+    // An unrelated switch change does not clear it.
+    for (const on of [true, false]) {
+      await toggle("Sol 6.2").click();
+      await settled("#settings", "Sol 6.2", on);
+    }
+    await menu("Research").click();
+    await researchError.filter({hasText: refusal}).waitFor();
+    assert.equal(await page.locator("#analysts #analysts-error").textContent(), "");
+    assert.equal(await supported.locator("select").inputValue(), "reject|weak_mechanism");
+    assert.equal(reviews, 1);
+    // The next successful review clears it.
+    await page.unroute("**/analysts/review");
+    await commit.click();
+    await settled("#analysts", "Sol 6.2", false);
+    assert.equal(await researchError.textContent(), "");
+
     // An out-of-date page is refused by the server and keeps showing the stored choices.
     await menu("Settings").click();
     await settled("#settings", "Gemini Neon", false);
@@ -223,6 +252,11 @@ const origin = "http://127.0.0.1:8108";
     await settled("#settings", "Gemini Neon", false);
     assert.deepEqual(await all(), stored);
     await page.unroute("**/analysts/switch");
+    // A refused switch is about the shared controls, so it shows in both places.
+    await menu("Research").click();
+    await page.locator("#analysts #analysts-error", {hasText: "This changed in another window"}).waitFor();
+    await menu("Settings").click();
+    await page.locator("#settings #analysts-error", {hasText: "This changed in another window"}).waitFor();
 
     // A failed read keeps the last known choices and says they may be old.
     await page.route(overview, r => r.fulfill({status: 503, json: {error: "The analyst settings could not be read."}}));
@@ -256,6 +290,9 @@ const origin = "http://127.0.0.1:8108";
         const box = await node.boundingBox();
         assert(box.height >= 44 && box.x >= 0 && box.x + box.width <= width, "switch out of reach at " + width);
       }
+      const last = await settings.getByRole("switch").last().boundingBox();
+      const credit = await settings.getByText(/does not show your credit balance/).boundingBox();
+      assert(credit.y > last.y, "credit note above the switches at " + width);
     }
     await page.setViewportSize({width: 1280, height: 840});
     await menu("Research").click();
