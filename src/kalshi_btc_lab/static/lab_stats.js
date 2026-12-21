@@ -110,7 +110,7 @@ const PracticeResults = (() => {
     const name = k => label(b.catalog.find(r => r.key === k));
     el("dates").textContent = stamp(p.start) + " – " + stamp(b.interrupted ? b.through : b.actual_end) + " · " + name(p.challenger) + " vs " + name(p.baseline) +
       ". Test result uses new, mutually known rounds. A verdict requires the full planned duration of at least 7 days, 50 trades each and 90% known.";
-    const unused = +p.budget - sum(p.slots,"cash");
+    const unused = (Math.round(p.budget*100) - p.slots.reduce((n,s) => n + Math.round(s.cash*100), 0)) / 100;
     const available = current ? unused + sum(p.slots.map((_,i) => current["slot"+(i+1)]),"cash") : null;
     el("wallet").innerHTML = "<p>" + dollars(p.budget) + " starting wallet · " + dollars(unused) + " unassigned · " +
       (p.cap ? dollars(p.cap) + " per round" : "No added round limit") +

@@ -44,10 +44,22 @@ const assert = require("node:assert/strict");
       await gate;
       await route.continue();
     },{times:1});
+    let delayed = false;
+    await page.route("**/api/practice/lab/status", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (json.id && !delayed) {
+        delayed = true;
+        await route.fulfill({response,json:{...json,id:null,finished:true,runs:[]}});
+      } else await route.fulfill({response});
+    });
     await q("submit").click();
+    await page.waitForFunction(()=>document.querySelector("#lab-status").textContent.includes("Waiting for the lab"));
+    assert(await q("new").isDisabled());
     await Promise.race([loading,page.waitForTimeout(7500).then(()=>{throw Error("scores timeout");})]);
-    assert(await q("finish").isHidden());
+    assert(await q("finish").evaluate(button => button.hidden));
     releaseScores();
+    await q("finish").waitFor({state:"visible"});
     await q("table").locator("tbody tr").first().waitFor();
     assert.equal(await q("table").locator("tbody tr").count(),37);
     assert((await q("archive").locator("option:checked").textContent()).endsWith("1 day"));
@@ -139,7 +151,8 @@ const assert = require("node:assert/strict");
     });
     await page.waitForFunction(()=>document.querySelector("#lab-end-note").textContent.includes("receive no challenge verdict"));
     await page.locator('a[href="#recipes"]').first().click();
-    assert(await page.locator("#quiet-sort").isVisible());
+    // The section becomes visible on hashchange, after the link click resolves.
+    await page.locator("#quiet-sort").waitFor({state:"visible"});
     await page.evaluate(() => {
       const b = {finished:true,rounds:672,actual_end:"2026-10-08T00:00:00Z",groups:{a:"a",b:"b"},
         challenge:{known:672,both:60,delta:10},scores:{},pairs:[],catalog:[{key:"a",name:"a"},{key:"b",name:"b"}],
@@ -149,9 +162,14 @@ const assert = require("node:assert/strict");
       if(!document.getElementById("lab-summary").textContent.includes("Ended early · no verdict")) throw Error("early verdict");
       b.rounds = 96;
       b.plan.days = 1;
+      b.plan.budget = "3.30";
+      b.plan.slots = [{key:"a",cash:"1.10",size:1},{key:"b",cash:"2.20",size:1}];
+      b.scores.a = b.scores.b = b.scores.slot1 = b.scores.slot2 = {all:{net:0,trades:0,states:{}}};
       b.actual_end = b.plan.end = "2026-10-02T00:00:00Z";
       for(const finished of [true,false]) for(const actual_end of [b.plan.end,"2026-10-01T10:00:00Z"]) {
         PracticeResults.summary({...b,finished,actual_end},null);
+        const wallet = document.getElementById("lab-wallet").textContent;
+        if(!wallet.includes("$0.00 unassigned") || wallet.includes("-$0.00")) throw Error("wallet rounding");
         if(!document.getElementById("lab-summary").textContent.includes("rankings only, no verdict")) throw Error("one-day verdict");
       }
     });

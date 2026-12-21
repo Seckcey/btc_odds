@@ -152,6 +152,7 @@
       el("continue").textContent = scheduled ? "Keep scheduled test" : "Keep testing";
       const priceAge = status.serverTime-Date.parse(status.quote);
       el("status").textContent = !fresh ? "Lab delayed. Last report "+stamp(status.at)+". Results may be old." :
+        waiting ? "Practice test saved. Waiting for the lab to schedule it." :
         !status.id ? "Ready for your first test." : status.finished ? "Test saved. You can start a new one." :
         status.stopping ? (scheduled ? "Cancelling scheduled test." : "Finishing early. Open positions still settle.") :
         !live ? "Viewing an older test. Your latest test is still running." :
