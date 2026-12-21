@@ -15,10 +15,10 @@ from kalshi_btc_lab.web import create_app
 
 def fake(home, plan):
     end = boundary(utc_now())
-    plan = dict(plan, start=utc_iso(end - timedelta(days=7)), end=utc_iso(end))
+    plan = dict(plan, start=utc_iso(end - timedelta(days=plan["days"])), end=utc_iso(end))
     with closing(Session(home, plan, end)) as run:
         for i, account in enumerate(run.accounts):
-            for j in range(100):
+            for j in range(min(100, 96 * plan["days"])):
                 stamp = end - j * PERIOD
                 run.events[account.key][f"practice-{j}"] = dict(end=utc_iso(stamp), state="closed",
                     side="yes", qty="3", cost="2.81", fee=".03", price=".92", limit=".92",

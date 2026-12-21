@@ -131,7 +131,7 @@
         waiting = null;
       }
       if (status.runs.map(r=>r.id).join() !== Array.from(el("archive").options,x=>x.value).join() || !el("archive").value) {
-        select(el("archive"),status.runs.map(r=>[r.id,stamp(r.start)+" · "+dollars(r.budget)+" · "+r.days+" days"]),
+        select(el("archive"),status.runs.map(r=>[r.id,stamp(r.start)+" · "+dollars(r.budget)+" · "+r.days+(r.days === 1 ? " day" : " days")]),
           el("archive").value || status.id || previous);
       }
       el("new").disabled = !fresh || !status.finished || !!waiting;
