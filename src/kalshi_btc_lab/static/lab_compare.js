@@ -1,7 +1,7 @@
 /* This panel keeps real figures in form controls only. */
 const PracticeCompare = (() => {
   "use strict";
-  const {el,esc,dollars,sign,stamp,gain,direction,clean,states,label,rule} = PracticeResults;
+  const {el,esc,dollars,sign,units,stamp,gain,direction,clean,states,label,rule} = PracticeResults;
   const reason = x => ({market_settlement:"The round settled", time_deadline:"The time limit arrived",
     loss_stop:"The loss trigger fired", unobserved_entry:"The order price went missing"}[x] ||
     (x?.startsWith("target_") ? "The profit target was reached" : "The position closed"));
@@ -33,11 +33,11 @@ const PracticeCompare = (() => {
     for (const [t,x] of entries) {
       const y = right[t], mask = Number(x.state === "closed") + 2 * Number(y.state === "closed");
       counts[mask]++;
-      net += Number(y.net || 0) - Number(x.net || 0);
+      net += units(y.net) - units(x.net);
       if (mask === 3) {
         together += Number(x.side === y.side);
         lost += Number(x.net < 0 && y.net < 0);
-        worst = Math.min(worst, Number(x.net)+Number(y.net));
+        worst = Math.min(worst, units(x.net)+units(y.net));
       }
     }
     const key = el("left").value, other = el("right").value;
@@ -49,11 +49,11 @@ const PracticeCompare = (() => {
     const notes = [x,y].map((r,i) => "<p><b>"+esc(label(names[i]))+"</b> · "+esc(rule(names[i],a.plan.size))+
       " Cash skips "+(r.states.cash||0)+" · missed orders "+(r.states.miss||0)+" · held or pending "+r.pending+".</p>");
     el("pair-text").innerHTML = "<p>"+heading+"</p>" + notes.join("") +
-      "<p>Second minus first " + (entries.length ? gain(net) : "—") + " on " + entries.length + " shared clean rounds. " +
+      "<p>Second minus first " + (entries.length ? gain(net / 10000) : "—") + " on " + entries.length + " shared clean rounds. " +
       Math.max(0,a.rounds-entries.length) + " missing or pending. A clear decision to sit out counts as $0.</p>" +
       "<p>Both bought " + counts[3] + " times · first only " + counts[1] + " · second only " + counts[2] +
       " · neither " + counts[0] + ".</p><p>Same direction " + together + " of " + counts[3] +
-      " · both lost " + lost + " times · worst combined loss " + dollars(worst) +
+      " · both lost " + lost + " times · worst combined loss " + dollars(worst / 10000) +
       ". Frequent agreement means both can lose together.</p>";
   }
   function actual(e) {

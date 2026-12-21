@@ -113,6 +113,9 @@ const assert = require("node:assert/strict");
       await page.locator('[data-pane="'+pane+'"]').click();
       assert(await q(pane).isVisible());
     }
+    const pairTotal = q("pair-text").locator("strong").first();
+    assert.equal(await pairTotal.textContent(),"$0.00");
+    assert.equal(await pairTotal.getAttribute("class"),"");
     await q("side").selectOption("yes");
     assert.equal(await q("fees").getAttribute("min"),"0");
     await q("qty").fill("2");
@@ -172,6 +175,14 @@ const assert = require("node:assert/strict");
         if(!wallet.includes("$0.00 unassigned") || wallet.includes("-$0.00")) throw Error("wallet rounding");
         if(!document.getElementById("lab-summary").textContent.includes("rankings only, no verdict")) throw Error("one-day verdict");
       }
+      b.plan.slots.push({key:"a",cash:"1.00",size:1});
+      b.plan.budget = "4.30";
+      ["0.30","-0.10","-0.20"].forEach((net,i) => {
+        b.scores["slot"+(i+1)] = {all:{net,trades:1,states:{}}};
+      });
+      PracticeResults.summary(b,null);
+      const shared = document.querySelector("#lab-summary > div:nth-child(2) strong strong");
+      if(shared.className || shared.textContent !== "$0.00") throw Error("break-even total");
     });
     assert.deepEqual(errors,[]);
     console.log(kind,"budget, four slots, filters, keyboard, widths, comparison, privacy, finish cancel passed");

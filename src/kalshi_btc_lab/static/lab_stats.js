@@ -9,7 +9,9 @@ const PracticeResults = (() => {
   const stamp = s => s ? new Date(s).toLocaleString("en-US", {month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",timeZoneName:"short"}) : "—";
   const gain = x => '<strong class="' + (x > 0 ? "lab-up" : x < 0 ? "lab-down" : "") + '">' + sign(x) + '</strong>';
   const direction = s => s === "yes" ? "Up" : s === "no" ? "Down" : "No buy";
-  const sum = (rows, field) => rows.reduce((n, r) => n + Number(r[field]), 0);
+  // Sum in the paper broker's $0.0001 units so exact ties stay neutral.
+  const units = amount => Math.round(Number(amount) * 10000) || 0;
+  const sum = (rows, field) => rows.reduce((n, r) => n + units(r[field]), 0) / 10000;
   const metric = (label, value, note) => '<div><span>' + esc(label) + '</span><strong>' + value + '</strong><small>' + esc(note) + '</small></div>';
   const clean = r => !r.gap && !r.unknown && !["unknown","pending","held"].includes(r.state);
   const states = {skip:"No qualifying purchase", settling:"Waiting for the previous trade to settle",
@@ -129,5 +131,5 @@ const PracticeResults = (() => {
         (x.known||0) + " known rounds · " + (x.same||0) + " same side out of " + (x.both||0) +
         " shared buys · " + (x.both_lost||0) + " losses together · worst joint loss " + dollars(x.worst) + ".</p>").join("");
   }
-  return {el,esc,dollars,sign,stamp,gain,direction,clean,states,label,rule,table,summary};
+  return {el,esc,dollars,sign,units,stamp,gain,direction,clean,states,label,rule,table,summary};
 })();
