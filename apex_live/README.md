@@ -2,7 +2,17 @@
 
 Run one to four Bitcoin 15-minute recipes on a single primary Kalshi account. Each slot has its own cash, size, profit, fees, controls and history. Practice results are simulations and never activate a slot. The practice dashboard and its 37 accounts have no access to this app's key or orders.
 
-## Open the desk
+## Open Apex Live through Cloudflare
+
+Use https://aplive.8westit.com with your separate Apex Live username and password. This opens the same real-money controls and account as the private desk. Anyone with this password can trade. Use a unique password. There is no second factor. Kalshi key setup stays on the private launcher.
+
+Provision or rotate credentials with `ssh -t btc-bets docker exec -it apex-live-desk-1 python -m apex_live.public_login`. Enter the username and password at the prompts. The private directory holds only a hash alongside the username for this login. Without this file no public login succeeds. Rotation invalidates previous public sessions. Sessions expire after 12 hours or on logout or restart. Six login attempts per minute are allowed across the single account.
+
+On the connector running on btc-bets, publish only aplive.8westit.com to HTTP `127.0.0.1:14517`. Preserve Host and Cloudflare's X-Forwarded-Proto. Use HTTPS at the edge, bypass caching and keep port 14516 private. Confirm anonymous requests redirect to sign-in, HTTP cannot serve the form, and the signed-in dashboard works without submitting trades. Removing the route stops external access.
+
+Deploy only the desk with the existing lock, verified backup, stopped slots and no outstanding positions or pending orders. Keep the old image and Compose manifest for rollback. Recreate only the desk with the previous manifest and image if necessary after checking the ledger again. Never restore an older ledger as part of an application rollback.
+
+## Open the private desk
 
 1. On your Windows computer double-click **Open Apex Live.cmd**. Leave the window open. Go to [the private dashboard](http://127.0.0.1:14516) and enter the code within five minutes. The launcher needs SSH access to the configured server. Never publish this port or forward it through a public proxy.
 2. Watch **Kalshi · Bitcoin 15m** or click **Pop out**. The chart uses the collector's recorded BRTI ticks. The line to beat, 60-second average, countdown and Up and Down asks are for reference only. Missing data leaves gaps. A restart partway through a round or missing the opening five seconds can delay entries until the next full round. The chart can be available while the trading feed waits for a fresh, complete signal.
