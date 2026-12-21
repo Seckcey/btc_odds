@@ -144,7 +144,7 @@
       if (el("finish").hidden || el("finish").textContent !== action) el("confirm").hidden = true;
       el("finish").textContent = action;
       el("end-note").textContent = scheduled ? "Cancel before the first round? The saved test will have no trades." :
-        "This ends the practice test early. All history stays saved and open trades still settle.";
+        "Ending early gives up the challenge verdict. History stays saved and open trades still settle.";
       el("end").textContent = scheduled ? "Cancel scheduled test" : "End this practice test";
       el("continue").textContent = scheduled ? "Keep scheduled test" : "Keep testing";
       const priceAge = status.serverTime-Date.parse(status.quote);

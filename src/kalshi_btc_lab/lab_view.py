@@ -50,7 +50,7 @@ LAB_PAGE = """
       <button type="button" id="lab-finish" hidden>Finish after this round</button>
     </div>
     <div id="lab-confirm" class="lab-callout" hidden>
-      <p id="lab-end-note">This ends the practice test early. All history stays saved and open trades still settle.</p>
+      <p id="lab-end-note">Ending early gives up the challenge verdict. History stays saved and open trades still settle.</p>
       <button id="lab-end" type="button">End this practice test</button>
       <button id="lab-continue" type="button">Keep testing</button>
     </div>

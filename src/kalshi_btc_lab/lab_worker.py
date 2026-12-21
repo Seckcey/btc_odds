@@ -1,6 +1,6 @@
 """Isolated forward tests. Writes only new test data, never the source accounts."""
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import timedelta
 import fcntl
 import logging
@@ -43,7 +43,8 @@ class Session:
             # archived evidence, marking any incomplete challenge interrupted.
             if self.prior and not self.finish:
                 self.updated = utc_iso(now)
-                atomic(self.output, dict(self.prior, finished=True, interrupted=True, updated=self.updated))
+                atomic(self.output, dict(self.prior, finished=True, interrupted=True,
+                                         actual_end=self.prior["through"], updated=self.updated))
             self.finish = True
             return
         if self.finish:
@@ -187,6 +188,15 @@ class Session:
                              for a in self.accounts})
 
 
+def publish_recent(root, report):
+    # Open and close the read-only connection entirely on the reporting thread.
+    try:
+        with closing(open_reader(root)) as reader:
+            atomic(report / "recent.json", old_totals(root, reader, utc_now()))
+    except (OSError, sqlite3.Error):
+        LOG.warning("Original practice results temporarily unavailable.")
+
+
 def run(home=HOME, root=INPUT):
     report = home / "report"
     report.mkdir(exist_ok=True)
@@ -197,6 +207,8 @@ def run(home=HOME, root=INPUT):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         markets = open_reader(root)
         stack.callback(markets.close)
+        history = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        scan = None
         old_at = next_update = 0
         runs = [read(d / "plan.json") for d in report.iterdir()
                 if d.is_dir() and RUN_ID.fullmatch(d.name) and (d / "scores.json").is_file()]
@@ -227,12 +239,12 @@ def run(home=HOME, root=INPUT):
                     state = session.status() if session else dict(id=None, finished=True)
                     atomic(report / "status.json", dict(state, at=utc_iso(), rules=RULES,
                            runs=sorted(runs, key=lambda x: x["created"], reverse=True), catalog=catalog()))
-                    if time.monotonic() >= old_at:
+                    if scan is not None and scan.done():
+                        scan.result()
+                        scan = None
+                    if scan is None and time.monotonic() >= old_at:
                         old_at = time.monotonic() + 60
-                        try:
-                            atomic(report / "recent.json", old_totals(root, markets, utc_now()))
-                        except (OSError, sqlite3.Error):
-                            LOG.warning("Original practice results temporarily unavailable.")
+                        scan = history.submit(publish_recent, root, report)
                 if session:
                     session.drain(root)
                 time.sleep(.035 if session and session.current else .25)

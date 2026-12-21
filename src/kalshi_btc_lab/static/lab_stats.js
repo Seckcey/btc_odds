@@ -97,15 +97,17 @@ const PracticeResults = (() => {
     const progress = b.interrupted ? "Rules changed · interrupted" : b.finished ? b.actual_end === p.start ? "Cancelled before start" : early ? "Ended early" : "Test finished" : "Test in progress";
     const enough = b.finished && !b.interrupted && !early && c.known >= b.rounds * .9 && c.known && p.days >= 7 &&
       (c.both || 0) + (c.left || 0) >= 50 && (c.both || 0) + (c.right || 0) >= 50;
-    const verdict = b.groups[p.baseline] === b.groups[p.challenger] ? "Same normalized rules" :
+    const verdict = b.interrupted ? "Interrupted · no verdict" :
+      early ? (b.actual_end === p.start ? "Cancelled · no verdict" : b.finished ? "Ended early · no verdict" : "Ending early · no verdict") :
+      b.groups[p.baseline] === b.groups[p.challenger] ? "Same normalized rules" :
       !enough ? (b.finished ? "Insufficient evidence" : "Too early or incomplete") : +c.delta > 0 ? "Challenger ahead" : +c.delta < 0 ? "Current recipe ahead" : "Tied";
     el("summary").innerHTML = metric("Each solo copy", dollars(p.budget), p.size + " contracts per buy") +
       metric("Shared result", b.rounds ? gain(result) : "—", slots.length+" slots · finished trades only") +
       metric("Challenger minus current", c.known ? gain(c.delta) : "—", verdict) +
       metric(progress, String(b.rounds), (c.known || 0)+" shared clean rounds");
     const name = k => label(b.catalog.find(r => r.key === k));
-    el("dates").textContent = stamp(p.start) + " – " + stamp(b.actual_end) + " · " + name(p.challenger) + " vs " + name(p.baseline) +
-      ". Test result uses new, mutually known rounds. At least 7 days, 50 trades each and 90% known are needed for a verdict.";
+    el("dates").textContent = stamp(p.start) + " – " + stamp(b.interrupted ? b.through : b.actual_end) + " · " + name(p.challenger) + " vs " + name(p.baseline) +
+      ". Test result uses new, mutually known rounds. A verdict requires the full planned duration of at least 7 days, 50 trades each and 90% known.";
     const unused = +p.budget - sum(p.slots,"cash");
     const available = current ? unused + sum(p.slots.map((_,i) => current["slot"+(i+1)]),"cash") : null;
     el("wallet").innerHTML = "<p>" + dollars(p.budget) + " starting wallet · " + dollars(unused) + " unassigned · " +

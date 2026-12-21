@@ -111,10 +111,19 @@ const assert = require("node:assert/strict");
     assert.equal(await q("net").inputValue(),"");
     assert.equal(await q("side").inputValue(),"skip");
     await q("finish").click();
+    assert((await q("end-note").textContent()).includes("gives up the challenge verdict"));
     await q("continue").click();
     assert(await q("confirm").isHidden());
     await page.locator('a[href="#recipes"]').first().click();
     assert(await page.locator("#quiet-sort").isVisible());
+    await page.evaluate(() => {
+      const b = {finished:true,rounds:672,actual_end:"2026-10-08T00:00:00Z",groups:{a:"a",b:"b"},
+        challenge:{known:672,both:60,delta:10},scores:{},pairs:[],catalog:[{key:"a",name:"a"},{key:"b",name:"b"}],
+        plan:{slots:[],budget:"80",size:5,days:14,start:"2026-10-01T00:00:00Z",end:"2026-10-15T00:00:00Z",
+          baseline:"a",challenger:"b"}};
+      PracticeResults.summary(b,null);
+      if(!document.getElementById("lab-summary").textContent.includes("Ended early · no verdict")) throw Error("early verdict");
+    });
     assert.deepEqual(errors,[]);
     console.log(kind,"budget, four slots, filters, keyboard, widths, comparison, privacy, finish cancel passed");
   } finally { await browser.close(); }

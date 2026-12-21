@@ -127,6 +127,37 @@ def test_budget_limit_entry_exit_and_restart(lab):
         assert restarted.accounts[-2].broker.available_cash_usd == a["slot1"].broker.available_cash_usd
 
 
+def test_original_scan_does_not_block_tape(lab, monkeypatch):
+    from threading import Event, get_ident
+    from kalshi_btc_lab import lab_worker
+    s, _, _ = lab
+    main = get_ident()
+    started, drained = Event(), Event()
+    atomic(s.home / "inbox/plan.json", s.plan)
+    monkeypatch.setattr(lab_worker, "open_reader", lambda root: sqlite3.connect(":memory:"))
+
+    def scan(root, db, now):
+        assert get_ident() != main
+        db.execute("SELECT 1")
+        started.set()
+        assert drained.wait(3)
+        return {"ok": True}
+
+    def drain(root):
+        assert get_ident() == main and started.wait(3)
+        drained.set()
+        raise StopIteration
+
+    monkeypatch.setattr(lab_worker, "old_totals", scan)
+    monkeypatch.setattr(lab_worker, "Session", lambda *args: s)
+    monkeypatch.setattr(s, "step", lambda *args: None)
+    monkeypatch.setattr(s, "close", lambda: None)
+    monkeypatch.setattr(s, "drain", drain)
+    with pytest.raises(StopIteration):
+        lab_worker.run(s.home, s.home)
+    assert read(s.home / "report/recent.json") == {"ok": True}
+
+
 def test_slow_report_still_reads_prices(lab, monkeypatch):
     from threading import Event, get_ident
     s, _, s_round = lab
@@ -321,7 +352,7 @@ def test_near_boundary_and_cancellation(lab):
 @pytest.mark.parametrize("closed", [True,False])
 def test_rule_change_never_reopens_old_broker(lab,closed):
     s,_,_=lab
-    s.publish(END,closed,END,END)
+    s.publish(END,closed,END,END+timedelta(days=1))
     original = read(s.output)
     obsolete = dict(s.plan,rules="old")
     with closing(Session(s.home,obsolete,END)) as old:
@@ -330,6 +361,7 @@ def test_rule_change_never_reopens_old_broker(lab,closed):
             assert read(s.output) == original
         else:
             assert read(s.output)["interrupted"]
+            assert read(s.output)["actual_end"] == original["through"]
         atomic(s.home/"inbox/plan.json",obsolete)
         atomic(s.home/"report/status.json",dict(old.status(),at=utc_iso(END),rules=RULES))
         assert request_test(s.home/"inbox",s.home/"report",PLAN,END)["id"] != s.plan["id"]
