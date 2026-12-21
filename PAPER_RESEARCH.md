@@ -48,11 +48,72 @@ The `analysts` service reads only `brief.json`. Around 7:05 AM Pacific it freeze
 
 Balances, market tickers, the chosen challenger, exclusion reasons, rationale, your scores and your username are never sent. The worker does not receive your username at all. Approve data sharing with a provider on this basis.
 
-An unknown verdict, an unexpected format or counts that cannot be right stop the run. Figures or reader checks from more than 30 minutes ago are never used, and no request leaves after its sheet passes that age. The morning is skipped if no acceptable summary appears within 30 minutes of the planned time, and there is no catch-up. While `settings.json` is missing or damaged the worker schedules nothing and shows no next run. Once it is readable again, your configured time applies. A morning still ahead or inside its 30 minutes runs, and missed ones are listed as skipped without a request. When the first valid settings arrive after the planned time, the first run is the next day.
+An unknown verdict, an unexpected format or counts that cannot be right stop the run. Figures or reader checks from more than 30 minutes ago are never used, and no request leaves after its sheet passes that age. The morning is skipped if no acceptable summary appears within 30 minutes of the planned time, and there is no catch-up. While `settings.json` is missing or damaged the worker schedules nothing and shows no next run. Once it is readable again, your configured time applies. A morning still ahead or inside its 30 minutes runs, and missed ones are listed as skipped without a request. When the first valid settings arrive after the planned time, the first run is the next day. The one exception is the [early first run](#the-early-first-run), which the key wizard turns on.
 
 Every enabled model gets the same instructions, sheet, answer format, deadline and output allowance. It returns codes and references only. A wrong window, arm, comparator, direction or verdict rejects the whole answer. So does a claim whose cited facts do not show the problem that day, a next step that does not fit, or an idea whose mechanism does not match its recipe. The page then writes the explanation from the frozen sheet. That wording is saved once and is not rewritten by later versions. Provider text is never shown, logged or stored. A template built from fixed rules always appears and is never credited to a model.
 
-### Setting it up
+### Setting it up with the key wizard
+
+On the production server the owner enters keys in a terminal wizard. The [server guide](deploy/proxmox-vm/README.md#optional-analysts) lists the operator steps around it. Start it from a normal terminal window on a computer that already knows the server's host key.
+
+```bash
+ssh -t -o StrictHostKeyChecking=yes <user>@btc-bets python3 -I -B /srv/kalshi-btc-lab/app/deploy/proxmox-vm/analyst_setup.py
+```
+
+- It asks for one dedicated API key each from [OpenAI](https://platform.openai.com/api-keys) (Astra and Sol), [Anthropic](https://platform.claude.com/settings/keys) (Opus and Fable) and [Google Gemini](https://aistudio.google.com/apikey) (Neon and Carbon). A chat subscription is not needed. Google keys may start with `AIza` or `AQ`.
+- Typing stays hidden. Enter skips a key or keeps the saved one. Ctrl-C before the final `yes` cancels everything. The wizard refuses to run without a real terminal, and it never takes a key from the command line.
+- It checks only the format of a key and contacts no provider. Access is verified by the first actual reply. Until then the Analysts page shows a new analyst as Unverified. A wrong or unfunded key shows up there as a failed call. If that happens in the first run, a corrected key is first used the next morning, because the run does not repeat that day.
+- Replacing a key does not check the new one either. The status on the page keeps describing earlier replies until the next actual reply, so Connected can still refer to the old key.
+- Cancelling before the final `yes` changes no file. Neither does entering no new key once setup is complete. If an interrupted first setup saved a key but not the settings, the next visit offers to finish with the saved keys. Confirming then writes `settings.json` even when you enter no new key. A power loss during a save can leave a private draft file in the setup folder. The next save you confirm removes it and leaves every other file alone.
+- Keys are saved on the server in the analyst setup folder. Saving one allows paid API calls for its analysts that are switched on. They receive the limited paper fact sheet and instructions described above. They have no way to trade.
+- One provider is enough to begin. Run the wizard again to add or replace a key. Once `settings.json` exists, later visits never change settings, rates, limits or switches, and they never repeat a run.
+
+The first visit also writes `settings.json`, after the keys, so the worker never starts on half of them. It contains these choices.
+
+| Setting | Value |
+| --- | --- |
+| Monthly app budget | $15.00 shared by all six. The ceiling per analyst is the same $15.00 and adds nothing |
+| Schedule | 7:05 AM Pacific daily, with ideas on Mondays |
+| Results | Visible from the first run |
+| Requests | Up to 6,000 output tokens with `low` reasoning |
+
+| Model | Input | Output | Cached input |
+| --- | ---: | ---: | ---: |
+| `gpt-6.3-astra` | $8 | $40 | $0.40 |
+| `gpt-6.2-sol` | $2 | $10 | $0.10 |
+| `claude-opus-5-5` | $4 | $20 | $0.20 |
+| `claude-fable-5-2` | $8 | $40 | $0.20 |
+| `gemini-4-neon` | $3 | $15 | $0.15 |
+| `gemini-4-carbon` | $4 | $20 | $0.20 |
+
+These are standard US dollar rates per million tokens, dated December 21, 2026. Compare them with the pricing pages from [OpenAI](https://developers.openai.com/api/docs/pricing), [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) and [Google](https://aistudio.google.com/docs/pricing). Update `settings.json` by hand when a rate changes.
+
+Some providers charge extra to store a prompt for reuse. Each fact sheet is used once a day, so that would only add cost. The requests avoid it as follows.
+
+- OpenAI can store prompts automatically at 1.25 times the input rate on these models. Every request sets `prompt_cache_options` to `explicit` mode and marks nothing to store, which avoids cache writes. See the [OpenAI caching guide](https://developers.openai.com/api/docs/guides/prompt-caching).
+- Google has announced cache write pricing for Gemini 4 from January 12, 2027. Every request already sets `cacheControl` to `OFF`. See the [Google opt-out](https://aistudio.google.com/docs/caching?generate-content=true#opt-out-cache-writes). The app has no cache write rate and does not count such writes for Google, so compare the Google usage page after that date.
+- Anthropic requests ask for no caching.
+
+If OpenAI or Anthropic still reports a cache write, that request keeps its full reserve and shows as unconfirmed.
+
+The budget is the app's own estimate and does not guarantee a provider's invoice. Set a spending cap with each provider too. With all six on, the page's illustrative 30 days come to about $14.97. Late in a month some analysts can therefore be skipped with a budget reason.
+
+#### The early first run
+
+The wizard's settings include `"first_on_connection": true`. The setting is off unless it is present, and it matters only while the ledger has no run at all. The first run then starts about a minute after an enabled analyst has a saved key in the right format, once the practice summary is current. That minute restarts whenever a switch changes or an analyst gains or loses its key, so six switches turned on in a row join the same run. On a Monday it includes ideas.
+
+- It uses the real current time and the same frozen batch, budget, expiry, retry and answer checks as any morning.
+- It needs a summary that stays valid for at least five more minutes. That leaves time for a slow daily answer and the weekly request behind it. With less time left, it records nothing and waits for the next summary.
+- If the practice readers are still finishing the latest round, it waits for them for up to ten minutes, counted from the first usable summary. It starts as soon as they finish and the minute above is over. After ten minutes it uses the current summary as it is. Newer unfinished summaries do not extend the wait. It starts over when a switch changes, an analyst gains or loses its key, the settings or switches cannot be read, or no usable summary is left.
+- It takes that day's place. A restart, a new key, another switch or 7:05 AM cannot start a second run that day, even if the first one failed. The next run shows as the following morning.
+- An analyst that is switched on or gets its key later joins the next morning.
+- While it waits, no morning is recorded or made up later. The worker reports a reason instead of a next run time.
+
+Keep the ledger. A new empty one would allow an early first run again. Images older than this setting refuse the settings file and send nothing.
+
+### Setting it up by hand
+
+Other installations keep every default below and start with the next scheduled morning.
 
 1. Create `analysts/control` and `analysts/worker/report` under the practice data root, owned by UID 1000. Do this before updating the dashboard. Without them a switch change reports that it was not saved.
 2. Create a setup folder outside the source tree, owned by UID 1000 with mode 700. The public manifest uses `/srv/kalshi-btc-lab/analyst-setup`. The local manifest uses `KALSHI_ANALYST_SETUP`. Only the analyst service mounts it.
@@ -108,4 +169,4 @@ Comparisons use only mornings both analysts answered and need at least 10. Avail
 
 **Paper results** stays pending. Comparing analysts on future rounds needs a new predeclared protocol with equal slots, matched windows, a frozen baseline without AI and its own multiple-comparison rules. The current study cannot provide that and its statistical budget is not shared.
 
-Run `python -m pytest tests/test_analysts.py tests/test_analysts_rules.py tests/test_analysts_publisher.py` in the synthetic environment. The last file checks the fact sheet against summaries written by the real statistics worker. For the browser check, start `tests/analysts_preview.py` and run `tests/analysts_browser.cjs`. Restart the preview before each run. Both use mock providers.
+Run `python -m pytest tests/test_analysts.py tests/test_analysts_rules.py tests/test_analysts_publisher.py tests/test_analysts_activation.py` in the synthetic environment. The publisher file checks the fact sheet against summaries written by the real statistics worker. The activation file covers the wizard and the early first run. Its wizard tests need Linux and a source checkout, and they are skipped inside the bare image. The release check in the [server guide](deploy/proxmox-vm/README.md#optional-analysts) runs that file with none skipped. For the browser check, start `tests/analysts_preview.py` and run `tests/analysts_browser.cjs`. Restart the preview before each run. Both use mock providers.

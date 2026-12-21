@@ -30,9 +30,12 @@ LOG = logging.getLogger(__name__)
 PACIFIC = resolve_timezone("America/Los_Angeles")
 START_WINDOW = timedelta(minutes=30)  # Freeze inside this window or skip the day.
 READER_GRACE = timedelta(minutes=10)
+SETTLE = timedelta(seconds=60)  # Switches and keys arrive one by one. The first run waits until they stop changing.
 DEADLINE = timedelta(minutes=30)
 SEND_MARGIN = timedelta(seconds=5)
 RETRY_SECONDS = 30
+# The first run needs a sheet that outlasts one slow daily call, because the weekly request follows its reply.
+FIRST_ROOM = timedelta(seconds=providers.MAX_SECONDS + 2 * RETRY_SECONDS)
 HISTORY_DAYS = 90
 QUEUE_LIMIT = 100
 PRIVATE_DAYS = 14
@@ -55,6 +58,9 @@ KEY_CHANGED = "The provider credential changed before this request was sent"
 TERMS_CHANGED = "The rates, limits or accepted versions changed before this request was sent"
 OWN_LIMIT = "This analyst's monthly limit leaves too little room"
 SHARED_LIMIT = "The combined monthly limit leaves too little room. The order of analysts rotates each run"
+FIRST_RUN = "The first run starts about a minute after an analyst is on and its key is saved"
+WAITING = facts.UNAVAILABLE | {
+    "expiring": "The practice summary is about to expire. The first run waits for the next one"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -145,6 +151,8 @@ class Engine:
         self.db = connect(home / "state" / "analysts.db")
         self.inflight = {}
         self.waiting = None  # (day, reason) while a snapshot is not yet acceptable
+        self.arming = None  # (what the first run would use, since when) before any batch exists
+        self.pending = None  # Since when the first run has had a usable summary that waits for the readers
         self.index = {}
         self.written = {}  # Digest of each day file written since this start
         self.listed = set()  # Day files the last index offered
@@ -175,7 +183,8 @@ class Engine:
             self._collect()
             self._publish(rules, state, feedback)
         except ControlError:
-            # Without readable switches nothing may be sent or published.
+            # Without readable switches nothing may be sent or published. A first run settles again afterwards.
+            self.arming = None
             self.index.update(at=utc_iso(self.clock()), state="The switches could not be read. No new requests are being sent")
             atomic(self.home / "report" / "index.json", self.index)
         return 2 if self.inflight or self._open_jobs() else 15
@@ -194,10 +203,13 @@ class Engine:
         if rules.error:
             # The placeholder hour is not the operator's schedule. It must not pick a first day, freeze a
             # sheet or use up a morning. Once settings are readable, the real schedule settles missed days.
-            self.waiting = None
+            self.waiting = self.arming = None  # A first run settles again, because nobody watched the summary meanwhile.
             return
         today = now.astimezone(PACIFIC).date()
         last = self.db.execute("SELECT max(day) FROM batches").fetchone()[0]
+        if not last and rules.first:
+            self._first(now, rules, state)
+            return
         first = self.db.execute("SELECT value FROM meta WHERE key='first_day'").fetchone()
         if last:
             day = date.fromisoformat(last) + timedelta(days=1)
@@ -216,18 +228,61 @@ class Engine:
             if now >= planned + START_WINDOW:
                 reason = self.waiting[1] if self.waiting and self.waiting[0] == day else "offline"
                 self._create(day, planned, now, rules, state, None, reason, {})
-            else:
-                try:
-                    summary = facts.load(self.source)
-                    if facts.awaiting_readers(summary) and now < planned + READER_GRACE:
-                        raise facts.Unavailable("readers")
-                    sheet = facts.freeze(summary, now, self._previous_sheet())
-                except facts.Unavailable as exc:
-                    self.waiting = day, exc.reason
-                    return
-                self._create(day, planned, now, rules, state, sheet, None, facts.known_plans(summary, ideas.identify))
+            elif not self._open(day, planned, now, rules, state):
+                return
             self.waiting = None
             day += timedelta(days=1)
+
+    def _open(self, day, planned, now, rules, state):
+        """Freeze a batch from the current summary. Return False while none is acceptable."""
+        try:
+            summary = facts.load(self.source)
+            if facts.awaiting_readers(summary) and now < planned + READER_GRACE:
+                raise facts.Unavailable("readers")
+            sheet = facts.freeze(summary, now, self._previous_sheet())
+        except facts.Unavailable as exc:
+            self.waiting = day, exc.reason
+            return False
+        self._create(day, planned, now, rules, state, sheet, None, facts.known_plans(summary, ideas.identify))
+        self.waiting = None
+        return True
+
+    def _first(self, now, rules, state):
+        """Start the one early batch of a ledger that has never had any, at the real current time.
+
+        Nothing is recorded while this waits, so no morning is skipped or made up later. The batch
+        takes today's place in the ledger. That is why neither 7:05 nor a restart can repeat it, and
+        why a sheet that would expire before its requests can leave must not use that place up.
+
+        There is no planned time to measure the readers' grace from. It starts with the first usable
+        summary that still waits for them, and newer summaries of that kind do not extend it.
+        """
+        self.waiting, moment = None, utc_iso(now)
+        ready = tuple(m for m in MODELS if state.ticket(m, moment) is not None and not rules.problem(m))
+        seen = state.revision, ready
+        if not self.arming or self.arming[0] != seen or now < self.arming[1]:
+            self.arming, self.pending = (seen, now), None
+        if not ready:
+            return
+        try:
+            summary = facts.load(self.source)
+            sheet = facts.freeze(summary, now)
+            if facts.expires(sheet) - now < FIRST_ROOM:
+                raise facts.Unavailable("expiring")
+        except facts.Unavailable as exc:
+            # Without a day, this can never become the reason for a skipped morning.
+            self.waiting, self.pending = (None, exc.reason), None
+            return
+        if facts.awaiting_readers(summary):
+            self.pending = min(self.pending or now, now)  # A clock that steps back must not lengthen the wait.
+            if now < self.pending + READER_GRACE:
+                self.waiting = None, "readers"
+                return
+        else:
+            self.pending = None
+        if now >= self.arming[1] + SETTLE:
+            self._create(now.astimezone(PACIFIC).date(), now, now, rules, state, sheet, None,
+                         facts.known_plans(summary, ideas.identify))
 
     def _previous_sheet(self):
         row = self.db.execute("SELECT sheet FROM batches WHERE task='daily' AND sheet IS NOT NULL ORDER BY day DESC LIMIT 1").fetchone()
@@ -619,8 +674,9 @@ class Engine:
         month = local.strftime("%Y-%m")
         # Without readable settings the next run, the private check and weekly ideas are unknown.
         known, upcoming = not rules.error, planned_at(local.date(), rules)
-        if now >= upcoming:
-            upcoming = planned_at(local.date() + timedelta(days=1), rules)
+        if now >= upcoming or (batches and batches[0]["day"] >= local.date().isoformat()):
+            upcoming = planned_at(local.date() + timedelta(days=1), rules)  # Each day runs once, even after an early first run.
+        armed = known and rules.first and not batches  # The first run has no clock time to show.
         enabled = [m for m in MODELS if state.on(m)]
         blind = self._blind_days(ratings, reveals)
         recent = (local.date() - timedelta(days=scores.HOLD_DAYS)).isoformat()
@@ -630,8 +686,8 @@ class Engine:
             private_days=self.db.execute("SELECT count(DISTINCT b.day) FROM batches b JOIN jobs j ON j.batch=b.id "
                                          "WHERE b.shadow=1 AND j.status IN('valid','invalid')").fetchone()[0],
             private_goal=PRIVATE_DAYS, weekly=rules.weekly and not rules.shadow if known else None,
-            next=utc_iso(upcoming) if known else None, month=month,
-            waiting=facts.UNAVAILABLE[self.waiting[1]] if self.waiting else None,
+            next=utc_iso(upcoming) if known and not armed else None, month=month,
+            waiting=WAITING[self.waiting[1]] if self.waiting else FIRST_RUN if armed else None,
             limit=str(rules.limit) if rules.limit else None, committed=str(self.committed(month)),
             models={m: self._account(rules, m, month, since) for m in MODELS},
             days=[dict(day=b["day"], frozen=b["sheet"] is not None, shadow=bool(b["shadow"]),
