@@ -12,6 +12,12 @@ The countdown follows the market close time. The chart shows the Bitcoin index (
 
 While visible, the tile requests `GET /api/current-round` once a second. It reads the collector’s in-memory feed, using `since_ms` to include recent updates and late prices after the initial history. Missing seconds break the chart line. The tile clears old quotes and switches to the next market automatically. It never places an order.
 
+## Automatic paper research
+
+Open **Research** on the signed-in practice dashboard (`/#research`). The networkless worker runs with the browser closed. It screens recording quality, searches portfolios, fixes a challenger and compares it with a fixed seven-contract settlement recipe and idle cash. No setup or manual Fair Test slot is required. The first briefing can show a backlog while the service reads old rounds. An em dash means unknown. A weak or incomplete study can end without any demonstrated advantage.
+
+These are local statistical tests with no AI API charges. There is no real account connection or automatic promotion. See the [research protocol and operations guide](PAPER_RESEARCH.md) for execution assumptions, timing, cash scenarios, limits and recovery.
+
 ## Fair tests and shared practice wallet
 
 Open **Practice recipes** to sort the existing accounts by recent dollars, total profit, drop, fees per completed trade, activity or name. The time filters use market closes through the last 15-minute boundary. The new column covers the selected period. The other columns still show lifetime results. A short history can look better than a longer one.
@@ -145,7 +151,7 @@ python -m kalshi_btc_lab.cli friction-report
 
 ```bash
 # Create directories writable by UID 1000 before first launch
-mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox}
+mkdir -p "${KALSHI_DATA_ROOT:-./var/data}"/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,discovery/report}
 # Build and run in background
 docker compose -p kalshi-btc-lab build
 docker compose -p kalshi-btc-lab up -d

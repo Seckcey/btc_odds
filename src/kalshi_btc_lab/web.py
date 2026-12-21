@@ -180,6 +180,7 @@ DASHBOARD_HTML = (
 <link rel="stylesheet" href="/static/round.css">
 <link rel="stylesheet" href="/static/maker.css">
 <link rel="stylesheet" href="/static/lab.css">
+<link rel="stylesheet" href="/static/research.css">
 </head>
 <body>
 <header class="hero-header">
@@ -212,6 +213,7 @@ DASHBOARD_HTML = (
   <a href="#today">Current round</a>
   <a href="#recipes">Practice recipes</a>
   <a href="#lab">Fair tests</a>
+  <a href="#research">Research</a>
   <a href="#maker-test">Fee test</a>
   <a href="#history">Past results</a>
   <a href="#details">More details</a>
@@ -269,6 +271,12 @@ DASHBOARD_HTML = (
 </section>
 
 """ + LAB_PAGE + """
+<section id="research" class="glance-section" aria-labelledby="research-title" hidden>
+  <span class="lab-kicker">PAPER ONLY · AUTOMATIC RESEARCH</span>
+  <h2 id="research-title">Daily briefing</h2>
+  <p id="research-status" role="status">Waiting for the first report…</p>
+  <div id="research-body"></div>
+</section>
 <section id="maker-test" class="glance-section card" aria-labelledby="maker-title" hidden></section>
 
 <section id="history" class="glance-section" aria-labelledby="past-title" hidden>
@@ -431,6 +439,7 @@ DASHBOARD_HTML = (
 <script src="/static/lab_stats.js" defer></script>
 <script src="/static/lab_compare.js" defer></script>
 <script src="/static/lab.js" defer></script>
+<script src="/static/research.js" defer></script>
 <script src="/static/maker.js" defer></script>
 <script src="/static/round.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
@@ -1085,6 +1094,15 @@ def create_app(
         except OSError:
             return jsonify(error="The lab is unavailable. Check the test list before retrying."), 503
         return jsonify(plan), 202
+
+    @app.get("/api/practice/research")
+    def research_brief() -> Response:
+        # No DB access, submitted paths, raw data or write controls.
+        try:
+            data = (config.data_dir / "discovery" / "brief.json").read_bytes()
+        except OSError:
+            return jsonify(error="Waiting for the research report."), 503
+        return Response(data, mimetype="application/json")
 
     @app.get("/api/practice/maker")
     def maker_results() -> Response:
