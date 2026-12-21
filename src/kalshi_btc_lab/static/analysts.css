@@ -1,17 +1,18 @@
-/* Owner-only analyst view. Shares the lab tables, metrics and callouts. */
+/* Owner-only analyst view and Settings. Shares the lab tables, metrics and callouts. */
 #research-views { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 4px 16px; }
-#research-views button, #analysts :is(button, select) {
+#research-views button, :is(#analysts, #settings) :is(button, select) {
   font: inherit; font-size: .94rem; min-height: 44px; max-width: 100%; padding: 9px 14px; border-radius: 8px;
   color: var(--text); background: var(--panel-elev); border: 1px solid var(--border); color-scheme: dark;
 }
-#research-views button, #analysts button { cursor: pointer; font-weight: 650; }
-#research-views button[aria-pressed=true], #analysts .analysts-switch[aria-checked=true] { background: var(--accent); color: var(--bg); }
-#analysts button:disabled { opacity: .6; cursor: default; }
-:is(#research-views, #analysts) button:enabled:hover, #analysts select:hover { border-color: var(--accent); }
-:is(#research-views, #analysts) :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+#research-views button, :is(#analysts, #settings) button { cursor: pointer; font-weight: 650; }
+#research-views button[aria-pressed=true], :is(#analysts, #settings) .analysts-switch[aria-checked=true] { background: var(--accent); color: var(--bg); }
+:is(#analysts, #settings) button:disabled { opacity: .6; cursor: default; }
+:is(#research-views, #analysts, #settings) button:enabled:hover, #analysts select:hover { border-color: var(--accent); }
+:is(#research-views, #analysts, #settings) :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+#analysts-controls .card { margin-block: 16px; }
 #analysts-status { padding-inline-start: 12px; border-inline-start: 3px solid var(--accent); }
 #analysts-error:empty { display: none; }
-#research #analysts-error { color: #ffa49a; }
+:is(#research, #settings) #analysts-error { color: #ffa49a; }
 #analysts :is(h4, ul, p) { margin: 0 0 10px; }
 #analysts h4 { font-size: 1.05rem; line-height: 1.35; }
 #analysts .lab-table + h4, #analysts small + h4, #analysts p + h4 { margin-top: 24px; }
@@ -25,6 +26,7 @@
 #analysts .lab-table tbody td { white-space: normal; }
 #analysts .lab-callout { margin-block: 12px; }
 #analysts .lab-callout > strong { display: block; margin-bottom: 8px; font-size: 1.05rem; }
+#analysts #analysts-pause { margin-bottom: 12px; }
 .analysts-switch { min-width: 68px; }
 .analysts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 14px; margin-block: 14px; }
 .analysts-answer, .analysts-draft, .analysts-blind { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
@@ -36,10 +38,40 @@
 .analysts-score span { flex-basis: 100%; }
 #analysts .analysts-score button { min-width: 44px; padding-inline: 0; }
 .analysts-pill { display: inline-block; margin-bottom: 10px; padding: 3px 10px; font-size: .85rem; border: 1px solid var(--border); border-radius: 999px; }
+
+/* Settings sits outside the lab sections, so it sets everything the shared controls need there. */
+#settings { font-size: 1rem; }
+#settings h2 { margin: 0 0 8px; font-size: 1.6rem; line-height: 1.25; }
+#settings h3 { margin: 0 0 14px; font-size: 1.15rem; line-height: 1.35; }
+#settings p { max-width: 80ch; margin: 0 0 12px; line-height: 1.6; color: #cbd8ea; }
+#settings small { display: block; margin-top: 3px; font-size: .85rem; line-height: 1.45; color: var(--muted); }
+#settings .card { padding: 20px; }
+#settings #analysts-pause { margin-bottom: 14px; }
+#settings .lab-table { margin-block: 16px; overflow-x: auto; }
+#settings .lab-table table { min-width: 0; font-family: var(--sans); font-size: .94rem; }
+#settings .lab-table :is(th, td) { padding: 12px 10px; text-align: left; vertical-align: top; white-space: normal; }
+#settings .lab-table tbody th { color: var(--text); font-weight: 650; }
+#settings .lab-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; margin-block: 16px; }
+#settings .lab-metrics > div { min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-elev); }
+#settings .lab-metrics :is(span, strong) { display: block; }
+#settings .lab-metrics span { color: var(--muted); }
+#settings .lab-metrics strong { margin-block: 4px; font-size: 1.3rem; line-height: 1.3; }
 @media (max-width: 920px) {
   #analysts .lab-table tbody td > :is(span, button) { margin-inline-start: auto; }
+  #settings .lab-table :is(table, tbody, tr, tbody th) { display: block; width: 100%; }
+  #settings .lab-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #settings .lab-table tbody tr { padding-block: 14px; border-bottom: 1px solid var(--border); }
+  #settings .lab-table tbody th { padding: 0 0 8px; border: 0; font-size: 1.05rem; }
+  #settings .lab-table tbody td {
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 2px 12px; align-items: center;
+    width: 100%; padding: 6px 0; border: 0; text-align: right; overflow-wrap: anywhere;
+  }
+  #settings .lab-table tbody td::before { content: attr(data-label); color: var(--muted); font-weight: 400; text-align: left; }
+  #settings .lab-table tbody td > * { grid-column: 2; margin: 0; }
+  #settings .lab-table tbody td > button { justify-self: end; }
 }
 @media (max-width: 560px) {
   #research-views { display: grid; grid-template-columns: 1fr 1fr; }
   #analysts-pause { width: 100%; }
+  #settings .card { padding: 16px; }
 }

@@ -1,14 +1,21 @@
-"""Signed-in browser fixture for the analyst view. Loopback only, with mock providers and synthetic facts."""
+"""Signed-in browser fixture for the analyst view and Settings. Loopback only, with mock providers and synthetic facts.
+
+A second port serves an empty demo with sign-in off, where neither may appear.
+"""
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import threading
 import time
+
+from werkzeug.serving import make_server
 
 from test_analysts import ASTRA, CARBON, FABLE, OPUS, START, Lab, good, one_idea, signed_app
 
 PORT = 8108
+DEMO_PORT = 8109
 DAYS = 12
 
 
@@ -49,13 +56,26 @@ def simulate(folder, ready, stop):
     lab.engine.close()
 
 
+def demo(folder, ready):
+    # Like the worker, this store stays on the thread that opened it.
+    store, app = signed_app(SimpleNamespace(data=folder), auth=False)
+    with closing(store):
+        ready.server = make_server("127.0.0.1", DEMO_PORT, app)
+        ready.set()
+        ready.server.serve_forever()
+
+
 def main():
     with TemporaryDirectory() as folder:
-        ready, stop = threading.Event(), threading.Event()
+        ready, stop, open_demo = threading.Event(), threading.Event(), threading.Event()
         worker = threading.Thread(target=simulate, args=(Path(folder), ready, stop), daemon=True)
         worker.start()
         if not ready.wait(60):
             raise SystemExit("The synthetic worker did not start")
+        visitor = threading.Thread(target=demo, args=(Path(folder) / "demo", open_demo), daemon=True)
+        visitor.start()
+        if not open_demo.wait(30):
+            raise SystemExit("The demo without sign-in did not start")
         store, app = signed_app(ready.lab)
         try:
             with closing(store):
@@ -63,7 +83,9 @@ def main():
                 app.run(host="127.0.0.1", port=PORT, debug=False, use_reloader=False, threaded=False)
         finally:
             stop.set()
+            open_demo.server.shutdown()
             worker.join(5)
+            visitor.join(5)
 
 
 if __name__ == "__main__":
