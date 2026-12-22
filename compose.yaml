@@ -241,10 +241,7 @@ services:
 
   # The five Paper pages. Reads published reports only: no Kalshi key and no way into the recorder's database.
   site:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: kalshi-btc-lab:site-1
+    image: kalshi-btc-lab:0.1.0
     command: ["python", "-m", "kalshi_btc_lab.cli", "site"]
     ports:
       - "${KALSHI_SITE_BIND_ADDR:-127.0.0.1:14416}:8000"
@@ -298,10 +295,7 @@ services:
 
   # Your own recipe tests, and the current game shown on the pages. Reads the recorder's files and never writes to them.
   recipe-tests:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: kalshi-btc-lab:recipe-tests-1
+    image: kalshi-btc-lab:0.1.0
     command: ["python", "-m", "kalshi_btc_lab.recipe_tests.worker"]
     network_mode: none
     restart: unless-stopped

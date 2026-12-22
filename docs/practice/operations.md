@@ -7,9 +7,10 @@ This guide uses the **independent** workspace and `pc` function from the launch 
 ## Where the information goes
 
 1. The collector discovers the current `KXBTC15M` market. It records public REST responses and, when configured and available, authenticated market-data WebSocket receipts. A receipt records **when the collector learned a fact**. A message can arrive after its exchange timestamp.
-2. The collector keeps the operational database, the original event tape, analytical exports and its own historical paper engine. The server in the same container answers the browser. The separate Practice readers consume mounted inputs and save their own simulations. They do not submit exchange orders.
+2. The collector keeps the operational database, the original event tape, analytical exports and its own historical paper engine. The `site` service answers the browser. The recorder keeps the old pages as a way back. The separate Practice readers consume mounted inputs and save their own simulations. They do not submit exchange orders.
 3. Quiet and Comparisons independently follow the same observations. Maker pairs its reconstructions to comparison activity. Fair tests use a frozen plan and separate ledger. Discovery replays sealed rounds, records exclusions and publishes one aggregate briefing. A submitted plan does not replace the automatic study.
 4. Favorites judges each new game live at five minutes before the close and replays older recorded games in a low-priority process. It has two ledgers of its own and reads only the receipts and the market state.
+5. Recipe tests plays your own tests on the same receipts, each with its own wallet. It also publishes the current game and the comparison totals for the pages. The website reads those files and writes only its sign-in database, two request folders and the analyst switches.
 5. The optional analyst process reads the statistical briefing and the owner's saved controls. It alone receives hosted AI configuration. Its API requests can cost real money. The dashboard reads published reports and writes local settings and reviews. An analyst's text cannot change the mechanisms above.
 
 ```mermaid
@@ -57,6 +58,8 @@ The values below come from the [root manifest](../../compose.yaml). Memory, CPU 
 | `maker` | Fee experiment, network disabled | 384m / 0.60 / 64 | `maker/report/results.json` age < 90 s |
 | `discovery` | Background statistical research, network disabled | 768m / 0.50 / 48 | `discovery/report/brief.json` age < 100 s |
 | `favorites` | Five-Minute Favorites live test and history replay, network disabled | 768m / 0.75 / 48 | `favorites/report/forward.json` age < 45 s |
+| `recipe-tests` | Your recipe tests, the current game and comparison totals, network disabled, low CPU priority | 512m / 0.75 / 48 | `recipe-tests/report/status.json` age < 45 s |
+| `site` | The five Paper pages. No Kalshi key and no recorder database. Low CPU priority. | 384m / 0.50 / 48 | HTTP `/healthz` on internal port 8000 |
 | `analysts` | Optional `analysts` profile, dedicated egress network, no published port | 384m / 0.25 / 48 | `analysts/worker/report/index.json` age < 100 s |
 
 Health probes check the service or file modification time. A healthy worker can be publishing “waiting” while it lacks useful data. Confirm the **contents** of reports, not just the container color. The public reverse proxy is a separate service. An offline rehearsal needs neither that proxy nor the analyst profile.
@@ -124,6 +127,9 @@ All first-column paths below are relative to **`$RUN/data` on the host**. The sa
 | `lab/` and `lab/report/` | Worker lock, one `<id>.sqlite3` per test, `status.json`, `recent.json`, then `<id>/plan.json`, `scores.json`, per-recipe and per-slot JSON histories under the report directory. |
 | `discovery/` | `research.db` with `cohorts` and `rounds`, `worker.lock`, optional operator `PAUSE` and `report/brief.json`. The container writes under `/research`. The [coverage report](quote-coverage.md) lives alongside the briefing in `report/rounds.json`. |
 | `favorites/` | `forward.db` and `history.db`, one ledger per experiment with `meta`, `games` and `entries`. Two lock files and an optional operator `PAUSE`. `report/` holds `forward.json`, `history.json` and one file per wallet in `forward/` and `history/`. The container writes under `/favorites`. The dashboard sees only the report at `/data/favorites`. |
+| `recipe-tests/inbox/` | One `<id>.json` for each requested test and `<id>.stop` for each stop. The website writes them. |
+| `recipe-tests/` and `recipe-tests/report/` | One `<id>.sqlite3` wallet per test, then `status.json`, `game.json`, `compare.json` and a folder of results per test. |
+| `site/sign-in.sqlite3` | The website's own sessions and lockouts. Private. Losing it only signs people out. |
 | `analysts/control/control.db` | The web server commits `changes`, `ratings`, `reveals` and `reviews`. The optional worker reads the controls at `/control`. |
 | `analysts/worker/` | `state/analysts.db` contains `meta`, `batches`, `jobs`, `attempts` and `proposals`. `report/index.json` and `report/day-YYYY-MM-DD.json` expose a bounded view. The writer retains a lock. The index lists at most 90 daily batches and 100 queued ideas. |
 
@@ -136,6 +142,31 @@ The collector's `/data/research` is a **separate read-only import** from `$RUN/r
 - The [exporter](../../src/kalshi_btc_lab/analytics.py) uses a six-hour hot window for BRTI. The receipt store uses a 12-hour hot window for trade deduplication. These are internal retention thresholds, not instructions to delete old partitions. Tape and exports may hold evidence absent from the hot store.
 - The [reader health tables](../../src/kalshi_btc_lab/practice_health.py) include `rounds`, `missed` and `changed_signal`. A missed or interrupted round is evidence about coverage. Preserve it even when excluded from a comparison.
 - Preserve locked study definitions, version hashes, outcomes, input quality and unsuccessful hypotheses. Never remove a lock or clear a stale result as a substitute for identifying its owner and failure mode.
+
+## The server helper
+
+The server's `kalshi-lab` command is [this file](../../deploy/proxmox-vm/kalshi-lab). It never builds, downloads or updates anything.
+
+| Command | What it does |
+|---|---|
+| `kalshi-lab status`, `kalshi-lab logs site` | Look only |
+| `kalshi-lab start\|stop\|restart` with `site`, `recipe-tests`, `analysts` or `caddy` | Touches only the names you give |
+| `kalshi-lab reset-password` | Saves the new sign-in for the website and the recorder, then restarts only the website |
+| Anything on `collector`, `set-kalshi-key`, `replay` | Refuses until you stop Apex Live and add `--live-is-stopped` |
+| Anything on a study (`quiet`, `comparisons`, `maker`, `lab`, `favorites`, `discovery`) | Refuses. A restart could move it to another version and end its study. |
+| `kalshi-lab update` | Refuses. Follow the release steps. |
+
+`analysts` starts only when `/srv/kalshi-btc-lab/images.yaml` pins its exact image. That file is a normal Compose file and can pin any service.
+
+After a password reset the recorder still has the old sign-in until its next restart. That matters only if you go back to the old pages.
+
+## Going back to the old pages
+
+1. Stop the analyst worker. It stays off until its version matches the pages.
+2. Put back the saved Caddy file by writing into the existing file, not by replacing it. Validate it, then reload Caddy.
+3. Check the sign-in page, then stop `site` and `recipe-tests`.
+
+The recorder, the studies and every ledger stay as they are. Recipe tests keep their files. A test marks the games it missed as not counted when it starts again.
 
 ## Routine checks and recovery
 
@@ -237,7 +268,7 @@ A database check verifies structure. Also compare the last study and Fair test I
 
 ### Start again safely
 
-- **Resume the original** after a successful backup with `pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites`. Restore the optional worker separately only if it was intended to run and its current cost history is intact. Check freshness and newly sealed observations before using the interval.
+- **Resume the original** after a successful backup with `pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites recipe-tests site`. Restore the optional worker separately only if it was intended to run and its current cost history is intact. Check freshness and newly sealed observations before using the interval.
 - **Exercise the restore** using another isolated workspace pinned to the archived source and image. Point its data root to the verified copy only. Use fresh, private owner access and the offline overlay. Retain that project's own names and paths. Leave analyst egress off. Do not run the tutorial's mutating smoke plan against restored history. Confirm the same records through read-only views. Stop the verifier before considering a cutover.
 - **Recover a failed host** by keeping the prior writer offline and preserving its files. Reconcile any events, reviews, orders, charges or outstanding reservations newer than the backup. A restored spending ledger can understate current usage and a stale worker may repeat requests. When reconciled, bind the verified data to one replacement project with its own approved credentials. Restore network access only for the intended collection and analyst services.
 - **Retire a temporary project** with `pc --profile analysts down` after recording evidence. This removes that project's containers and networks. It preserves bind-mounted data and local images. Verify by project label. Never prune the host to retire an instance.

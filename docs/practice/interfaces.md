@@ -2,7 +2,7 @@
 
 [Handbook](README.md) · [Launch](launch.md) · [Service and storage reference](operations.md)
 
-These contracts belong to Practice. The dashboard is served at the root of its own origin. A fragment such as `#settings` goes to browser navigation. It is never an HTTP API path. The [CLI](../../src/kalshi_btc_lab/cli.py), [configuration parser](../../src/kalshi_btc_lab/config.py), [dashboard routes](../../src/kalshi_btc_lab/web.py) and [owner routes](../../src/kalshi_btc_lab/analysts/routes.py) are the authoritative interfaces at the checked-out revision.
+These contracts belong to Practice. Two programs answer browsers. **`site`** serves the five Paper pages. The **recorder** (`collector`) keeps the old pages until they are deleted. [What moved where](#the-paper-site) lists every address. The [CLI](../../src/kalshi_btc_lab/cli.py), [configuration parser](../../src/kalshi_btc_lab/config.py), [dashboard routes](../../src/kalshi_btc_lab/web.py) and [owner routes](../../src/kalshi_btc_lab/analysts/routes.py) are the authoritative interfaces at the checked-out revision.
 
 ## Three places for configuration
 
@@ -18,6 +18,7 @@ These contracts belong to Practice. The dashboard is served at the root of its o
 | `KALSHI_RESEARCH_ROOT` | `./research` | Read-only historical package root. Use an empty directory for a new study. |
 | `KALSHI_ENV_FILE` | `./.env` | Optional collector environment file. An absent file does not satisfy sign-in requirements. |
 | `KALSHI_BIND_ADDR` | `127.0.0.1:14415` | Host address and port forwarded to container port 8000. Offline overlay removes the mapping. |
+| `KALSHI_SITE_BIND_ADDR` | `127.0.0.1:14416` | Host address and port for the Paper site. |
 | `KALSHI_ANALYST_SETUP` | `/srv/kalshi-btc-lab/analyst-setup` | Private worker setup directory. Always override on an independent instance. |
 
 The launch guide also defines `RUN`, `PROJECT` and `PAPER_IMAGE` for its own shell functions. They are operator conventions. The application has no settings for changing market family or execution authority.
@@ -67,6 +68,7 @@ Use Python 3.12 with [locked dependencies](../../requirements.lock.txt) and `PYT
 | `friction-report [--contracts 100]` | Prints example all-in costs and the minimum grid bids for a 3% net target. No market feed needed. |
 | `hash-password [--stdin]` | Generates a scrypt password hash. Interactive mode asks twice with input hidden. Minimum 12 characters. Treat the hash as sensitive. |
 | `generate-secret` | Generates a session secret. Redirect it straight to restricted configuration. |
+| `site` | Serves the Paper pages. Opens its own sign-in database under `DATA_DIR/site` and reads published reports. Exits if the settings contain a Kalshi key. |
 | `run-replay` | Recomputes recorded Level 2 results using the main store and raw folder. Writes analytical caches. |
 | `walk-forward-study` | Recomputes the historical chronological calibration, validation and holdout study. Writes caches. |
 | `ws-replay` | Reads a snapshot's market database and receipt-ordered WebSocket archive. Writes JSON to stdout or an explicit separate output. This is an offline analysis path. |
@@ -93,9 +95,58 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   --latency-ms 250 --depth-haircut 1.0 --eval-interval-ms 250 --output /output/replay.json
 ```
 
-The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `feed_quality`, `favorites.worker` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
+The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `recipe_tests.worker`, `feed_quality`, `favorites.worker` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
+
+## The Paper site
+
+The [site](../../src/kalshi_btc_lab/site/app.py) has its own sign-in database and session secret. It uses the same username and password hash, the same lockout and the same protections as the recorder's pages. Every page and API needs the owner's session except `/login`, `/healthz` and the site's own style, script, font and icon files. Pages answer 302 to sign-in and APIs answer 401.
+
+| Method and address | What it does |
+|---|---|
+| GET `/`, `/tests/new`, `/tests/<id>` | My tests, the new test form (`?from=<id>` copies a test, `?recipe=<key>` picks a recipe) and one test (`?page=2` for older games) |
+| GET `/compare`, `/compare/recipes/<key>` | Ranked recipes. `period` is `day`, `week` or `all`. `group` picks the list. |
+| GET `/compare/fair` | Fair tests. `run` picks a saved one, `period` the window and `detail` a recipe. |
+| GET `/compare/favorites`, `/compare/favorites/<forward\|history>/<key>` | Five-minute favorites. `games=old` shows the recorded games. |
+| GET `/compare/wait`, `/games`, `/games/<ticker>`, `/research`, `/settings`, `/round` | The other pages |
+| GET `/api/game?since=<ms>&test=<id>` | The current game, prices newer than `since`, and what tests bought. Prices older than 5 seconds are left out. |
+| POST `/api/tests/preview` | Checks a setup and returns the cost, win and loss. Saves nothing. |
+| POST `/api/tests` | Starts a test. Returns 202 with its address. |
+| POST `/api/tests/<id>/stop` | Stops it after the current game. Returns 202 with the end time. |
+| POST `/look` | Saves light or dark in a cookie |
+| GET `/healthz` | `{"ok":true}` when the website and its sign-in database work. It says nothing about the recorder. |
+
+A test request holds `id` (24 lowercase hex characters you choose, so sending it twice makes one test), `slots`, `cap` and `days`:
+
+```json
+{
+  "id": "0123456789abcdef01234567",
+  "slots": [{"key": "settle", "cash": "100.00", "size": 5}],
+  "cap": "6.00",
+  "days": 7
+}
+```
+
+Use one to four slots, whole sizes from 1 to 100, and 1, 7 or 30 days. `cap` may be `null`. Starting and stopping need the `X-Practice-CSRF` header with the token from the signed-in page. A 400 names the wrong `field`. A 409 means three tests are running or the test service is offline. A 503 means it could not be saved, so check My tests before you try again.
+
+### Where each old address went
+
+| Old address in the recorder | On the new site |
+|---|---|
+| `/`, with `#today` to `#settings` | `/`. The page reads the part after `#` and [opens the new page](dashboard.md#where-the-old-pages-went). |
+| `/round` | Same address, new design |
+| `/login`, `/logout`, `/healthz` | Same. `/healthz` reports only the website. |
+| `/api/practice`, `/api/practice/comparisons`, `/api/practice/maker` | Same |
+| `/api/practice/lab/…` and `POST /api/practice/lab` | Same |
+| `/api/practice/research`, `/api/practice/research/rounds` | Same |
+| `/api/practice/favorites/…` | Same |
+| `/api/practice/analysts/…` | Same |
+| `/api/current-round` | `/api/game` |
+| `/api/status` | `/settings`, System check. Raw fields stay in the recorder. |
+| `/api/coverage-audit`, `/api/observations`, `/api/replay-summary`, `/api/walk-forward` | Recorder only. No page uses them. |
 
 ## Authentication and HTTP reads
+
+This section describes the recorder's own pages. The `/api/practice` addresses work the same way on the new site.
 
 [Sign-in code](../../src/kalshi_btc_lab/auth.py) uses a username, scrypt hash, a keyed digest of session tokens and a per-session CSRF token. Eight failed attempts in a 900-second IP window can trigger throttling. Fix proxy trust if unrelated users appear to share an address. Do not edit login tables to bypass a lockout.
 
@@ -115,7 +166,7 @@ The worker entry points run as Python modules under `kalshi_btc_lab`. Compose su
 | `/api/practice/maker` | Pair summaries and queue sensitivity. Missing output becomes an empty offline response. |
 | `/api/practice/research` | Atomic statistical briefing. Missing file returns 503. Read only. |
 | `/api/practice/research/rounds` | [Quote coverage](quote-coverage.md) for closed games. Read-only summary with one entry per failed round. No parameters, raw price frames, account results or changes to the study. |
-| `/api/practice/favorites` | [Five-Minute Favorites](dashboard.md#five-minute-favorites--favorites). `history` and `forward` are separate objects with `online`, `state`, `coverage` and 20 `recipes`. Either is null before its first report or when its file is damaged. Also returns `protocol`, `reasons` and the display threshold `minimum`. |
+| `/api/practice/favorites` | [Five-Minute Favorites](dashboard.md#five-minute-favorites). `history` and `forward` are separate objects with `online`, `state`, `coverage` and 20 `recipes`. Either is null before its first report or when its file is damaged. Also returns `protocol`, `reasons` and the display threshold `minimum`. |
 | `/api/practice/favorites/<history\|forward>/<recipe>` | Balance line and the newest 200 opportunities for a key such as `gap200_pct25`. An unknown experiment or key returns 404. A missing report returns 503. |
 | `/api/practice/favorites/evidence` | Plain text [evidence pack](analysts.md#evaluate-five-minute-favorites) with aggregates from both experiments. Contacts no provider. Returns 503 before any report exists. |
 | `/api/practice/lab/status` | Current run ID, saved runs, rules hash, catalog, closure state and current balances/reservations when a plan exists |

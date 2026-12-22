@@ -2,7 +2,8 @@
 
     python tests/site_load.py record DATA [MESSAGES]     Write prices like the recorder does. Never stops by itself.
     python tests/site_load.py recorder DATA [MESSAGES]   The same, and serve the old pages like the recorder does today.
-    python tests/site_load.py ask DATA                   Start three four-slot recipe tests and one Fair test.
+    python tests/site_load.py fair DATA                  Start a Fair test at the next game.
+    python tests/site_load.py ask DATA                   Start three four-slot recipe tests at the next game.
     python tests/site_load.py watch DATA MARKET GAMES    Measure the next whole games and print one line for each.
     python tests/site_load.py visit ADDRESS PEOPLE       Keep opening pages. Signs in as the sample user.
 """
@@ -131,6 +132,9 @@ def ask(data):
     for i, keys in enumerate(MIXES):
         made = rules.request_start(folder / "inbox", folder / "report", f"{i + 1:x}" * 24, dict(slots=[dict(key=k, cash="250", size=5) for k in keys], cap="20", days=1))
         print("Recipe test starts", made["start"])
+
+
+def ask_fair(data):
     fair = lab_plan.request_test(data / "lab/inbox", data / "lab/report", dict(
         budget="100.00", size=5, cap="12.00", days=1, baseline="goal_3", challenger="settle", slots=[dict(key=k, cash="25.00", size=3) for k in MIXES[0]]))
     print("Fair test starts", fair["start"])
@@ -204,6 +208,8 @@ if __name__ == "__main__":
         recorder(Path(first), *map(int, rest))
     elif what == "ask":
         ask(Path(first))
+    elif what == "fair":
+        ask_fair(Path(first))
     elif what == "watch":
         watch(Path(first), Path(rest[0]), int(rest[1]))
     else:

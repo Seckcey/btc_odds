@@ -41,6 +41,7 @@ Use a trusted, prebuilt Linux browser image with Node, the `playwright` module o
 
 - `analysts_preview.py` uses ports 8108 and 8109 for an authenticated owner and a sign-in-disabled demonstration. It supplies fake providers, briefings, Settings and rating cases.
 - `lab_preview.py` serves the lab, research and favorites scripts at 8107. The fee test has its own `maker_preview.py` on 8107. Use separate namespaces or run them one at a time.
+- `site_demo.py` runs the whole new site at 8110 with the real recipe tests, website and analyst worker on invented prices. Sign in as `tester` with `sample-only-password`. `site_browser.cjs` checks it. See [the Paper site](#check-the-paper-site).
 - Each fixture is removed by its own container ID. A failure should leave the earlier research instance unchanged. The Bash block uses `set -euo pipefail` from the launch instructions.
 
 ```bash
@@ -81,6 +82,43 @@ done
 preview_check maker chromium
 ```
 
+### Check the Paper site
+
+This opens every page in both browsers, sizes and looks. Then it does what a first-time visitor would: follow an old bookmark, start and cancel a test by keyboard, read a result, find a failed game, flip an analyst switch and open a saved Fair test. Pictures land in the output folder.
+
+```bash
+# step: site
+cd "$RUN"
+site_check() (
+  set -euo pipefail
+  local name="$PROJECT-qa-site" cid out
+  out=$(mktemp -d "$RUN/site-XXXXXXXX")
+  cid=$(docker run -d --network none --read-only --tmpfs /tmp:rw,nosuid,size=1g \
+    --name "$name" --memory 1500m --cpus 2 --pids-limit 128 -e PYTHONPATH=/app/src:/app/tests:/app \
+    "$PAPER_IMAGE" python -u tests/site_demo.py /tmp/demo)
+  trap 'docker container rm -f "$cid" >/dev/null' EXIT
+  for n in $(seq 1 120); do
+    docker logs "$cid" 2>&1 | grep -q 'Serving the Paper' && break
+    test "$n" -lt 120 || exit 1
+    sleep 1
+  done
+  look() {
+    docker run --rm --network "container:$cid" --shm-size 512m --memory 1800m --cpus 2 --pids-limit 320 \
+      -v "$RUN/app/tests:/tests:ro" -v "$out:/out" --entrypoint node "$BROWSER_IMAGE" /tests/site_browser.cjs "$@"
+  }
+  for engine in chromium webkit; do
+    for size in desktop phone; do
+      look "$engine" pages "$size" light
+      look "$engine" pages "$size" dark
+      look "$engine" tasks "$size"
+    done
+  done
+)
+site_check
+```
+
+`site_load.py` checks the load. It plays a made-up game as big as a real busy one, about 605,000 price messages, at real speed. Compare the quote age and pauses with and without `recipe-tests`, `site` and visitors. Run it only on an isolated host.
+
 For a manual check, verify sign-in, Settings, pause/resume and an individual saved selection, stale-window behavior, the Research view, no disclosure before rating, a Fair test start/finish and Fee test layout. Exercise only disposable data. Record browser versions, viewport, unexpected console messages and observed failures separately. A mobile-width screenshot does not establish keyboard or screen-reader behavior.
 
 ## Where to change or investigate behavior
@@ -103,7 +141,10 @@ Paths in this table are relative to [the Practice package](../../src/kalshi_btc_
 | Five-Minute Favorites rules, wallets, replay, live test, reports and page | [favorites/](../../src/kalshi_btc_lab/favorites/) contains `recipes`, `rules`, `source`, `execution`, `ledger`, `history`, `forward`, `worker`, `report`, `api`, `evidence` and `page`, with [favorites.js](../../src/kalshi_btc_lab/static/favorites.js). `rules` also freezes shared broker, fee, order book and reader code | `favorites`, `favorites_worker`, `favorites_page`, Favorites browser fixture |
 | Analyst setup, provider calls, costs and scheduling | [analysts/](../../src/kalshi_btc_lab/analysts/) contains `catalog`, `provision`, `providers`, `engine` and `worker`. The [interactive wizard](../../deploy/proxmox-vm/analyst_setup.py) targets the dedicated public host. | `analysts_activation`, `analysts` |
 | AI input restrictions, proposals, blind feedback and controls | `analysts/facts.py`, `findings.py`, `ideas.py`, `scores.py`, `control.py`, `routes.py` and `page.py` in the same package | `analysts_rules`, `analysts_publisher`, `analysts` |
-| HTTP, sessions and page rendering | [web.py](../../src/kalshi_btc_lab/web.py), `auth.py`, `round_view.py` and [static assets](../../src/kalshi_btc_lab/static/) | `auth_and_security`, `round_view`, `importer_and_api`, browser fixtures |
+| The five Paper pages, their words, numbers and buttons | [site/](../../src/kalshi_btc_lab/site/) contains `app`, `data`, `views`, `words`, `plain` and `serve`. Shared addresses are in `practice_api.py` and `http_common.py`. | `site`, Paper site browser check |
+| Your own recipe tests, the current game and comparison totals | [recipe_tests/](../../src/kalshi_btc_lab/recipe_tests/) contains `plan`, `engine`, `game`, `worker` and `compare` | `recipe_tests`, `recipe_reports`, `live_match`, `beside_fair_test` |
+| The server's `kalshi-lab` command | [kalshi-lab](../../deploy/proxmox-vm/kalshi-lab) | `server_helper` |
+| The recorder's old pages | [web.py](../../src/kalshi_btc_lab/web.py), `auth.py`, `round_view.py` and [static assets](../../src/kalshi_btc_lab/static/) | `auth_and_security`, `round_view`, `importer_and_api`, browser fixtures |
 
 ### Maintaining a reproducible history
 
