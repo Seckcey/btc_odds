@@ -46,7 +46,9 @@ function measure() {
     const context = await browser.newContext({viewport: phone ? {width: 390, height: 844} : {width: 1280, height: 860}, timezoneId: "America/Los_Angeles"});
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(15000);
-    page.on("pageerror", e => errors.push(e.message));
+    // WebKit reports a page's own request as this error when the test leaves the page before the answer arrives.
+    const left = e => engine === "webkit" && e.message.startsWith("/" + new URL(site).host + "/api/") && e.message.endsWith("due to access control checks.");
+    page.on("pageerror", e => { if (!left(e)) errors.push(e.message); });
     // The task check sends one wrong size on purpose, and the browser notes that answer as an error.
     const meant = m => part === "tasks" && /status of 400/.test(m.text()) && /\/api\/tests(\/preview)?$/.test(m.location().url);
     page.on("console", m => m.type() === "error" && !meant(m) && !(taking && /^Refused to apply a stylesheet/.test(m.text())) && errors.push(m.text()));

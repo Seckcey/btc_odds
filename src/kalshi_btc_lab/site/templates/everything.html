@@ -16,7 +16,7 @@
 {% if not rows %}{{ bits.missing('No accounts have reported yet.') }}
 {% else %}
 {% for t in trouble %}<p class="alert">{% if t.at %}{{ t.title }} stopped updating {{ t.at|ago }}. These are their last saved numbers.{% else %}{{ t.title }} have not reported yet, so they are not in the list.{% endif %}</p>{% endfor %}
-{% if missing %}<p class="alert">{{ missing|length|count('recipe') }} could not be read and {{ 'is' if missing|length == 1 else 'are' }} not in the list{% if missing|length <= 5 %}: {{ missing|join('; ') }}{% endif %}.</p>{% if missing|length > 5 %}<details><summary>Show which</summary><p>{{ missing|join('; ') }}.</p></details>{% endif %}{% endif %}
+{% if missing %}<p class="alert">{{ missing|length|count('recipe') }} could not be read and {{ 'is' if missing|length == 1 else 'are' }} not in the list{% if missing|length <= 5 %}: {{ missing|join('; ') }}{% endif %}.</p>{% if missing|length > 5 %}<details id="missing-recipes"><summary>Show which</summary><p>{{ missing|join('; ') }}.</p></details>{% endif %}{% endif %}
 <p class="soft">{{ rows|length|count('recipe') }}. They started on different days with different money, so this list never picks a winner. <a href="/compare">Ranking</a> compares the {{ always }} always-on recipes fairly. Return and biggest drop are shares of the starting money. Five-minute favorites count new games only.</p>
 <table class="stack sort">
   <caption class="sr">Every recipe</caption>
