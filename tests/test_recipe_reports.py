@@ -195,14 +195,19 @@ def test_only_games_every_ranked_recipe_could_see(ledgers):
         trade("original", i, 2)
     trade("goal_1", 6, 0, "open", None)  # Unknown for one recipe, so left out for all.
     trade("goal_2", 5, 0, "closed", "unobserved_entry")
+    trade("goal_3", 7, 1)  # Settled in the end, but nobody saw what became of its sale.
+    with closing(sqlite3.connect(root / "trials/trials.sqlite3")) as db, db:
+        db.execute("INSERT INTO paper_orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            "sale", ALL["goal_3"].experiment_id, "goal_37", games[7][0], "yes", "sell", "10", "0", ".9", "cancelled_unobserved",
+            utc_iso(games[7][1]), utc_iso(games[7][1]), utc_iso(games[7][1]), "loss_stop", "{}"))
     observe(root / "quiet/observations.sqlite3", [(games[4][0], 100, 1, 1.0, 0)])
     observe(root / "trials/observations.sqlite3", [(games[3][0], 100, 0, 5.0, 0)])
     result = totals.compare(root, OPEN + timedelta(minutes=15 * 20, seconds=5))
     first = next(x for x in result["lists"] if x["kind"] == "recipes" and x["money"] == 2000)["windows"]["all"]
     rows = {r["key"]: r for r in first["rows"]}
-    # Game 0 opened before the accounts began. 3 and 4 had breaks. 5 and 6 are unknown for someone. Only game 2 is left.
+    # Game 0 opened before the accounts began. 3 and 4 had breaks. 5, 6 and 7 are unknown for someone. Only game 2 is left.
     assert rows["settle"]["trades"] == rows["original"]["trades"] == 1 and D(rows["original"]["net"]) == 2
-    assert first["games"] == 19 and first["counted"] == 15 and first["rows"][0]["key"] == "original"
+    assert first["games"] == 19 and first["counted"] == 14 and rows["goal_3"]["trades"] == 0 and first["rows"][0]["key"] == "original"
     assert sorted((x["kind"], x["money"], len(x["windows"]["all"]["rows"])) for x in result["lists"]) == [
         ("recipes", 100, 5), ("recipes", 2000, 23), ("stress", 2000, 3), ("timing", 100, 4), ("timing", 2000, 3)]
     day = next(x for x in result["lists"] if x["kind"] == "recipes" and x["money"] == 100)["windows"]["day"]

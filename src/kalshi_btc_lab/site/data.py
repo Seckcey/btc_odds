@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from ..time_utils import parse_utc, utc_now
 
 MOST = 60_000_000
+FIRST = "recipe-tests/report/accounts.json"  # A copy, so the site never sees that folder's ledger or prices.
 EASTERN = ZoneInfo("America/New_York")  # Kalshi names each game by its closing time in New York.
 RUN = re.compile(r"[a-f0-9]{24}")
 

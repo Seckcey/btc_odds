@@ -5,7 +5,7 @@ from datetime import timedelta
 from decimal import Decimal as D
 import logging
 
-from ..economics import ONE
+from ..economics import ONE, snap_price_to_grid
 from ..lab_accounts import Copy
 from ..lab_plan import PERIOD, atomic, boundary, read
 from ..lab_results import PENDING, measure
@@ -35,17 +35,45 @@ class Game(TrialRound):
         super().__init__(market, accounts, started_at=started_at)
         self.quotes = Quotes()
         self.restarted = not self.complete
+        self.halted = False
         # Like Live's reader, treat the opening as a gap until the first usable price arrives.
         # A game whose prices start 5 seconds late can never be bought.
         self.interrupted = True
 
+    def halt(self, now):
+        """Kalshi's record of this game changed or closed. Live drops the game here and buys nothing more in it."""
+        self.gap(now)
+        self.gaps = max(1, self.gaps)
+        self.complete, self.halted = False, True
+
+    def reopen(self, market, now):
+        """The game is back. Watch it from here on for sales, but it can never be bought or counted again."""
+        again = Game(market, self.accounts, started_at=now)
+        for name in ("restarted", "gaps", "samples", "longest_pause", "failed"):
+            setattr(again, name, getattr(self, name))
+        again.complete = False
+        return again
+
 
 class Slot(Copy):
-    """A Fair test slot with Live's fee rule: a changed fee means no order of any kind."""
+    """A Fair test slot with two of Live's own rules: a changed fee means no order of any kind, and a price must be one
+    the market really trades at."""
     changed_fee = False
     look = None
+    ranges = None
+
+    def busy_signal(self, row, market, book, fee):
+        found = super().busy_signal(row, market, book, fee)
+        return found if found and snap_price_to_grid(found[1], market["price_ranges"]) else None
+
+    def _checked(self, ts, signal):
+        if not snap_price_to_grid(signal[1], self.ranges):
+            self._failed_check()
+            return False
+        return super()._checked(ts, signal)
 
     def on_quote(self, market, book, ts, fee, row):
+        self.ranges = market["price_ranges"]
         if book.ticker != self.last_seen:
             self.changed_fee, self.look = False, None
         if fee != ONE:
@@ -108,6 +136,11 @@ class Slot(Copy):
             if self.changed_fee:
                 found["state"] = "fee"
             found["look"] = self.look
+        ep = self.broker.episodes.get(f"{self.id}:{ticker}")
+        if ep is not None:
+            # What is still held, and who really won. Money back from an early sale says neither.
+            found["left"] = str(ep.open_quantity)
+            found["won"] = next((h["won"] for h in reversed(ep.history) if h["action"] == "settlement"), None)
         return found
 
 
@@ -170,6 +203,8 @@ class Test:
         if self.store:
             self.store.close()
             self.store = None
+        # The saved files have it all. A finished test keeps only its totals in memory.
+        self.slots, self.games, self.pending, self.recover, self.dirty = [], {}, set(), set(), set()
 
     def plays(self, opened):
         return not self.finished and self.start <= opened < self.end
@@ -183,6 +218,7 @@ class Test:
             if game is None and not any(f"{s.id}:{ticker}" in s.broker.episodes for s in self.slots):
                 return
             saved = dict(end=utc_iso(close), **quality(game, close), slots=[None] * len(self.slots))
+        saved = dict(saved)
         events = list(saved["slots"])
         for i, slot in enumerate(self.slots):
             old = events[i]
@@ -198,32 +234,38 @@ class Test:
             if event["state"] in PENDING:
                 self.pending.add(ticker)
             failed = old["gap"] if old else bool(game and id(slot) in game.failed)
+            if failed and not saved["issue"]:
+                saved["issue"] = "slot"
+            if failed and not saved["gap"] and not event.get("at"):
+                event["state"] = "broken"
             events[i] = dict(event, end=saved["end"], gap=saved["gap"] or failed)
         result = dict(saved, slots=events)
         if result != self.games.get(ticker):
             self.games[ticker] = result
             self.dirty.add(result["end"][:10])
 
-    def settle_late(self, markets, now):
-        """Finish games whose results came after the close, or give up on them after a day."""
-        changed = False
+    def waiting(self):
+        """Games without a final result, and when each closed. This never needs the recorder's database."""
         for ticker in sorted(self.recover | self.pending):
-            row = markets.execute("SELECT close_time FROM markets WHERE ticker=?", (ticker,)).fetchone()
-            close = parse_utc(row[0]) if row else None
-            if close is None:
-                # The saved order knows when its game closes, even if the market record is gone.
-                orders = (o.market_close_utc for s in self.slots for o in s.broker.orders.values() if o.ticker == ticker)
-                close = parse_utc(self.games[ticker]["end"]) if ticker in self.games else next((parse_utc(c) for c in orders if c), self.end)
+            orders = (o.market_close_utc for s in self.slots for o in s.broker.orders.values() if o.ticker == ticker)
+            yield ticker, parse_utc(self.games[ticker]["end"]) if ticker in self.games else next((parse_utc(c) for c in orders if c), self.end)
+
+    def give_up(self, now):
+        """A day after the close the money stays spent. Runs before any result is read, so a late one can never change that."""
+        for ticker, close in list(self.waiting()):
+            if now >= close + GIVE_UP:
+                self.collect(ticker, close, expired=True)
+
+    def settle_late(self, now):
+        """Write down games whose results came after the close."""
+        for ticker, close in list(self.waiting()):
             if close > now:
                 continue
-            expired = now >= close + GIVE_UP
             done = any(slot.broker.episode_meta.get(f"{slot.id}:{ticker}", {}).get("state") != "open"
                        and ticker in self.games and self.games[ticker]["slots"][i]["state"] in PENDING
                        for i, slot in enumerate(self.slots))
-            if expired or done or ticker in self.recover:
-                self.collect(ticker, close, expired=expired)
-                changed = True
-        return changed
+            if done or ticker in self.recover:
+                self.collect(ticker, close)
 
     def summary(self, through):
         """Totals per slot. A game left out of comparisons still moved money, so it stays in the wallet."""
@@ -241,8 +283,9 @@ class Test:
                 buys=len(bought), wins=stats["wins"], losses=sum(e["state"] == "closed" and D(e["net"]) < 0 for e in events), finished=stats["trades"],
                 tried=str(sum((D(e["tried"]) for e in events if e.get("at")), D(0))), qty=str(size), price=str(paid / size) if size else None,
                 drop=stats["drop"], reasons=stats["states"], pending=stats["pending"]))
-        counted = sum(not g["gap"] for g in games)
+        counted = sum(not g["issue"] for g in games)
         return dict(id=self.plan["id"], plan=self.plan, through=utc_iso(through), expected=expected, played=len(games), counted=counted,
+                    missed=max(0, expected - len(games)),
                     issues={k: sum(g["issue"] == k for g in games) for k in {g["issue"] for g in games} - {None}}, slots=rows)
 
     def publish(self, through, finished, now):

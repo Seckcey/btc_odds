@@ -56,7 +56,9 @@ def practice(data, now, dice):
     base = dict(mode="practice", as_of=utc_iso(now), ticker=current, last_quote=utc_iso(now), samples=1850, gaps=0, quality=quality)
     for name in ("quiet", "comparisons"):
         (data / name).mkdir(parents=True, exist_ok=True)
-    atomic(data / "quiet/results.json", dict(base, accounts=first))
+    for name in ("quiet/results.json", "recipe-tests/report/accounts.json"):  # The second is the copy the website reads.
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        atomic(data / name, dict(base, accounts=first))
     atomic(data / "comparisons/results.json", dict(base, execution_version=2, accounts=rest[:len(TRIALS)], execution=rest[len(TRIALS):]))
 
 

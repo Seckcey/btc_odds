@@ -72,6 +72,10 @@ def _accounts(root):
                     row["unknown"].add(ticker)
                 elif state == "closed":
                     row["games"][ticker] = (D(back) - D(spent), side)
+            # An order nobody saw arrive leaves its game unknown, even when the rest of that trade later settled.
+            for eid, ticker in db.execute("SELECT DISTINCT experiment_id,ticker FROM paper_orders WHERE state='cancelled_unobserved'"):
+                if keys.get(eid) in found:
+                    found[keys[eid]]["unknown"].add(ticker)
     return found
 
 

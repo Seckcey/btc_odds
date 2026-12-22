@@ -1,17 +1,18 @@
 {% extends 'base.html' %}
 {% import 'bits.html' as bits with context %}
 {% block title %}Fair test · Apex Odds Paper{% endblock %}
-{% block refresh %}15{% endblock %}
+{% block refresh %}{{ 3 if waits else 15 }}{% endblock %}
 {% block main %}
 <h1>Does one recipe beat another?</h1>
 {{ bits.sections(section) }}
 <p>A Fair test gives every recipe the same money and the same games at the same time. It picks one winner between the two recipes you choose.</p>
 {% if runs %}
-<form class="pick" method="get" action="/compare/fair"><label for="run">Saved tests</label><select id="run" name="run" data-go>{% for r in runs %}<option value="{{ r.id }}"{% if r.id == run %} selected{% endif %}>{{ r.title }}</option>{% endfor %}</select><noscript><button class="quiet">Show</button></noscript></form>
+<form class="pick" method="get" action="/compare/fair"><label for="run">Saved tests</label><select id="run" name="run" data-go>{% for r in runs %}<option value="{{ r.id }}"{% if r.id == run %} selected{% endif %}>{{ r.title }}</option>{% endfor %}{% if waits and run not in runs|map(attribute='id') %}<option value="{{ run }}" selected>Your new test</option>{% endif %}</select><noscript><button class="quiet">Show</button></noscript></form>
 {% endif %}
-<div id="fair" data-live>
+<div id="fair" data-live data-whole="{{ run if board else '' }}">
 {% if not online %}<p class="alert">The Fair test is not reporting right now. Saved results still show.</p>{% endif %}
-{% if not board %}{{ bits.missing('No Fair test yet.', 'Start one below.') }}
+{% if waits %}{{ bits.missing('Your Fair test is saved.', 'Its results show up here by themselves after its first game starts.') }}
+{% elif not board %}{{ bits.missing('No Fair test yet.', 'Start one below.') }}
 {% else %}
 <p class="lead">{{ verdict.title }}.</p>
 {% if verdict.text %}<p>{{ verdict.text }}</p>{% endif %}

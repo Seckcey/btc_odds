@@ -52,6 +52,9 @@
     try {
       const page = new DOMParser().parseFromString(await (await get(location.pathname + location.search)).text(), "text/html");
       if (page.body.dataset.token) body.dataset.token = page.body.dataset.token;
+      // Parts outside the live ones belong to one saved test. When the page moves to another, start over with all of it.
+      const whole = document.querySelector("[data-whole]"), now = page.querySelector("[data-whole]");
+      if (whole && now && whole.dataset.whole !== now.dataset.whole) return void location.reload();
       for (const part of document.querySelectorAll("[data-live]")) {
         const next = page.getElementById(part.id), focused = part.contains(document.activeElement) ? document.activeElement : null;
         if (!next || seen.get(part.id) === next.innerHTML || focused?.matches("select, input")) continue;

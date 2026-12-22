@@ -24,6 +24,7 @@
     box.append(line);
     chart.replaceChildren(box);
   }
+  const clock = at => new Date(at).toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: board.dataset.zone});
   function paint(now) {
     const m = state.market, wide = chart.clientWidth, high = chart.clientHeight;
     if (!wide || !high) return;
@@ -32,8 +33,8 @@
     let low = Math.min(...values, target ?? Infinity), top = Math.max(...values, target ?? -Infinity);
     const room = Math.max((top - low) * .22, 12);
     low -= room; top += room;
-    const x = t => wide * (t - m.open) / GAME, y = v => high * (top - v) / (top - low), at = points.at(-1), nowX = x(at[0]), nowY = y(at[1]);
-    const mark = [wide, high, at, target, state.marks.length, state.price?.value].join();
+    const x = t => wide * (t - m.open) / GAME, y = v => high * (top - v) / (top - low), at = points.at(-1), nowX = x(at[0]), nowY = y(at[1]), old = now - at[0] > 10000;
+    const mark = [wide, high, at, target, state.marks.length, state.price?.value, old].join();
     if (mark === last) return;
     last = mark;
     const svg = document.createElementNS(NS, "svg"), line = target == null ? null : y(target), small = wide < 520;
@@ -67,8 +68,9 @@
     const inside = v => Math.min(Math.max(v, 18), high - 26), from = flip ? edge - 140 : edge, spots = points.map(p => [x(p[0]), y(p[1])]);
     const covers = base => spots.filter(([a, b]) => a > from && a < from + 140 && b > base - 18 && b < base + 24).length + (line != null && line > base - 16 && line < base + 22 ? 30 : 0);
     const nowBase = [nowY - 6, nowY - 34, nowY + 30, nowY - 60, nowY + 56, 40, high - 40].map(inside).reduce((best, base) => covers(base) < covers(best) ? base : best);
-    label("Now " + usd(at[1]), edge, nowBase, "strong", side, true);
-    if (gap != null) label(usd(gap) + (gap < 0 ? " below" : " above"), edge, nowBase + 18, gap < 0 ? "down" : "up", side, true);
+    label((old ? "" : "Now ") + usd(at[1]), edge, nowBase, "strong", side, true);
+    if (old) label("at " + clock(at[0]), edge, nowBase + 18, "quiet-text", side, true);
+    else if (gap != null) label(usd(gap) + (gap < 0 ? " below" : " above"), edge, nowBase + 18, gap < 0 ? "down" : "up", side, true);
     if (line != null) {
       const text = "To beat " + usd(target);
       [[wide - 8, line - 7, "end"], [wide - 8, line + 18, "end"], [8, line - 7, "start"], [8, line + 18, "start"]].some(([a, b, c]) => label(text, a, b, "gold", c));
@@ -86,7 +88,8 @@
     if (!small) label("The last minute's average decides", x(m.close - 60000) - 8, high - 10, "quiet-text", "end");
     if (now - spoken > 15000 || !chart.dataset.said) {
       spoken = now;
-      chart.dataset.said = (gap == null ? "Bitcoin is " + usd(at[1]) + ". The price to beat is not posted yet." : "Bitcoin is " + usd(at[1]) + ", " + usd(gap) + (gap < 0 ? " below" : " above") + " the price to beat.") +
+      const is = old ? "At " + clock(at[0]) + " Bitcoin was " : "Bitcoin is ";
+      chart.dataset.said = (gap == null ? is + usd(at[1]) + ". The price to beat is not posted yet." : is + usd(at[1]) + ", " + usd(gap) + (gap < 0 ? " below" : " above") + " the price to beat.") +
         state.marks.map(b => " " + b.recipe + ": " + b.text + ".").join("");
     }
     svg.setAttribute("aria-label", chart.dataset.said);
@@ -109,7 +112,7 @@
     say("ends", "Game ends " + state.ends);
     const fresh = state.fresh && !quiet;
     costs(fresh ? cost(state.quote.yes) : "Paused", fresh ? cost(state.quote.no) : "Paused");
-    say("note", !fresh ? "Prices paused. Nothing buys until they are back." : m.target == null ? "Price to beat not posted yet." : !state.price ? "Bitcoin's price has paused." : "Each contract pays $1 if it's right.");
+    say("note", !fresh ? "Up and Down prices have paused here." : m.target == null ? "Price to beat not posted yet." : !state.price ? "Bitcoin's price has paused." : "Each contract pays $1 if it's right.");
     if ($("bought")) {
       const lines = state.marks.map(b => b.recipe + ". " + b.text + ".");
       if ($("bought").dataset.now !== lines.join()) {

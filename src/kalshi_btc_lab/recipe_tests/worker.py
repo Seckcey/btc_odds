@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import fcntl
+import json
 import logging
 from pathlib import Path
 import sqlite3
@@ -19,6 +20,7 @@ from .game import Board
 from .plan import RULES, final_end, plans
 
 LOG = logging.getLogger(__name__)
+FIRST = "accounts.json"  # The first practice accounts, copied so the website never needs their folder.
 HOME = Path("/recipe-tests")
 GAP = Path("/tmp/recipe-tests-gap.json")  # The reader's own gap marker. Nothing reads it.
 TROUBLE = (OSError, sqlite3.Error, ArithmeticError, ValueError, KeyError)
@@ -33,6 +35,7 @@ class Worker:
         self.tape, self.game, self.markets = Tape(), None, None
         self.tests = {}
         self.retry = {}
+        self.blind = False
 
     def close(self):
         self.tape.close()
@@ -48,7 +51,9 @@ class Worker:
         return self.markets
 
     def lost(self):
-        LOG.warning("The recorder's data is unavailable. Trying again.")
+        if not self.blind:
+            LOG.warning("The recorder's data is unavailable. Trying again every second.")
+        self.blind = True
         try:
             if self.markets is not None:
                 self.markets.close()
@@ -72,7 +77,7 @@ class Worker:
         return [t for t in self.tests.values() if not t.finished]
 
     def drain(self):
-        if self.game:
+        if self.game and not self.game.halted and not self.blind:
             self.tape.drain(self.game, self.root / "raw", GAP)
 
     def step(self, now):
@@ -94,21 +99,49 @@ class Worker:
             if self.markets is not None:
                 self.markets.close()
                 self.markets = None
+        for test in self.playing():
+            test.give_up(now)
         try:
+            market = self.market(now)
             markets = self.reader()
-            if not self.game:
-                market = current_market(markets, now)
+            if self.game:
+                self.recheck(market, now)
+            else:
                 opened = parse_utc(market["open_time"]) if market else None
                 slots = [s for t in self.playing() if market and t.plays(opened) for s in t.slots]
                 if slots:
                     self.game = Game(market, slots, started_at=self.boot)
             for test in self.playing():
                 settle_open(markets, test.slots, now, self.game)
-                test.settle_late(markets, now)
         except sqlite3.Error:
             self.lost()
+        for test in self.playing():
+            test.settle_late(now)
         self.write(now)
         return True
+
+    def market(self, now):
+        """The game open for trading. Without an answer, no price can be trusted, so waiting checks are dropped like Live's."""
+        try:
+            found = current_market(self.reader(), now)
+            self.blind = False
+            return found
+        except sqlite3.Error:
+            if self.game:
+                self.game.gap(now)
+            raise
+
+    def recheck(self, market, now):
+        """Live asks every second whether its game is still open and unchanged. So does every recipe test."""
+        game = self.game
+        if market == game.market and not game.halted:
+            return
+        if not game.halted:
+            LOG.warning("%s changed or closed early. Nothing more is bought in it.", game.book.ticker)
+            game.halt(now)
+            self.tape.close()
+        if market and market["ticker"] == game.book.ticker:
+            self.game = game.reopen(market, now)
 
     def write(self, now):
         """Save finished games. The price reader keeps going, and one test's trouble never stops another."""
@@ -190,6 +223,11 @@ class Totals:
         self.done = boundary(now)
 
 
+def copy_accounts(root, report):
+    """The first accounts publish next to their ledger and prices. The website gets this one file and nothing else."""
+    publish(report / FIRST, json.loads((root / "quiet/results.json").read_bytes()))
+
+
 def run(home=HOME, root=INPUT):
     logging.basicConfig(level=logging.INFO)
     with ExitStack() as stack:
@@ -199,6 +237,7 @@ def run(home=HOME, root=INPUT):
         stack.callback(worker.close)
         stop = threading.Event()
         helpers = [threading.Thread(target=board_thread, args=(stop, root, worker.report), daemon=True),
+                   threading.Thread(target=repeat, args=(stop, 5, lambda: copy_accounts(root, worker.report), "The first accounts could not be copied. Trying again."), daemon=True),
                    threading.Thread(target=repeat, args=(stop, 5, Totals(root, worker.report), "Comparisons could not be updated. Trying again."), daemon=True)]
         for helper in helpers:
             helper.start()

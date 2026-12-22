@@ -266,7 +266,6 @@ services:
       - /srv/kalshi-btc-lab/data/recipe-tests/inbox:/data/recipe-tests/inbox
       - /srv/kalshi-btc-lab/data/lab/report:/data/lab:ro
       - /srv/kalshi-btc-lab/data/lab/inbox:/data/lab-inbox
-      - /srv/kalshi-btc-lab/data/quiet:/data/quiet:ro
       - /srv/kalshi-btc-lab/data/quiet-comparisons/report:/data/comparisons:ro
       - /srv/kalshi-btc-lab/data/maker/report:/data/maker:ro
       - /srv/kalshi-btc-lab/data/discovery/report:/data/discovery:ro

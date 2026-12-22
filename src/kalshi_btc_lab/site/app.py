@@ -17,7 +17,7 @@ from ..recipe_tests import plan as rules
 from ..storage import OperationalStore
 from ..time_utils import utc_now
 from . import views, words
-from .data import RUN, Files
+from .data import FIRST, RUN, Files
 from .plain import plain
 
 HERE = Path(__file__).resolve().parent
@@ -309,6 +309,6 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
         return jsonify(end=saved["end"]), 202
 
     # The Fair test mailbox, favorites and analyst switches keep their addresses.
-    register_practice(app, config)
+    register_practice(app, config, first=FIRST)
     app.extensions["paper_started"] = utc_now()
     return app

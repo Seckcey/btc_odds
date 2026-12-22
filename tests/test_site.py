@@ -1,5 +1,6 @@
 """The website: who gets in, what each page says when things are missing, and the words it builds from numbers."""
 from datetime import timedelta
+from decimal import Decimal as D
 import json
 import re
 
@@ -8,10 +9,12 @@ import pytest
 from kalshi_btc_lab.analysts import catalog as said
 from kalshi_btc_lab.auth import hash_password
 from kalshi_btc_lab.config import LabConfig
-from kalshi_btc_lab.lab_plan import atomic
+from kalshi_btc_lab import lab_plan
+from kalshi_btc_lab.lab_plan import PERIOD, atomic, boundary
 from kalshi_btc_lab.recipe_tests import engine, plan as rules
 from kalshi_btc_lab.site import data as files, words
 from kalshi_btc_lab.site.app import safe_next
+from kalshi_btc_lab.site.data import ticker_for
 from kalshi_btc_lab.site.plain import plain
 from kalshi_btc_lab.site.serve import build
 from kalshi_btc_lab.site.views import Views
@@ -101,7 +104,7 @@ def test_every_page_works_with_nothing_at_all_and_says_so(empty):
 def test_an_unreadable_file_is_missing_not_a_crash(empty):
     client, folder = empty
     for name in ("recipe-tests/report/status.json", "recipe-tests/report/game.json", "recipe-tests/report/compare.json", "lab/status.json", "favorites/forward.json",
-                 "maker/results.json", "discovery/brief.json", "discovery/rounds.json", "analysts/index.json", "quiet/results.json"):
+                 "maker/results.json", "discovery/brief.json", "discovery/rounds.json", "analysts/index.json", "recipe-tests/report/accounts.json", "lab-inbox/plan.json"):
         for broken in ("{", "[]", "null", "{}"):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(broken)
@@ -309,6 +312,93 @@ def test_one_game_in_one_sentence():
     assert words.event("settle", 5, dict(state="cap", signal=sent), cap="4") == "Skipped. Up looked right at 95¢, but that would go over the $4.00 game limit."
     assert "stays spent" in words.event("settle", 5, dict(held, state="unknown", reason="unconfirmed_result"))
     assert "No money was used" in words.event("settle", 5, dict(state="unknown"))
+
+
+def test_a_partial_sale_never_overstates_the_win_or_the_winner():
+    held = dict(state="held", side="yes", qty="5", left="3", price=".92", cost="4.6258", received="1.90")
+    assert words.event("goal_3", 5, held, live=True) == "Bought 5 Up at 92¢. Sold 2 early. Waiting for the result. It makes $0.27 if Up wins and loses $2.73 if not."
+    ahead = dict(held, received="4.80", left="1")
+    assert words.event("goal_3", 5, ahead, live=True).endswith("It makes $1.17 if Up wins and makes $0.17 if not.")
+    lost = dict(held, state="closed", left="0", won=False, net="-2.7258", reason="market_settlement")
+    assert "Up lost. Lost $2.73" in words.event("goal_3", 5, lost)
+    assert "Up won." in words.event("goal_3", 5, dict(lost, won=True, received="4.90", net=".2742"))
+    fair = {k: v for k, v in lost.items() if k != "won"}  # The Fair test does not save who won.
+    assert "The game ended. Lost" in words.event("goal_3", 5, fair)
+
+
+def saved_test(folder, e, cash="95.3742", ticker=None):
+    now = utc_now()
+    plan = rules.freeze(rules.settings(dict(slots=[dict(key="settle", cash="100", size=5)], cap=None, days=1)), "d" * 24, now - timedelta(minutes=40))
+    slot = dict(cash=cash, reserve="0", held="0", state="holding", failed=False, event=e, seeing=None)
+    row = dict(id=plan["id"], state="running", finished=False, plan=plan, end=plan["end"], ticker=ticker, counts=True, slots=[slot])
+    atomic(folder / "recipe-tests/report/status.json", dict(at=utc_iso(now), rules=rules.RULES, ticker=ticker, tests=[row]))
+    return plan
+
+
+def test_money_left_counts_this_games_buy_once(empty):
+    client, folder = empty
+    (folder / "recipe-tests/report").mkdir(parents=True)
+    now = utc_now()
+    close = boundary(now) + PERIOD
+    e = dict(state="held", at=utc_iso(now), filled=utc_iso(now), side="yes", limit=".92", qty="5", left="5", won=None, tried="5", price=".92", cost="4.6258", fee=".0258", received="0", net=None)
+    plan = saved_test(folder, e, ticker=ticker_for(close))
+    page = client.get(f"/tests/{plan['id']}").get_data(as_text=True)
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page))
+    assert "Money left $95.37 of $100.00" in text and "Bought 5 contracts" in text and "Fees $0.03" in text and "0 of 0 trades" in text
+    # Once the report has this game, nothing is added a second time.
+    view = client.application.extensions["paper"]
+    saved = dict(net="0", tried="5", qty="5", fees=".0258", price=".92", drop="0", locked="0", wins=0, finished=0)
+    raw = dict(id=plan["id"], plan=plan)
+    assert view.facts(raw, 0, None, e)["qty"] == 5
+    (folder / "recipe-tests/report" / plan["id"]).mkdir()
+    day = utc_iso(close)[:10]
+    atomic(folder / "recipe-tests/report" / plan["id"] / f"games-{day}.json", {ticker_for(close): dict(end=utc_iso(close), gap=False, issue=None, slots=[e])})
+    assert view.facts(raw, 0, saved, e)["qty"] == 5 and view.facts(raw, 0, saved, e)["net"] == 0
+    done = dict(e, state="closed", net=".3742")
+    assert view.facts(raw, 0, saved, done)["net"] == D(".3742") and view.facts(raw, 0, saved, done)["wins"] == 1
+    # The chart shows only buys from its own game.
+    assert len(view.marks(ticker_for(close))) == 1 and not view.marks(ticker_for(close + PERIOD))
+
+
+def test_a_new_fair_test_never_shows_an_older_one(empty):
+    client, folder = empty
+    for name in ("lab", "lab-inbox"):
+        (folder / name).mkdir()
+    old, new = "a" * 24, "b" * 24
+    plan = lambda i: dict(id=i, start="2026-12-01T00:00:00Z", end="2026-12-08T00:00:00Z", days=7, challenger="settle", baseline="goal_3", created="2026-12-01T00:00:00Z")
+    status = dict(at=utc_iso(utc_now()), rules=lab_plan.RULES, id=old, finished=True, runs=[plan(old)])
+    atomic(folder / "lab/status.json", status)
+    atomic(folder / "lab-inbox/plan.json", plan(new))
+    view = client.application.extensions["paper"]
+    seen = view.fair(new, None, None)
+    assert seen["run"] == new and seen["waits"] and seen["board"] is None
+    page = client.get(f"/compare/fair?run={new}").get_data(as_text=True)
+    assert "Your Fair test is saved" in page and 'id="real"' not in page and 'data-whole=""' in page
+    atomic(folder / "lab/status.json", dict(status, id=new, runs=[plan(new), plan(old)]))
+    assert view.fair(new, None, None)["waits"]  # The worker knows it, but has no results yet.
+    assert view.fair("c" * 24, None, None)["run"] == new
+
+
+def test_places_need_two_and_a_loser_never_speaks_for_all(empty):
+    client, folder = empty
+    (folder / "recipe-tests/report").mkdir(parents=True)
+    row = lambda key, net, trades: dict(key=key, net=net, trades=trades, wins=0, worst="-4")
+
+    def show(*rows):
+        window = dict(start=utc_iso(utc_now()), games=96, counted=50, missing=[], rows=list(rows))
+        atomic(folder / "recipe-tests/report/compare.json", dict(at=utc_iso(utc_now()), through=utc_iso(utc_now()), bar=dict(day=10, week=50, all=50), original=None,
+               lists=[dict(kind="recipes", money=2000, windows=dict(day=window, week=window, all=window))]))
+        return client.application.extensions["paper"].compare("day", "recipes-2000")
+    one = show(row("settle", "3", 12), row("goal_3", "5", 2))
+    assert one["headline"] == "Too early to compare" and not any(r.get("place") for r in one["rows"])
+    two = show(row("settle", "-3", 12), row("goal_3", "-5", 12), row("goal_1", "9", 2))
+    assert two["headline"].startswith("No ranked recipe made money") and [r.get("place") for r in two["rows"]] == [1, 2, None]
+    assert "Worst trade" in client.get("/compare").get_data(as_text=True)
+
+
+def test_recipes_with_the_same_rules_say_how_they_differ():
+    assert words.alike("size_5", "goal_3") == "Same rules as Aim for 3%, but it buys 5 contracts"
+    assert "different order timing" in words.alike("exec_fast", "exec_check")
 
 
 def test_analyst_sentences_all_have_plain_words():

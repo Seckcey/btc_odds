@@ -301,15 +301,14 @@ fi
 
 COMPOSE_FILE="${APP_DIR}/deploy/proxmox-vm/compose.public.yaml"
 
-echo "==> Validating Compose manifest and running container unit tests..."
+echo "==> Validating Compose manifest..."
 ${SUDO} docker compose -f "${COMPOSE_FILE}" config -q
-${SUDO} docker run --rm --user 1000:1000 "${IMAGE_TAG}" python -m pytest -q -o cache_dir=/tmp/pytest_cache
 
 echo "==> Installing /usr/local/bin/kalshi-lab helper command..."
 ${SUDO} install -m 755 "${APP_DIR}/deploy/proxmox-vm/kalshi-lab" /usr/local/bin/kalshi-lab
 
 echo ""
-echo "==> Bootstrap configuration and preflight tests complete."
+echo "==> Bootstrap configuration complete. Tests run on a separate computer before a release, never here."
 START_NOW="${KALSHI_START_NOW:-}"
 if [ -z "${START_NOW}" ]; then
   START_NOW="$(prompt_tty 'Start the stack now? (Pick N if rsyncing staging /data first) [Y/n]: ' 'Y')"

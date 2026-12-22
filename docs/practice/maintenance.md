@@ -16,18 +16,22 @@
 
 ## Full Practice suite
 
-Use the shell from the [launch guide](launch.md). The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` and both Compose manifests live outside the image. Mount them read-only to test setup and verify that the collector and research service see the intended folders. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
+Use the shell from the [launch guide](launch.md). The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` and both Compose manifests live outside the image. Mount them read-only to test setup and verify that the collector and research service see the intended folders. `apex_live` lives outside the image too. One test plays the same prices through Live's own reader and rules and through a recipe test, and it fails when Live is missing instead of skipping. Run the suite on a separate computer, never on the production server. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
 
 ```bash
 # step: suite
 cd "$RUN"
 test -x "$NODEBIN"
+# The launch export leaves out what only the tests need.
+git -C "$RUN/source" -c core.autocrlf=false archive "$(cat "$RUN/revision")" deploy apex_live | tar -x -C "$RUN/app"
 test -f "$RUN/app/deploy/proxmox-vm/analyst_setup.py"
+test -f "$RUN/app/apex_live/reader.py"
 test -f "$RUN/app/compose.yaml"
 test -f "$RUN/app/deploy/proxmox-vm/compose.public.yaml"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=800m \
   --memory 2400m --cpus 2 --pids-limit 240 \
   -v "$NODEBIN:/usr/local/bin/node:ro" -v "$RUN/app/deploy:/app/deploy:ro" \
+  -v "$RUN/app/apex_live:/app/apex_live:ro" -e PYTHONPATH=/app/src:/app \
   -v "$RUN/app/compose.yaml:/app/compose.yaml:ro" \
   "$PAPER_IMAGE" python -m pytest -q -rs -p no:cacheprovider --disable-warnings tests \
   | tee "$RUN/practice-tests.log"

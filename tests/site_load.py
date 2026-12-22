@@ -164,7 +164,7 @@ def watch(data, market, games):
                         worst[folder.split("/")[0]] = dict(samples=report["samples"], gaps=report["gaps"], late=q["delayed"], longest=round(q["longest_pause"], 2))
                 board = read(data / "recipe-tests/report/game.json") or {}
                 if board.get("quote"):
-                    own.append(board["now"] - board["quote"]["at"])
+                    own.append(now.timestamp() * 1000 - board["quote"]["at"])
             time.sleep(max(0, .05 - (utc_now() - now).total_seconds()))
         ages.sort()
         at = lambda part: round(ages[min(len(ages) - 1, int(len(ages) * part))], 3) if ages else None

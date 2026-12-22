@@ -19,12 +19,13 @@ def owner_token(config) -> bool:
         g.auth_session and hmac.compare_digest(token, g.auth_session["csrf_token"]))))
 
 
-def register(app, config) -> None:
+def register(app, config, first="quiet/results.json") -> None:
+    """The website reads the first accounts from the copy that recipe tests publish. The old pages read the original."""
     @app.get("/api/practice")
     def practice_results() -> Response:
         # The companion publishes an atomic, display-only summary. No broker or database access.
         try:
-            data = (config.data_dir / "quiet" / "results.json").read_bytes()
+            data = (config.data_dir / first).read_bytes()
         except OSError:
             return jsonify({"mode": "practice", "accounts": [], "as_of": None})
         return Response(data, mimetype="application/json")

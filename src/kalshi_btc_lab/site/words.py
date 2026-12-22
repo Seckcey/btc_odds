@@ -37,6 +37,17 @@ def same_rules(a, b):
     return a in ALL and b in ALL and family(ALL[a]) == family(ALL[b])
 
 
+def alike(key, other):
+    """How two recipes with the same rules still differ. Size and order timing change results, so neither is left out."""
+    a, b = ALL[key], ALL[other]
+    timing = lambda r: tuple(getattr(r, f, None) for f in ("immediate", "latency_ms", "precheck_ms", "quote_window_ms", "depth"))
+    if timing(a) != timing(b):
+        return f"Same rules as {name(other)}, different order timing"
+    if a.entry.contracts != b.entry.contracts:
+        return f"Same rules as {name(other)}, but it buys {count(a.entry.contracts, 'contract')}"
+    return f"Same rules as {name(other)}"
+
+
 def number(value):
     try:
         found = D(str(value))
@@ -189,8 +200,12 @@ def event(key, size, e, *, live=False, cap=None):
         if tried and qty < tried:
             bought += f" (wanted {tried.normalize():f})"
         if state == "held":
-            cost, back = number(e.get("cost")) or D(0), number(e.get("received")) or D(0)
-            return f"{bought}. Waiting for the result. It makes {money(qty + back - cost)} if {side(e['side'])} wins and loses {money(cost - back)} if not." if live else f"{bought}. Waiting for the result."
+            cost, back, left = number(e.get("cost")) or D(0), number(e.get("received")) or D(0), number(e.get("left"))
+            left = qty if left is None else left
+            sold = f" Sold {(qty - left).normalize():f} early." if left < qty else ""
+            if not live:
+                return f"{bought}.{sold} Waiting for the result."
+            return f"{bought}.{sold} Waiting for the result. {outcome(left + back - cost)} if {want_side(e)} wins and {outcome(back - cost).lower().replace('it ', '')} if not."
         if state == "unknown":
             why = "The result never arrived, so the cost stays spent." if e.get("reason") == "unconfirmed_result" else "The record is incomplete, so the result is unknown."
             return f"{bought}. {why}"
@@ -211,6 +226,7 @@ def event(key, size, e, *, live=False, cap=None):
         "settling": "Skipped. It was still waiting for an earlier game's result.",
         "recheck": f"Skipped. {seen or ''}{'the' if seen else 'The'} price changed during the last check.",
         "goal": "Skipped. The price left no room to reach the profit goal.",
+        "broken": "Something went wrong with this recipe's slot in this game, so it bought nothing.",
         "fee": "Skipped. Kalshi's fee was not the usual one, and Live would not buy either.",
     }
     if state in reasons:
@@ -220,6 +236,10 @@ def event(key, size, e, *, live=False, cap=None):
     return "Skipped. " + look(key, e.get("look"))
 
 
+def outcome(value):
+    return f"It makes {money(value)}" if value > 0 else f"It loses {money(-value)}" if value < 0 else "It breaks even"
+
+
 def want_side(e):
     return side(e.get("side"))
 
@@ -227,8 +247,10 @@ def want_side(e):
 def ending(e):
     reason = e.get("reason") or ""
     if reason == "market_settlement":
-        won = (number(e.get("received")) or D(0)) > 0
-        return f"{want_side(e)} {'won' if won else 'lost'}."
+        qty, back, left = number(e.get("qty")) or D(0), number(e.get("received")) or D(0), e.get("won")
+        # The Fair test does not save who won. All or nothing says it. Anything between came partly from a sale.
+        won = left if left is not None else True if back == qty else False if not back else None
+        return "The game ended." if won is None else f"{want_side(e)} {'won' if won else 'lost'}."
     if reason.startswith("target"):
         return "Sold at its profit goal."
     if reason == "loss_stop":
@@ -243,11 +265,13 @@ ISSUES = {
     "none": "No usable prices arrived, so this game is not counted.",
     "late": "Prices started more than 5 seconds late, so buying was off.",
     "gap": "Prices broke or paused for 5 seconds or more, so this game is not counted.",
+    "slot": "Something went wrong with a slot, so this game is not counted.",
+    "missed": "The app was off or had no prices for the whole game.",
 }
 SKIPS = {
     "skip": "No price fit the recipe", "cash": "Not enough money", "cap": "Over the game limit", "opposite": "Other side already bought",
     "busy": "Another slot was ordering", "settling": "Waiting for an earlier result", "recheck": "Price changed at the last check",
-    "goal": "No room for the goal", "fee": "Unusual fee", "miss": "Tried, none left", "unknown": "Result unknown",
+    "broken": "Something went wrong", "goal": "No room for the goal", "fee": "Unusual fee", "miss": "Tried, none left", "unknown": "Result unknown",
 }
 STATES = {
     "scheduled": "Starts soon", "running": "Running", "stopping": "Stopping after this game", "settling": "Waiting for the last results",

@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal as D
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -78,8 +79,9 @@ def settle(*tests, result="yes", now=END + timedelta(minutes=2)):
         db.execute("CREATE TABLE markets(ticker,status,close_time,settlement_ts,result)")
         db.execute("INSERT INTO markets VALUES(?,?,?,?,?)", (T, "finalized", utc_iso(END), utc_iso(END + timedelta(minutes=1)), result))
         for test in tests:
+            test.give_up(now)
             settle_open(db, test.slots, now)
-            test.settle_late(db, now)
+            test.settle_late(now)
 
 
 # Settings and preview
@@ -358,6 +360,7 @@ def test_restart_keeps_the_wallet_marks_the_game_and_never_buys_twice(make, tmp_
     game = begin(before)
     buy(game)
     cash = [s.broker.available_cash_usd for s in before.slots]
+    orders = [len(s.broker.orders) for s in before.slots]
     assert cash[0] < 100
     before.close()
     again = Test(tmp_path, before.plan, OPEN + timedelta(seconds=200))
@@ -366,7 +369,7 @@ def test_restart_keeps_the_wallet_marks_the_game_and_never_buys_twice(make, tmp_
         later = Game(MARKET, again.slots, started_at=OPEN + timedelta(seconds=200))
         for second in range(201, 300):
             send(later, second)
-        assert [len(s.broker.orders) for s in again.slots] == [len(s.broker.orders) for s in before.slots]
+        assert [len(s.broker.orders) for s in again.slots] == orders
         finish(again, game=later)
         assert again.games[T]["gap"] and again.games[T]["issue"] == "restart"
         assert again.games[T]["slots"][0]["state"] == "closed" and again.summary(END)["counted"] == 0
@@ -413,6 +416,68 @@ def test_changed_rules_end_a_test_without_opening_its_wallet(make, tmp_path, mon
     with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as old:
         assert old.store is None and old.finished and old.state(END) == "interrupted"
         assert old.result["slots"] == saved["slots"] and read(old.output)["finished"]
+
+
+def test_a_restart_after_a_day_cannot_change_the_money(make, tmp_path):
+    # The worker went away with the game still open, then came back to a winning result that had just been posted.
+    for collected in (True, False):
+        test = make(("settle", "100", 5), key=IDS[int(collected)])
+        game = begin(test)
+        buy(game)
+        cost = net_buy_cost(D(".92"), D(5))
+        if collected:
+            finish(test, game=game, result=None)
+            test.publish(END, False, END + timedelta(minutes=2))
+        test.close()
+        with closing(Test(tmp_path, test.plan, END + timedelta(hours=25))) as again:
+            settle(again, result="yes", now=END + timedelta(hours=25))
+            row = again.summary(END)["slots"][0]
+            assert again.games[T]["slots"][0]["state"] == "unknown" and D(row["net"]) == -cost and again.slots[0].broker.available_cash_usd == 100 - cost
+            assert not again.pending and not again.recover
+
+
+def test_a_price_off_the_markets_grid_is_never_bought(make):
+    for bid, ask, buys in ((".869", ".870", 1), (".874", ".875", 0)):  # Between 10 and 90 cents this market trades in whole cents.
+        test = make(("lower_settle", "100", 5), key=IDS[buys])
+        game = begin(test, bid=bid, ask=ask)
+        buy(game, bid=bid, ask=ask)
+        assert len(test.slots[0].broker.orders) == buys
+
+
+def test_a_broken_slot_keeps_the_game_out_and_says_so(make):
+    test = make(("settle", "100", 5), ("lower_settle", "100", 5))
+    game = begin(test)
+    game.fail_account(test.slots[1])
+    buy(game)
+    finish(test, game=game)
+    saved, totals = test.games[T], test.summary(END + timedelta(minutes=30))
+    assert saved["issue"] == "slot" and [s["state"] for s in saved["slots"]] == ["closed", "broken"]
+    assert totals["counted"] == 0 and totals["issues"] == {"slot": 1} and totals["expected"] == 3 and totals["missed"] == 2
+
+
+def test_an_early_partial_sale_keeps_what_is_left_and_who_won(make):
+    for result, won in (("yes", True), ("no", False)):
+        test = make(("goal_1", "100", 5), key=IDS[int(won)])
+        game = begin(test)
+        buy(game)
+        send(game, 184, bid=".959", ask=".960")
+        # It sees room to sell all five. Only two are wanted when its order arrives, and then the price falls away.
+        frame = snapshot(184.2, bid=".959", ask=".960")
+        frame["ws_message"]["msg"]["yes_dollars_fp"] = [[".959", "2"]]
+        game.consume(frame, OPEN + timedelta(seconds=184.2))
+        send(game, 184.5, bid=".700", ask=".710")
+        event = test.live(game)["slots"][0]["event"]
+        assert event["state"] == "held" and D(event["left"]) == 3 and event["won"] is None and D(event["received"]) > 0
+        rotate_accounts(game.accounts, END, None)
+        test.collect(T, END, game)
+        settle(test, result=result)
+        event = test.games[T]["slots"][0]
+        assert event["won"] is won and D(event["left"]) == 0 and D(event["received"]) > 0
+
+
+def test_the_rules_include_every_file_that_decides():
+    source = (Path(rules.__file__)).read_text(encoding="utf-8")
+    assert '("plan", "engine", "worker")' in source
 
 
 # The worker
@@ -481,6 +546,79 @@ def test_worker_runs_survives_a_missing_recorder_and_restarts(tmp_path, recorder
         status = {t["id"]: t["state"] for t in worker.status(END + timedelta(minutes=3))["tests"]}
         assert status == {IDS[0]: "running", IDS[1]: "stopped", IDS[2]: "running"}
         assert [read(worker.report / i / "result.json")["slots"] for i in IDS[:3]] == [r["slots"] for r in results]
+
+
+@pytest.mark.parametrize("trouble", ["closed", "changed", "gone"])
+def test_a_game_that_live_would_drop_is_not_bought(tmp_path, recorder, trouble):
+    root, add = recorder
+    home, path = tmp_path / "home", root / "state/kalshi_lab.sqlite3"
+    home.mkdir()
+    before, at = OPEN - timedelta(minutes=2), lambda s: OPEN + timedelta(seconds=s)
+    add(T, OPEN)
+    with closing(Worker(home, root, before)) as worker:
+        atomic(worker.report / "status.json", worker.status(before))
+        rules.request_start(worker.inbox, worker.report, IDS[0], ASK, before)
+        worker.step(before)
+        worker.step(at(1))
+        for second in range(1, 182):
+            send(worker.game, second)
+        slot = worker.game.accounts[0]
+        assert slot.checking  # It liked the price and is checking it.
+        if trouble == "closed":
+            add(T, OPEN, "closed")
+        elif trouble == "changed":
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE markets SET price_ranges_json=?", (json.dumps([dict(start="0.01", end="0.99", step="0.01")]),))
+        else:
+            worker.lost()
+            path.rename(path.with_suffix(".gone"))
+        worker.step(at(181.5))
+        assert slot.checking is None and worker.game.gaps
+        if trouble != "changed":
+            assert worker.game.halted or worker.blind
+            if trouble == "closed":
+                add(T, OPEN)
+            else:
+                path.with_suffix(".gone").rename(path)
+        worker.step(at(182.5))
+        assert not worker.game.halted and not worker.blind
+        for second in range(183, 260 if trouble != "gone" else 184):
+            send(worker.game, second)
+        if trouble != "gone":  # A short loss of the database can be made good. A dropped game cannot.
+            assert not worker.game.complete and not slot.broker.orders
+            assert not slot.changed_fee
+        send_until_close(worker.game)
+        worker.step(END + timedelta(seconds=4))
+        test = worker.tests[IDS[0]]
+        assert test.games[T]["issue"] == "gap" and test.result["counted"] == 0
+
+
+def test_expiry_does_not_need_the_recorders_database(tmp_path, recorder):
+    root, add = recorder
+    home, path = tmp_path / "home", root / "state/kalshi_lab.sqlite3"
+    home.mkdir()
+    before = OPEN - timedelta(minutes=2)
+    add(T, OPEN)
+    with closing(Worker(home, root, before)) as worker:
+        atomic(worker.report / "status.json", worker.status(before))
+        rules.request_start(worker.inbox, worker.report, IDS[0], dict(ASK, days=1), before)
+        worker.step(before)
+        worker.step(OPEN + timedelta(seconds=1))
+        for second in range(1, 181):
+            send(worker.game, second)
+        buy(worker.game)
+        send_until_close(worker.game)
+        worker.step(END + timedelta(seconds=4))
+        test = worker.tests[IDS[0]]
+        assert test.pending == {T}
+        worker.lost()
+        path.unlink()
+        worker.step(END + timedelta(hours=25))
+        assert test.finished and test.result["slots"][0]["reasons"] == {"unknown": 1}
+        assert D(test.result["slots"][0]["net"]) < 0 and test.result["missed"] == 95
+        # Only the totals stay in memory.
+        assert not test.slots and not test.games and test.store is None
+        assert worker.status(END + timedelta(hours=25))["tests"][0]["state"] == "finished"
 
 
 def test_one_test_that_cannot_save_does_not_stop_the_rest(tmp_path, recorder, monkeypatch):

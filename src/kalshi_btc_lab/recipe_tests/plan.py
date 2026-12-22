@@ -24,7 +24,7 @@ OFFLINE = "Recipe tests are paused right now, so nothing was saved. Try again in
 def rules_digest():
     """Everything that decides a buy, a sale or a balance. A test never continues under different rules."""
     digest = hashlib.sha256(b"recipe-tests-v1" + LAB_RULES.encode())
-    for name in ("plan", "engine"):
+    for name in ("plan", "engine", "worker"):  # The worker decides when a game opens and when its result counts.
         digest.update(Path(__file__).with_name(name + ".py").read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()
 

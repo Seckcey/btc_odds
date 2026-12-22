@@ -1,6 +1,6 @@
 {% macro board(game, watch=None) %}
 {# The numbers are here before any script runs. The script then keeps them moving. #}
-<section class="board" id="board" aria-label="The game being played"{% if watch %} data-watch="{{ watch }}"{% endif %}>
+<section class="board" id="board" aria-label="The game being played" data-zone="{{ zone }}"{% if watch %} data-watch="{{ watch }}"{% endif %}>
   <div class="board-top">
     <strong class="clock" id="clock">{{ 'Game on' if game.market else 'No game' }}</strong>
     <span class="soft" id="ends">{% if game.market %}Game ends {{ game.ends }}{% elif game.online %}Waiting for the next game{% else %}Prices are not coming in{% endif %}</span>

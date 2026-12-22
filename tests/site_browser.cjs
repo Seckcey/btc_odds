@@ -47,7 +47,12 @@ function measure() {
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(15000);
     page.on("pageerror", e => errors.push(e.message));
-    page.on("console", m => m.type() === "error" && errors.push(m.text()));
+    // The task check sends one wrong size on purpose, and the browser notes that answer as an error.
+    const meant = m => part === "tasks" && /status of 400/.test(m.text()) && /\/api\/tests(\/preview)?$/.test(m.location().url);
+    page.on("console", m => m.type() === "error" && !meant(m) && !(taking && /^Refused to apply a stylesheet/.test(m.text())) && errors.push(m.text()));
+    // While it takes a picture, WebKit's test driver adds a style of its own, and the page rightly refuses it.
+    let taking = false;
+    const picture = async (name, more = {}) => { taking = true; await page.screenshot({path: `/out/${engine}-${kind}-${look}-${name}.png`, ...more}); await page.waitForTimeout(100); taking = false; };
     page.on("request", r => { if (!r.url().startsWith(site) && !/^(data|blob):/.test(r.url())) errors.push("left the site: " + r.url()); });
     const signIn = async () => { await page.fill("#username", "tester"); await page.fill("#password", "sample-only-password"); await page.click("button.act"); };
     const at = path => page.waitForURL(url => url.pathname + url.search === path);
@@ -56,7 +61,7 @@ function measure() {
       await page.goto(site + "/login");
       const door = await page.evaluate(measure);
       assert.deepEqual([door.faint, door.over > 0], [[], false], "sign-in page");
-      await page.screenshot({path: `/out/${engine}-${kind}-${look}-sign-in.png`});
+      await picture("sign-in");
       await signIn(); await at("/");
       if (look === "dark") { await page.click(".look button"); await page.waitForSelector("html[data-look=dark]"); }
       const failed = [];
@@ -65,7 +70,7 @@ function measure() {
         if (path) await page.goto(site + path);
         else { await page.goto(site + "/games"); await page.locator("#games a.when").first().click(); await page.waitForURL(/\/games\/KXBTC15M/); }
         await page.waitForTimeout(["my-tests", "test", "round"].includes(name) ? 1500 : 300);
-        await page.screenshot({path: `/out/${engine}-${kind}-${look}-${name}.png`, fullPage: name !== "round"});
+        await picture(name, {fullPage: name !== "round"});
         const found = await page.evaluate(measure);
         lowest = Math.min(lowest, found.lowest);
         if (found.faint.length || found.small.length || found.nameless.length || found.twice.length || found.over > 0 || found.h1 !== 1) failed.push([name, found]);
@@ -133,6 +138,9 @@ function measure() {
       if (await page.locator("#run option").count() > 1) { await page.selectOption("#run", {index: 1}); await page.waitForURL(/run=/); }
       assert.match(await page.locator("#fair .lead").innerText(), /\w/);
       notes.push("saved Fair test: " + await page.locator("#fair .lead").innerText());
+      // When the page moves on to another test, the parts below it come along.
+      await page.evaluate(() => { document.querySelector("[data-whole]").dataset.whole = "another"; window.before = true; document.dispatchEvent(new Event("visibilitychange")); });
+      await page.waitForFunction(() => !window.before && document.querySelector("[data-whole]").dataset.whole === document.getElementById("real").dataset.run);
       // The look stays after leaving.
       await page.click(".look button"); await page.waitForSelector("html[data-look=dark]"); await page.goto(site + "/compare"); await page.waitForSelector("html[data-look=dark]");
       await page.click(".look button"); await page.waitForSelector("html[data-look=light]");

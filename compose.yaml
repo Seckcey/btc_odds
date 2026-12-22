@@ -265,7 +265,6 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/recipe-tests/inbox:/data/recipe-tests/inbox
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/report:/data/lab:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/inbox:/data/lab-inbox
-      - ${KALSHI_DATA_ROOT:-./var/data}/quiet:/data/quiet:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/quiet-comparisons/report:/data/comparisons:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/maker/report:/data/maker:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro

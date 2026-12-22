@@ -15,7 +15,7 @@ from ..lab_results import PENDING
 from ..recipe_tests import plan as rules
 from ..time_utils import parse_utc, utc_iso, utc_now
 from . import words
-from .data import RUN, close_of, sum_net, ticker_for
+from .data import FIRST, RUN, close_of, sum_net, ticker_for
 
 PER_PAGE = 40
 PERIODS = {"day": "Last 24 hours", "week": "Last 7 days", "all": "Since they started"}
@@ -32,12 +32,12 @@ class Views:
 
     # The game being played
 
-    def marks(self, only=None):
-        """What each running test bought in this game."""
+    def marks(self, ticker, only=None):
+        """What each running test bought in the game on the chart. For a moment after a game ends, the two can differ."""
         rows, online = self.files.tests()
         found = []
         for test in rows if online else []:
-            if test["finished"] or not test.get("slots") or (only and test["id"] != only):
+            if test["finished"] or not test.get("slots") or test.get("ticker") != ticker or (only and test["id"] != only):
                 continue
             for i, (chosen, slot) in enumerate(zip(test["plan"]["slots"], test["slots"]), 1):
                 e = slot.get("event") or {}
@@ -55,7 +55,7 @@ class Views:
         price = data["price"] if data["price"] and data["now"] - data["price"]["at"] <= 10_000 else None
         return dict(online=data["online"], now=data["now"], market=market, price=price, fresh=fresh,
                     quote=quote if fresh else None, points=[p for p in data["points"] if p[0] > since],
-                    marks=self.marks(only if only and RUN.fullmatch(only) else None) if market else [],
+                    marks=self.marks(market["ticker"], only if only and RUN.fullmatch(only) else None) if market else [],
                     ends=self.clock.time(utc_iso_ms(market["close"])) if market else None)
 
     def panel(self, only=None):
@@ -71,29 +71,39 @@ class Views:
         for i, chosen in enumerate(plan["slots"]):
             saved = result["slots"][i] if result else None
             now = live[i] if live else None
-            net = D(saved["net"]) if saved else D(0)
-            e = now.get("event") if now else None
-            # The report catches up a moment after a trade ends. Count it here so the two never disagree on screen.
-            if e and e.get("state") == "closed" and e.get("net") is not None and not self.counted(test, e, i):
-                net += D(e["net"])
+            facts = self.facts(test, i, saved, now.get("event") if now else None)
             slots.append(dict(
-                chosen, name=words.name(chosen["key"]), net=net, left=D(chosen["cash"]) + net, saved=saved, now=now,
-                sentence=self.sentence(test, chosen, now) if playing else None,
+                chosen, name=words.name(chosen["key"]), net=facts["net"], left=D(now["cash"]) if playing else D(chosen["cash"]) + facts["net"],
+                saved=saved, now=now, facts=facts, sentence=self.sentence(test, chosen, now) if playing else None,
                 waiting=D(now["held"]) + D(now["reserve"]) if now else D(0)))
         total = sum((s["net"] for s in slots), D(0))
         start = sum((D(s["cash"]) for s in plan["slots"]), D(0))
         return dict(id=test["id"], plan=plan, state=test["state"], label=words.STATES[test["state"]], finished=test["finished"], online=test["online"],
                     title=" and ".join(s["name"] for s in slots) if len(slots) < 3 else f"{slots[0]['name']} and {len(slots) - 1} more",
-                    slots=slots, net=total, start=start, left=start + total, result=result, end=test.get("end") or (result or {}).get("end") or plan["end"],
-                    trades=sum(s["saved"]["finished"] for s in slots if s["saved"]), games=(result or {}).get("played", 0),
+                    slots=slots, net=total, start=start, left=sum((s["left"] for s in slots), D(0)), result=result, end=test.get("end") or (result or {}).get("end") or plan["end"],
+                    trades=sum(s["facts"]["finished"] for s in slots), games=(result or {}).get("played", 0),
                     waiting=sum((s["waiting"] for s in slots), D(0)))
 
-    def counted(self, test, e, i):
-        if not e.get("at"):
-            return True
-        close = boundary(parse_utc(e["at"])) + PERIOD
-        saved = (self.files.read("recipe-tests/report", test["id"], f"games-{utc_iso(close)[:10]}.json") or {}).get(ticker_for(close))
-        return bool(saved and saved["slots"][i]["state"] == "closed")
+    def facts(self, test, i, saved, e):
+        """A slot's totals. The saved report catches up when a game ends, so this game's trade is added once until then."""
+        saved = saved or {}
+        got = {k: D(saved.get(k) or 0) for k in ("net", "tried", "qty", "fees", "drop", "locked")}
+        got.update(wins=saved.get("wins", 0), finished=saved.get("finished", 0))
+        paid = D(saved.get("price") or 0) * got["qty"]
+        if e and e.get("at"):
+            close = boundary(parse_utc(e["at"])) + PERIOD
+            game = (self.files.read("recipe-tests/report", test["id"], f"games-{utc_iso(close)[:10]}.json") or {}).get(ticker_for(close))
+            old = game["slots"][i] if game else None
+            if old is None:
+                got["tried"] += D(e["tried"])
+                got["qty"] += D(e.get("qty") or 0)
+                got["fees"] += D(e.get("fee") or 0)
+                paid += D(e.get("price") or 0) * D(e.get("qty") or 0)
+            if e["state"] == "closed" and (old is None or old["state"] in PENDING):
+                got["net"] += D(e["net"])
+                got["finished"] += 1
+                got["wins"] += D(e["net"]) > 0
+        return dict(got, price=paid / got["qty"] if got["qty"] else None)
 
     def sentence(self, test, chosen, now):
         if not test["online"]:
@@ -105,7 +115,7 @@ class Views:
         e = now.get("event")
         if e is None:
             return "Waiting for the next game."
-        if now.get("failed"):
+        if now.get("failed") and not e.get("at"):
             return "Something went wrong with this slot, so it is sitting this game out."
         if e.get("state") == "skip":
             return words.look(chosen["key"], now.get("seeing"), now=True)
@@ -199,9 +209,9 @@ class Views:
         for slot in test["slots"]:
             saved = slot["saved"]
             slot["skips"] = [(words.SKIPS[k], n) for k, n in sorted(saved["reasons"].items(), key=lambda x: -x[1]) if k in words.SKIPS] if saved else []
-        issues = (test["result"] or {}).get("issues", {})
+        issues = dict((test["result"] or {}).get("issues", {}), missed=(test["result"] or {}).get("missed", 0))
         return dict(self.panel(key if not test["finished"] else None), test=test, games=listed, page=page, pages=pages, total=len(games),
-                    uncounted=sum(issues.values()), issues=[(words.ISSUES[k], n) for k, n in issues.items() if k in words.ISSUES])
+                    uncounted=sum(issues.values()), issues=[(words.ISSUES[k], n) for k, n in issues.items() if n and k in words.ISSUES])
 
     # Compare
 
@@ -222,7 +232,7 @@ class Views:
         rows.sort(key=lambda r: (not r["ready"], -r["net"], r["name"]))
         ready = [r for r in rows if r["ready"]]
         place = 0
-        for i, r in enumerate(ready):
+        for i, r in enumerate(ready if len(ready) > 1 else []):
             place = place if i and r["net"] == ready[i - 1]["net"] else i + 1
             r["place"] = place
         when = {"day": "in the last 24 hours", "week": "in the last 7 days", "all": "since they started"}[period]
@@ -233,25 +243,25 @@ class Views:
             best = [r for r in ready if r["net"] == ready[0]["net"]]
             names = " and ".join(r["name"] for r in best) if len(best) < 3 else f"{best[0]['name']} and {len(best) - 1} others"
             top = ready[0]["net"]
-            headline = f"{names} made the most, {words.money(top)}" if top > 0 else f"{names} broke even. No recipe made money" if not top else f"Every recipe lost money. {names} lost the least, {words.money(-top)}"
+            headline = f"{names} made the most, {words.money(top)}" if top > 0 else f"{names} broke even. No ranked recipe made money" if not top else f"No ranked recipe made money. {names} lost the least, {words.money(-top)}"
             why = f"After fees, {when}."
         return dict(base, rows=rows, headline=headline, why=why, bar=bar, twins={r["key"]: self.twin(r["key"], [x["key"] for x in rows]) for r in rows})
 
     @staticmethod
     def twin(key, keys):
-        """Two names for the same rules are one recipe, and the page says so."""
+        """Two names for the same rules, and the page says so."""
         for other in keys:
             if other == key:
                 return None
             if words.same_rules(key, other):
-                return words.name(other)
+                return words.alike(key, other)
         return None
 
     def recipe(self, key):
         if key not in ALL:
             return None
         account = None
-        for name, lists in (("quiet/results.json", ("accounts",)), ("comparisons/results.json", ("accounts", "execution"))):
+        for name, lists in ((FIRST, ("accounts",)), ("comparisons/results.json", ("accounts", "execution"))):
             report = self.files.read(name)
             for part in lists:
                 account = account or next((dict(r, as_of=report["as_of"], since=r.get("since")) for r in (report or {}).get(part, []) if r["key"] == key), None)
@@ -270,13 +280,15 @@ class Views:
         status = self.files.read("lab/status.json") or {}
         runs = status.get("runs", [])
         current = self.fair_status()
-        if run and not any(p["id"] == run for p in runs):
+        known = {p["id"] for p in runs}
+        # A test that was just started has nothing to show yet. Say that, and never show another test in its place.
+        if run not in known and run != (self.files.read("lab-inbox/plan.json") or {}).get("id"):
             run = None
         run = run or (status.get("id") if any(p["id"] == status.get("id") for p in runs) else None) or (runs[0]["id"] if runs else None)
         board = self.files.read("lab", run, "scores.json") if run else None
         online = self.files.fresh(status, 45) and status.get("rules") == FAIR_RULES
         base = dict(runs=[dict(id=p["id"], start=p["start"], title=f"{self.clock.day(p['start'])}, {words.count(p['days'], 'day')}, {words.name(p['challenger'])} against {words.name(p['baseline'])}") for p in runs],
-                    run=run, online=online, current=current, board=board, recipes=[(t, [k for k in rules.RECIPES if words.CATALOG[k]["group"] == c]) for c, t in words.GROUPS],
+                    run=run, waits=bool(run) and not board, online=online, current=current, board=board, recipes=[(t, [k for k in rules.RECIPES if words.CATALOG[k]["group"] == c]) for c, t in words.GROUPS],
                     opened=bool(period), ready=online and (not status.get("id") or status.get("finished")), periods=PERIODS)
         if not board:
             return base
@@ -495,12 +507,15 @@ class Views:
                      f"No new Bitcoin price since {self.clock.full(last)}." if last else "Its data cannot be read right now.")]
         quote = (game or {}).get("quote") if watching else None
         rows.append(dict(name="Up and Down prices", ok=bool(quote and utc_now().timestamp() * 1000 - quote["at"] <= 5000) if watching else None,
-                         text="Fresh." if quote and utc_now().timestamp() * 1000 - quote["at"] <= 5000 else "Paused. Nothing buys until they are fresh again." if watching else "Unknown, because recipe tests are not reporting."))
-        for title, path, key, limit in (("Recipe tests", "recipe-tests/report/status.json", "at", 45), ("First practice accounts", "quiet/results.json", "as_of", 45),
+                         text="Fresh." if quote and utc_now().timestamp() * 1000 - quote["at"] <= 5000 else "Paused. They show again here once they are fresh." if watching else "Unknown, because recipe tests are not reporting."))
+        for title, path, key, limit in (("Recipe tests", "recipe-tests/report/status.json", "at", 45), ("First practice accounts", FIRST, "as_of", 45),
                                         ("Practice accounts", "comparisons/results.json", "as_of", 45), ("Fair test", "lab/status.json", "at", 45),
                                         ("Five-minute favorites", "favorites/forward.json", "at", 100), ("Buy now or wait", "maker/results.json", "as_of", 90),
                                         ("Research", "discovery/brief.json", "at", 100), ("AI analysts", "analysts/index.json", "at", 100)):
             data = self.files.read(path)
+            if path == FIRST and not watching:
+                rows.append(dict(name=title, ok=None, text="Unknown, because recipe tests are not reporting."))
+                continue
             ok = self.files.fresh(data, limit, key)
             rows.append(dict(name=title, ok=ok, text="Working." if ok else f"Stopped reporting {self.clock.ago(data.get(key))}. Saved results still show." if data else "Has not reported yet."))
         return rows

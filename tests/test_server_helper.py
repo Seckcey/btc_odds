@@ -25,14 +25,17 @@ def server(tmp_path):
     (home / "caddy/Caddyfile").write_text("old\n")
     saved = hash_password("a-brand-new-password")
     # A shell function, because some test folders do not allow programs to run from them.
-    docker = f"() {{ echo \"$*\" >> '{log}'; case \"$*\" in *hash-password*) cat >/dev/null; echo '{saved}';; esac; }}"
+    docker = f"() {{ echo \"$*\" >> '{log}'; case \"$*\" in *hash-password*) cat >/dev/null; echo '{saved}';; " \
+             f"*generate-secret*) echo $RANDOM$RANDOM$RANDOM | sha256sum | cut -c1-64;; *sign_ws_handshake*) cat >/dev/null;; " \
+             f"*images.yaml*'config --images'*) grep -oE 'kalshi-btc-lab:analysts-[0-9]+' '{home}/images.yaml' || echo kalshi-btc-lab:0.2.0;; " \
+             f"*'config --images'*) echo kalshi-btc-lab:0.2.0;; *'collector'*) [ ! -e '{home}/refuse' ];; esac; }}"
     for name in ("runtime.env", "site.env"):
         (home / "secrets" / name).write_text(f"AUTH_ENABLED=true\nDASHBOARD_USERNAME=owner\nDASHBOARD_PASSWORD_HASH='old'\nWHO={name}\n")
 
     def call(*args, typed=""):
         log.unlink(missing_ok=True)
         done = subprocess.run(["bash", str(HELPER), *args], input=typed, text=True, capture_output=True, timeout=30,
-                              env={**os.environ, "KALSHI_LAB_HOME": str(home), "BASH_FUNC_docker%%": docker})
+                              env={**os.environ, "KALSHI_LAB_HOME": str(home), "BASH_FUNC_docker%%": docker, "BASH_FUNC_sudo%%": '() { "$@"; }'})
         asked = [line for line in (log.read_text().splitlines() if log.exists() else []) if line != "info"]
         return done, asked
     call.home, call.saved = home, saved
@@ -65,17 +68,57 @@ def test_the_recorder_moves_only_once_live_is_stopped(server):
 def test_analysts_need_their_pinned_image(server):
     (server.home / "images.yaml").write_text("services:\n  analysts:\n    image: kalshi-btc-lab:analysts-2\n")
     done, asked = server("start", "analysts")
-    assert done.returncode == 0 and f"-f {server.home}/images.yaml" in asked[0]
+    assert done.returncode == 0 and "analysts-2" in done.stdout and f"-f {server.home}/images.yaml" in asked[-1] and asked[-1].endswith("analysts")
+    # Naming the analysts is not enough. Without an image of its own the shared one would run.
+    (server.home / "images.yaml").write_text("services:\n  analysts:\n    environment:\n      LOG_LEVEL: DEBUG\n")
+    done, asked = server("restart", "analysts")
+    assert done.returncode != 0 and "no pinned image" in done.stderr and not any(" up " in line for line in asked)
+
+
+@pytest.fixture
+def key(server, tmp_path):
+    path = tmp_path / "new.pem"
+    path.write_text("not a real key\n")
+    settings = server.home / "secrets/runtime.env"
+    settings.write_text(settings.read_text() + "KALSHI_API_KEY_ID=old\nKALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/kalshi_readonly.pem\n")
+    (server.home / "keys").mkdir()
+    (server.home / "keys/kalshi_readonly.pem").write_text("the working key")
+    return lambda: server("set-kalshi-key", "new", str(path), "--live-is-stopped"), settings
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_new_key_and_its_id_switch_together_or_not_at_all(server, key, starts):
+    install, settings = key
+    before = settings.read_text()
+    if not starts:
+        (server.home / "refuse").touch()
+    done, _ = install()
+    names = sorted(p.name for p in (server.home / "keys").iterdir())
+    assert (server.home / "keys/kalshi_readonly.pem").read_text() == "the working key" and len(names) == 2
+    assert not (server.home / "secrets/runtime.env.before-key").exists()
+    if starts:
+        assert done.returncode == 0, done.stderr
+        saved = dict(line.split("=", 1) for line in settings.read_text().splitlines())
+        assert saved["KALSHI_API_KEY_ID"] == "new" and saved["KALSHI_PRIVATE_KEY_PATH"].split("/")[-1] in names and saved["KALSHI_PRIVATE_KEY_PATH"] != "/run/kalshi-keys/kalshi_readonly.pem"
+    else:
+        assert done.returncode != 0 and "put back" in done.stderr and settings.read_text() == before
 
 
 def test_a_new_password_is_saved_twice_and_only_the_site_restarts(server):
     done, asked = server("reset-password", typed="frank\na-brand-new-password\na-brand-new-password\n")
     assert done.returncode == 0, done.stderr
+    marks = []
     for name in ("runtime.env", "site.env"):
         path = server.home / "secrets" / name
-        assert path.read_text().splitlines() == ["AUTH_ENABLED=true", f"WHO={name}", "DASHBOARD_USERNAME=frank", f"DASHBOARD_PASSWORD_HASH='{server.saved}'"]
-        assert path.stat().st_mode & 0o777 == 0o600
-    assert len(asked) == 2 and "--network none" in asked[0] and asked[1].endswith("--force-recreate site")
+        *lines, mark = path.read_text().splitlines()
+        assert lines == ["AUTH_ENABLED=true", f"WHO={name}", "DASHBOARD_USERNAME=frank", f"DASHBOARD_PASSWORD_HASH='{server.saved}'"]
+        assert re.fullmatch(r"DASHBOARD_SESSION_SECRET=[a-f0-9]{64}", mark) and path.stat().st_mode & 0o777 == 0o600
+        marks.append(mark.split("=")[1])
+    # New and separate, so every open session ends and neither set of pages can open the other's.
+    assert marks[0] != marks[1] and not any(m in " ".join(asked) + done.stdout + done.stderr for m in marks)
+    assert all("--network none" in line for line in asked[:3]) and len(asked) == 4 and asked[3].endswith("--force-recreate site")
+    assert "restart collector --live-is-stopped" in done.stdout
     assert "a-brand-new-password" not in " ".join(asked) + done.stdout + done.stderr
     assert server.saved not in " ".join(asked) + done.stdout + done.stderr
 
@@ -105,6 +148,7 @@ def test_a_new_domain_keeps_the_open_file_and_restarts_only_caddy(server):
 def test_setup_installs_the_same_helper_and_gives_the_site_no_key():
     text = (ROOT / "deploy/proxmox-vm/bootstrap-ubuntu-vm.sh").read_text(encoding="utf-8")
     assert 'install -m 755 "${APP_DIR}/deploy/proxmox-vm/kalshi-lab" /usr/local/bin/kalshi-lab' in text and "HELPER" not in text
+    assert "pytest" not in text  # The image has no Live code or deployment files, and tests belong on another computer.
     copied = text.split("grep -E '^(", 1)[1].split(")=", 1)[0]
     assert "KALSHI" not in copied and "SECRET" not in copied
 
@@ -123,7 +167,7 @@ def test_the_new_services_reach_only_what_they_need(name):
     writes = lambda text: [target for _, target in re.findall(r"^      - (\S+?):(/\S+)$", text, re.M) if not target.endswith(":ro")]
     assert writes(site) == ["/data/site", "/data/recipe-tests/inbox", "/data/lab-inbox", "/data/analysts-control"]
     assert writes(tests) == ["/recipe-tests"]
-    assert "/state" not in site and "/raw" not in site
+    assert not re.search(r"/state|/raw|/quiet:", site)
     assert "network_mode: none" in tests and "env_file" not in tests and "ports:" not in tests
     images = re.findall(r"^    image: (\S+)$", (ROOT / name).read_text(encoding="utf-8"), re.M)
     if name == "compose.yaml":  # A local copy builds once and every service shares that image.

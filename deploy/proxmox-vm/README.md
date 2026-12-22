@@ -195,9 +195,9 @@ To undo it, see [going back to the old pages](../../docs/practice/operations.md#
 - `kalshi-lab status` — container health & disk growth
 - `kalshi-lab logs collector` — follow live collector logs
 - `kalshi-lab set-domain btc-odds.example.com` — enable Let's Encrypt HTTPS once DNS points to the VM
-- `kalshi-lab set-kalshi-key --live-is-stopped` — install a read-only Kalshi API key (`/srv/kalshi-btc-lab/keys/kalshi_readonly.pem`) for WebSocket order-book deltas & BRTI
+- `kalshi-lab set-kalshi-key --live-is-stopped` — install a read-only Kalshi API key in its own file under `/srv/kalshi-btc-lab/keys` for WebSocket order-book deltas & BRTI. The old key stays until you delete it
 - `kalshi-lab replay --live-is-stopped` — run Phase B L2 replay in CLI
-- `kalshi-lab reset-password` — change the dashboard sign-in and restart only the website
+- `kalshi-lab reset-password` — change the dashboard sign-in, sign everyone out and restart only the website
 - `kalshi-lab start|stop|restart site recipe-tests` — touch only the services you name
 
 It refuses anything that could restart the recorder while Apex Live runs, or move a study to another version. [All its rules](../../docs/practice/operations.md#the-server-helper).

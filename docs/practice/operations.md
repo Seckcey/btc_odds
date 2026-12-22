@@ -128,7 +128,7 @@ All first-column paths below are relative to **`$RUN/data` on the host**. The sa
 | `discovery/` | `research.db` with `cohorts` and `rounds`, `worker.lock`, optional operator `PAUSE` and `report/brief.json`. The container writes under `/research`. The [coverage report](quote-coverage.md) lives alongside the briefing in `report/rounds.json`. |
 | `favorites/` | `forward.db` and `history.db`, one ledger per experiment with `meta`, `games` and `entries`. Two lock files and an optional operator `PAUSE`. `report/` holds `forward.json`, `history.json` and one file per wallet in `forward/` and `history/`. The container writes under `/favorites`. The dashboard sees only the report at `/data/favorites`. |
 | `recipe-tests/inbox/` | One `<id>.json` for each requested test and `<id>.stop` for each stop. The website writes them. |
-| `recipe-tests/` and `recipe-tests/report/` | One `<id>.sqlite3` wallet per test, then `status.json`, `game.json`, `compare.json` and a folder of results per test. |
+| `recipe-tests/` and `recipe-tests/report/` | One `<id>.sqlite3` wallet per test, then `status.json`, `game.json`, `compare.json`, `accounts.json` (a copy of the first five accounts, so the website never sees that ledger) and a folder of results per test. |
 | `site/sign-in.sqlite3` | The website's own sessions and lockouts. Private. Losing it only signs people out. |
 | `analysts/control/control.db` | The web server commits `changes`, `ratings`, `reveals` and `reviews`. The optional worker reads the controls at `/control`. |
 | `analysts/worker/` | `state/analysts.db` contains `meta`, `batches`, `jobs`, `attempts` and `proposals`. `report/index.json` and `report/day-YYYY-MM-DD.json` expose a bounded view. The writer retains a lock. The index lists at most 90 daily batches and 100 queued ideas. |
@@ -151,20 +151,23 @@ The server's `kalshi-lab` command is [this file](../../deploy/proxmox-vm/kalshi-
 |---|---|
 | `kalshi-lab status`, `kalshi-lab logs site` | Look only |
 | `kalshi-lab start\|stop\|restart` with `site`, `recipe-tests`, `analysts` or `caddy` | Touches only the names you give |
-| `kalshi-lab reset-password` | Saves the new sign-in for the website and the recorder, then restarts only the website |
+| `kalshi-lab reset-password` | Saves the new sign-in, signs everyone out and restarts only the website |
 | Anything on `collector`, `set-kalshi-key`, `replay` | Refuses until you stop Apex Live and add `--live-is-stopped` |
 | Anything on a study (`quiet`, `comparisons`, `maker`, `lab`, `favorites`, `discovery`) | Refuses. A restart could move it to another version and end its study. |
 | `kalshi-lab update` | Refuses. Follow the release steps. |
 
-`analysts` starts only when `/srv/kalshi-btc-lab/images.yaml` pins its exact image. That file is a normal Compose file and can pin any service.
+`analysts` starts only when `/srv/kalshi-btc-lab/images.yaml` gives it an image of its own. The helper asks Compose which image would really run and refuses the shared one. That file is a normal Compose file and can pin any service.
 
-After a password reset the recorder still has the old sign-in until its next restart. That matters only if you go back to the old pages.
+A password reset also makes new session secrets, so every signed-in browser has to sign in again. The recorder keeps the old password and the old sessions until it restarts. That matters as soon as anyone can reach the old pages, so read the next section before you go back to them.
+
+`set-kalshi-key` saves the new key in its own file and switches the key and its ID together. If the recorder does not start, it puts the old pair back.
 
 ## Going back to the old pages
 
-1. Stop the analyst worker. It stays off until its version matches the pages.
-2. Put back the saved Caddy file by writing into the existing file, not by replacing it. Validate it, then reload Caddy.
-3. Check the sign-in page, then stop `site` and `recipe-tests`.
+1. Find out whether the password was reset since the new pages went live. If it was, the recorder still accepts the old password and old sessions. Get the owner's approval to stop Apex Live, stop it, then run `kalshi-lab restart collector --live-is-stopped`. Check that the old password is refused and that prices are fresh before Live starts again. Never skip this step or do it after step 3. If you are not sure, treat it as reset.
+2. Stop the analyst worker. It stays off until its version matches the pages.
+3. Put back the saved Caddy file by writing into the existing file, not by replacing it. Validate it, then reload Caddy.
+4. Check the sign-in page, then stop `site` and `recipe-tests`.
 
 The recorder, the studies and every ledger stay as they are. Recipe tests keep their files. A test marks the games it missed as not counted when it starts again.
 

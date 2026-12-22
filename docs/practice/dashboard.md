@@ -23,7 +23,7 @@ Blue is Up and plum is Down. Green and red only mean money made or lost.
 
 ## My tests · `/`
 
-The top shows the current game: time left, Bitcoin compared with the price to beat, and what Up and Down cost. Dots mark what your tests bought. **Pop out** opens the same picture in a small window at `/round`. If no good price arrives for 5 seconds, it says **Prices paused**.
+The top shows the current game: time left, Bitcoin compared with the price to beat, and what Up and Down cost. Dots mark what your tests bought. **Pop out** opens the same picture in a small window at `/round`. If no good price arrives for 5 seconds, it says that Up and Down prices have paused. A Bitcoin price older than 10 seconds shows its time instead of **Now**.
 
 Below it, each test shows what it is doing now, its money and when it ends. Open one to see every game and why it bought or skipped.
 
@@ -42,6 +42,8 @@ The rules match a Live slot. A test sends at most one buy order per slot in each
 | After a restart or missing data | What happens |
 |---|---|
 | The app restarts during a game | Money and trades are kept. That game is marked not counted, and the test won't buy again until the next one. |
+| Kalshi closes or changes a game early, or the recorder's records can't be read | Like Live, the test drops any order it was about to send. If the game itself changed, it buys nothing more in it. The game is not counted. |
+| The app is off for a whole game | The test page counts it as a game that was not counted. |
 | Kalshi's result is late | The money stays on hold for a day. After that the buy is marked unknown and its cost stays spent. |
 | The app's rules change | The test ends and keeps its record. Start a new one. |
 
@@ -62,7 +64,7 @@ A test sees the same offers Live sees, but it doesn't take them away from anyone
 
 ### All recipes
 
-This ranks the 37 always-on practice accounts. Recipes that started with different money are in separate lists. A game counts only when every ranked recipe in that list could see clean prices, so the list is fair. A recipe needs 10 trades for the last day, or 50 for longer, before it gets a rank. Choose a recipe to see its rules and last trades.
+This ranks the 37 always-on practice accounts. Recipes that started with different money are in separate lists. A game counts only when every ranked recipe in that list could see clean prices, so the list is fair. A recipe needs 10 trades for the last day, or 50 for longer, before it gets a rank, and two recipes must qualify before anyone gets one. **Worst trade** is the biggest single loss. Choose a recipe to see its rules and last trades.
 
 ### Fair test
 

@@ -6,7 +6,7 @@
 <p class="back"><a href="/">My tests</a></p>
 <div id="summary" data-live>
 <div class="head"><h1>{{ test.title }}</h1>{{ bits.net(test.net) }}</div>
-<p class="intro">{{ test.label }}. {{ test.left|money }} from {{ test.start|money }}{% if test.waiting %}, with {{ test.waiting|money }} of it in a trade{% endif %}.
+<p class="intro">{{ test.label }}. {{ test.left|money }} left from {{ test.start|money }}{% if test.waiting %}, and {{ test.waiting|money }} is in a trade{% endif %}.
 {% if test.finished %}It ran from {{ test.plan.start|full }} to {{ test.end|full }}.{% else %}Started {{ test.plan.start|full }}{% if test.state != 'scheduled' %}, runs{% else %}, set to run{% endif %} until {{ test.end|full }}.{% endif %}</p>
 {% if not test.online and not test.finished %}<p class="alert">Recipe tests are not reporting right now. This test is saved, and it picks up where it left off.</p>{% endif %}
 <p class="buttons">
@@ -25,21 +25,21 @@
   <dl class="facts">
     <div><dt>Money left</dt><dd>{{ s.left|money }} <span class="soft">of {{ s.cash|money }}</span></dd></div>
     <div><dt>Contracts per buy</dt><dd>{{ s.size }}</dd></div>
-    {% if s.saved %}
-    <div><dt>Tried to buy</dt><dd>{{ s.saved.tried|count('contract') }}</dd></div>
-    <div><dt>Bought</dt><dd>{{ s.saved.qty|count('contract') }}</dd></div>
-    <div><dt>Average price</dt><dd>{{ s.saved.price|cents(2) if s.saved.price else 'No buys yet' }}</dd></div>
-    <div><dt>Fees</dt><dd>{{ s.saved.fees|money }}</dd></div>
-    <div><dt>Won money</dt><dd>{{ s.saved.wins }} of {{ s.saved.finished|count('trade') }}</dd></div>
-    <div><dt>Worst drop</dt><dd>{{ s.saved.drop|money }}</dd></div>
-    {% if s.saved.locked and s.saved.locked|float %}<div><dt>Spent, result unknown</dt><dd>{{ s.saved.locked|money }}</dd></div>{% endif %}
+    {% if s.saved or s.facts.tried %}
+    <div><dt>Tried to buy</dt><dd>{{ s.facts.tried|count('contract') }}</dd></div>
+    <div><dt>Bought</dt><dd>{{ s.facts.qty|count('contract') }}</dd></div>
+    <div><dt>Average price</dt><dd>{{ s.facts.price|cents(2) if s.facts.price else 'No buys yet' }}</dd></div>
+    <div><dt>Fees</dt><dd>{{ s.facts.fees|money }}</dd></div>
+    <div><dt>Won money</dt><dd>{{ s.facts.wins }} of {{ s.facts.finished|count('trade') }}</dd></div>
+    <div><dt>Worst drop</dt><dd>{{ s.facts.drop|money }}</dd></div>
+    {% if s.facts.locked %}<div><dt>Spent, result unknown</dt><dd>{{ s.facts.locked|money }}</dd></div>{% endif %}
     {% endif %}
   </dl>
   {% if s.skips %}<details id="skips{{ loop.index }}"><summary>Why it did not buy</summary><ul>{% for text, n in s.skips %}<li>{{ text }}, {{ n|count('game') }}</li>{% endfor %}</ul></details>{% endif %}
 </section>
 {% endfor %}
-<p class="soft">{% if test.plan.cap %}Game limit {{ test.plan.cap|money }}{% if test.slots|length > 1 %}, shared by all slots{% endif %}.{% else %}No game limit.{% endif %} The money left includes fees. {% if uncounted %}{{ uncounted|count('game was', 'games were') }} not clean.{% endif %}</p>
-{% if issues %}<details id="issues"><summary>Games that were not clean</summary><ul>{% for text, n in issues %}<li>{{ text }} {{ n|count('game') }}.</li>{% endfor %}</ul></details>{% endif %}
+<p class="soft">{% if test.plan.cap %}Game limit {{ test.plan.cap|money }}{% if test.slots|length > 1 %}, shared by all slots{% endif %}.{% else %}No game limit.{% endif %} The money left includes fees. {% if uncounted %}{{ uncounted|count('game was', 'games were') }} not counted.{% endif %}</p>
+{% if issues %}<details id="issues"><summary>Games that were not counted</summary><ul>{% for text, n in issues %}<li>{{ text }} {{ n|count('game') }}.</li>{% endfor %}</ul></details>{% endif %}
 </div>
 <h2 id="games-title">Games</h2>
 <div id="games" data-live>

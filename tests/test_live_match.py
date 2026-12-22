@@ -17,7 +17,7 @@ from apex_live.recipes import RECIPES as LIVE
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES, net_buy_cost, walk_book_to_buy, walk_book_to_sell
 from kalshi_btc_lab.recipe_tests import plan as rules
 from kalshi_btc_lab.recipe_tests.engine import Game, Test
-from kalshi_btc_lab.time_utils import utc_iso
+from kalshi_btc_lab.time_utils import parse_utc, utc_iso
 
 from test_quiet_trials import MARKET, OPEN, snapshot
 
@@ -27,7 +27,8 @@ class Exchange:
     key_id = "synthetic"
 
     def __init__(self, feed):
-        self.feed, self.sent, self.fills, self.checking = feed, [], {}, None
+        self.feed, self.sent, self.fills, self.checking, self.pair = feed, [], {}, None, None
+        self.ranges = DEFAULT_TAPERED_PRICE_RANGES
 
     def balance(self):
         return D(100000)
@@ -35,7 +36,7 @@ class Exchange:
     def market(self, ticker):
         if self.checking:  # The price can move while Live checks the account.
             self.checking()
-        return dict(open_time=MARKET["open_time"], close_time=MARKET["close_time"], price_ranges=DEFAULT_TAPERED_PRICE_RANGES)
+        return dict(open_time=MARKET["open_time"], close_time=MARKET["close_time"], price_ranges=self.ranges)
 
     def check_position(self, *_):
         pass
@@ -55,7 +56,8 @@ class Exchange:
             return dict(remaining_count="0.00", order_id="accepted", client_order_id=payload["client_order_id"])
         asks = sorted((1 - D(str(p)), D(str(n))) for p, n in quote["bids"]["no" if side == "yes" else "yes"])
         walk = walk_book_to_buy([(p, n) for p, n in asks if p <= price], size)
-        self.sent.append(dict(side=side, limit=price, size=size))
+        slot = next(i for i, s in self.pair.desk.slots.items() if s["pending"] and s["pending"]["payload"]["client_order_id"] == payload["client_order_id"])
+        self.sent.append(dict(slot=slot, side=side, limit=price, size=size, at=self.pair.now))
         got = walk.fillable_qty
         self.fills[payload["client_order_id"]] = dict(
             qty=str(got), gross=str(walk.gross_usd), fees=str(walk.net_cash_usd - walk.gross_usd), order_id="synthetic")
@@ -66,18 +68,20 @@ class Exchange:
 
 
 class Both:
-    def __init__(self, tmp_path, slots, cap):
+    def __init__(self, tmp_path, slots, cap, ranges=DEFAULT_TAPERED_PRICE_RANGES):
+        market = dict(MARKET, price_ranges=ranges)
         self.now = OPEN
         self.feed = tmp_path / "quote.json"
         self.feed.write_text(json.dumps({"gap": True}))
         self.exchange = Exchange(self.feed)
+        self.exchange.pair, self.exchange.ranges = self, ranges
         (tmp_path / "live").mkdir()
         self.desk = Desk(tmp_path / "live", self.feed, self.exchange, lambda: self.now)
-        self.reader = LiveRound(MARKET, OPEN)
+        self.reader = LiveRound(market, OPEN)
         (tmp_path / "paper/report").mkdir(parents=True)
         settings = rules.settings(dict(slots=[dict(key=k, cash=c, size=n) for k, c, n in slots], cap=cap, days=1))
         self.test = Test(tmp_path / "paper", rules.freeze(settings, "a" * 24, OPEN - timedelta(minutes=1)), OPEN)
-        self.game = Game(MARKET, self.test.slots, started_at=OPEN)
+        self.game = Game(market, self.test.slots, started_at=OPEN)
         self.started = False
         self.slots, self.cap = slots, cap
 
@@ -102,12 +106,18 @@ class Both:
                 self.desk.step()
 
     def live(self):
-        return [(o["side"], o["limit"], o["size"]) for o in self.exchange.sent]
+        return sorted((o["slot"], o["side"], o["limit"], o["size"]) for o in self.exchange.sent)
+
+    def orders(self):
+        return [(i, o) for i, s in enumerate(self.test.slots, 1) for o in s.broker.orders.values() if o.side_action == "buy"]
 
     def paper(self):
-        orders = [o for s in self.test.slots for o in s.broker.orders.values() if o.side_action == "buy"]
-        orders.sort(key=lambda o: o.submitted_at_utc)
-        return [(o.side, D(o.limit_price), D(o.requested_qty)) for o in orders]
+        return sorted((i, o.side, D(o.limit_price), D(o.requested_qty)) for i, o in self.orders())
+
+    def times(self):
+        """Seconds into the game, slot by slot. Paper waits out the 1.25 seconds that Live spends on its account check."""
+        live = {o["slot"]: (o["at"] - OPEN).total_seconds() for o in self.exchange.sent}
+        return live, {i: (parse_utc(o.submitted_at_utc) - OPEN).total_seconds() for i, o in self.orders()}
 
 
 @pytest.fixture
@@ -144,22 +154,43 @@ def test_same_35_recipes():
     assert LIVE.keys() == rules.RECIPES.keys() and all(LIVE[k] is rules.RECIPES[k] for k in LIVE)
 
 
+# Written out by hand. The first price is in the range that recipe buys. The second is not, so nothing may happen there.
+LOWER = {k for k in rules.RECIPES if k.startswith("lower_")}
+LATE = {"later": 480, "later_hold": 480}
+
+
 @pytest.mark.parametrize("key", sorted(rules.RECIPES))
-@pytest.mark.parametrize("opts", [{}, dict(bid=".869", ask=".870"), dict(bid=".879", ask=".880")], ids=["usual", "lower", "low2"])
-def test_every_recipe_buys_at_the_same_time_price_and_size(both, key, opts):
+@pytest.mark.parametrize("fits", [True, False], ids=["fits", "too_far"])
+def test_every_recipe_buys_at_the_same_time_price_and_size(both, key, fits):
+    price = ".870" if (key in LOWER) == fits else ".920"
+    opts, start = dict(bid=str(D(price) - D(".001" if price == ".920" else ".01")), ask=price), LATE.get(key, 180)
     pair = both((key, "100", 5))
-    play(pair, stop=182, **opts)
-    play(pair, start=182, stop=184, step=.5, **opts)
-    play(pair, start=184, stop=490, step=4, **opts)
-    play(pair, start=490, stop=496, step=.5, **opts)
-    assert pair.live() == pair.paper() and len(pair.live()) <= 1
-    assert held(pair)[0] == held(pair)[1]
+    play(pair, stop=start - 70, step=4, **opts)
+    play(pair, start=start - 70, stop=start - 2, **opts)
+    play(pair, start=start - 2, stop=start + 6, step=.25, **opts)
+    assert pair.live() == pair.paper() == ([(1, "yes", D(price), D(5))] if fits else [])
+    assert held(pair) == ((5, 5) if fits else (0, 0))
+    live, paper = pair.times()
+    assert (live, paper) == (({1: start}, {1: start + 1.25}) if fits else ({}, {}))
+
+
+def test_a_price_between_two_steps_of_the_grid(tmp_path):
+    cents = (dict(start="0.01", end="0.99", step="0.01"),)
+    for ask, ranges, buys in ((".925", DEFAULT_TAPERED_PRICE_RANGES, 1), (".925", cents, 0), (".920", cents, 1)):
+        folder = tmp_path / f"{ask}-{len(ranges)}"
+        folder.mkdir()
+        pair = Both(folder, [("settle", "100", 5)], None, ranges)
+        try:
+            play(pair, stop=190, step=.5, bid=".919", ask=ask)
+            assert pair.live() == pair.paper() and len(pair.paper()) == buys, (ask, ranges)
+        finally:
+            pair.close()
 
 
 def test_full_purchase(both):
     pair = both(("settle", "100", 5))
     play(pair, step=.5)
-    assert pair.live() == pair.paper() == [("yes", D(".92"), D(5))]
+    assert pair.live() == pair.paper() == [(1, "yes", D(".92"), D(5))]
     assert held(pair) == (5, 5) and money(pair)[0] == money(pair)[1] == 100 - net_buy_cost(D(".92"), D(5))
 
 
@@ -180,7 +211,7 @@ def test_partial_purchase(both):
     pair.frame(181.25)
     pair.frame(181.4, live=False, size="20")
     play(pair, start=182, stop=186, step=.5, size="20")
-    assert pair.live() == pair.paper() == [("yes", D(".92"), D(50))]
+    assert pair.live() == pair.paper() == [(1, "yes", D(".92"), D(50))]
     assert held(pair) == (20, 20) and money(pair)[0] == money(pair)[1]
 
 
@@ -198,7 +229,9 @@ def test_too_little_cash_and_the_game_limit_to_the_penny(both, cash, cap, buys):
 def test_two_slots_share_the_limit_and_one_direction(both):
     pair = both(("settle", "100", 5), ("goal_7", "100", 5), ("timer_5", "100", 5), cap="10")
     play(pair, step=.5)
-    assert sorted(pair.live()) == sorted(pair.paper()) and len(pair.paper()) == 2
+    assert pair.live() == pair.paper() == [(1, "yes", D(".92"), D(5)), (2, "yes", D(".92"), D(5))]
+    live, paper = pair.times()
+    assert sorted(live, key=live.get) == sorted(paper, key=paper.get) == [1, 2]
 
 
 def test_an_unfilled_order_ends_the_game_for_both(both):

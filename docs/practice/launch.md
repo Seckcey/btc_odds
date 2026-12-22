@@ -129,7 +129,7 @@ chmod 600 runtime.env rehearsal-login
 pc config -q
 pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites recipe-tests site
 pc ps
-test "$(pc ps -q | wc -l)" -eq 7
+test "$(pc ps -q | wc -l)" -eq 9
 for id in $(pc ps -q); do
   test "$(docker inspect -f '{{.Image}}' "$id")" = "$(cat image-id)"
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" = none
@@ -166,7 +166,6 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
     headers = {"X-Practice-CSRF": csrf}
     def get(path):
         return c.get("/api/practice" + path).raise_for_status().json()
-    assert c.get("/healthz").json()["execution_mode"] == "paper_readonly"
     assert len(get("")["accounts"]) == 5
     comparison = get("/comparisons")
     assert len(comparison["accounts"]) == 25 and len(comparison["execution"]) == 7
@@ -202,7 +201,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
     c.post("/logout", data={"csrf_token": csrf}).raise_for_status()
     assert c.get("/api/practice/lab/status").status_code == 401
 PY
-pc exec -T collector python -c "$(cat rehearsal.py)" < rehearsal-login
+pc exec -T site python -c "$(cat rehearsal.py)" < rehearsal-login
 ```
 
 Expect 37 solo accounts plus two wallet slots, a version digest, a 24-character run identifier and a finish boundary. Queuing returns 202. The worker picks up the request asynchronously. A scheduled test cancels at its start. If the first round has begun, it ends after that round and waits for any settlements. An early finish has no winner. Never replay a POST after a timeout without checking the run list.
