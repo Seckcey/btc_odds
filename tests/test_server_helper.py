@@ -126,7 +126,10 @@ def test_the_new_services_reach_only_what_they_need(name):
     assert "/state" not in site and "/raw" not in site
     assert "network_mode: none" in tests and "env_file" not in tests and "ports:" not in tests
     images = re.findall(r"^    image: (\S+)$", (ROOT / name).read_text(encoding="utf-8"), re.M)
-    assert images.count("kalshi-btc-lab:site-1") == images.count("kalshi-btc-lab:recipe-tests-1") == 1
+    if name == "compose.yaml":  # A local copy builds once and every service shares that image.
+        assert len(set(images)) == 1
+    else:  # On the server each new service moves by itself.
+        assert images.count("kalshi-btc-lab:site-1") == images.count("kalshi-btc-lab:recipe-tests-1") == 1
 
 
 def test_caddy_points_at_the_site():
