@@ -3,28 +3,70 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
+import json
 from pathlib import Path
+import sqlite3
+import threading
 
-from ..storage import OperationalStore
+from ..storage import BACKFILL_STATE_KV_KEY, OperationalStore
 from ..time_utils import utc_iso
 
 # One primary-key lookup per trade. The plus sign keeps SQLite off the ticker index, which
 # would scan every trade left in the market again and again while holding the shared lock.
 PRUNE_TRADE = "DELETE FROM public_trades WHERE trade_id = ? AND +ticker = ?"
 
-# Once the receipt backfill is complete, each batch with a new trade recounts every receipt kept, inside
-# the live price loop. A busy day's list does not fit in SQLite's own 2 MB cache, so each count read the
-# file again. A list that outgrows this cache is slow again, so it has room for about 3 million receipts.
-# It only grows as it is used.
-WRITE_CACHE_MB = 128
-
 
 class CollectorStore(OperationalStore):
-    """Same data, schema and guarantees as the base store. Only the delete and the memory used differ."""
+    """Same data, schema and guarantees as the base store. Only the delete and the receipt count work differently."""
 
     def __init__(self, db_path: Path) -> None:
         super().__init__(db_path)
-        self._conn.execute(f"PRAGMA cache_size=-{WRITE_CACHE_MB * 1024}")  # A negative size is in KiB.
+        self._this_thread = threading.local()
+        # How many row numbers in seen_trade_receipts have no receipt. A temporary table is private to this
+        # connection, and a save that is rolled back also undoes what it wrote here.
+        self._conn.execute("CREATE TEMP TABLE receipt_gaps (gaps INTEGER NOT NULL, data_version INTEGER NOT NULL)")
+
+    def prune_cold_trade_receipts(self, parquet_dir: Path, *, now_override: datetime | None = None) -> int:
+        self._this_thread.removing = True
+        try:
+            return super().prune_cold_trade_receipts(parquet_dir, now_override=now_override)
+        finally:
+            self._this_thread.removing = False
+
+    def _sync_persisted_backfill_receipt_count_cur(self, cur: sqlite3.Cursor, now_utc: str) -> None:  # type: ignore[override]
+        """Save the number of receipts, as the base store does, without counting them all for every new trade.
+
+        This runs inside the live price loop, and a busy day keeps millions of receipts. SQLite gives each new
+        receipt the next row number, so the total is the last number minus the gaps. New receipts leave no gap.
+        A cleanup does, and another program might, so the next new trade then does one real count.
+        """
+        if getattr(self._this_thread, "removing", False):
+            cur.execute("DELETE FROM temp.receipt_gaps")
+            super()._sync_persisted_backfill_receipt_count_cur(cur, now_utc)
+            return
+        row = cur.execute("SELECT value_json FROM system_kv_state WHERE state_key = ?", (BACKFILL_STATE_KV_KEY,)).fetchone()
+        try:
+            payload = json.loads(str(row[0])) if row else {}
+        except Exception:
+            return
+        if not payload.get("complete"):
+            return
+        # This number changes when another connection writes to the database.
+        version = cur.execute("PRAGMA data_version").fetchone()[0]
+        last = cur.execute("SELECT MAX(rowid) FROM seen_trade_receipts").fetchone()[0] or 0
+        known = cur.execute("SELECT gaps FROM temp.receipt_gaps WHERE data_version = ?", (version,)).fetchone()
+        if known:
+            total = last - known[0]
+        else:
+            total = cur.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0]
+            cur.execute("DELETE FROM temp.receipt_gaps")
+            cur.execute("INSERT INTO temp.receipt_gaps VALUES (?, ?)", (last - total, version))
+        payload["hot_receipts_count"] = total
+        cur.execute(
+            "UPDATE system_kv_state SET value_json = ?, updated_at_utc = ? WHERE state_key = ?",
+            (json.dumps(payload, separators=(",", ":")), now_utc, BACKFILL_STATE_KV_KEY),
+        )
 
     def finalize_market_trades_archive(
         self,
