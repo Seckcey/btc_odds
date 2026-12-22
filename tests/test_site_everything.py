@@ -133,8 +133,10 @@ def test_recent_favorites_come_from_their_own_finished_games(tmp_path):
     assert (rows["gap150_pct5"]["day"], rows["gap150_pct5"]["week"]) == (D(3), D(6))
     assert (rows["gap150_pct10"]["day"], rows["gap150_pct10"]["week"]) == (D(1), None)
     # A games file that does not belong to these totals, or that is damaged, says nothing. The account stays.
-    good = detail([game(0, "1")] * 5)
-    for wrong in (dict(good, key="gap150_pct10"), dict(good, mode="history"), dict(good, total=6), dict(good, rows=[]), dict(good, rows=[game(0, "NaN")] * 5), dict(good, rows=7), 5):
+    games = [game(n, "1") for n in range(5)]
+    good = detail(games)
+    for wrong in (dict(good, key="gap150_pct10"), dict(good, mode="history"), dict(good, total=6), dict(good, rows=[]), dict(good, rows=[*games[:4], game(9, "NaN")]), dict(good, rows=7), 5,
+                  dict(good, rows=[*games, game(9, "1")]), dict(good, rows=[*games[:4], games[0]]), dict(good, rows=[*games[:4], game(9, "1", "odd")])):
         atomic(tmp_path / "favorites/forward/gap150_pct5.json", wrong)
         row = next(r for r in listed(tmp_path)["rows"] if r["key"] == "gap150_pct5")
         assert (row["day"], row["week"], row["net"]) == (None, None, D(6)), wrong
@@ -155,14 +157,16 @@ def test_fees_per_trade_count_every_trade_that_paid_one(tmp_path):
     assert (rows["original"]["fee"], rows["gap150_pct5"]["fee"]) == (D("0.5"), D(1))
 
 
-@pytest.mark.parametrize("damage", [dict(net="NaN"), dict(net="Infinity"), dict(start="0"), dict(start="-5"), dict(trades=-1), dict(wins=9), dict(fees=None), dict(drawdown="x")])
+@pytest.mark.parametrize("damage", [dict(net="NaN"), dict(net="Infinity"), dict(start="0"), dict(start="-5"), dict(trades=-1), dict(wins=9), dict(fees=None), dict(drawdown="x"),
+                                    dict(net="1e30"), dict(trades=2.5), dict(trades="2"), dict(wins=True)])
 def test_one_damaged_account_never_takes_the_others_with_it(tmp_path, damage):
-    publish(tmp_path, first=[dict(account("original", "5", 2), **damage), account("later", "5", 2), account("later", "99", 2)], favorites=[favorite(r.key) for r in FAVORITES[1:]],
+    publish(tmp_path, first=[dict(account("original", "5", 2), **damage), account("later", "5", 2), account("hold", "5", 2), account("hold", "99", 2)],
+            favorites=[*(favorite(r.key) for r in FAVORITES[2:]), favorite("gap150_pct10", settled=2, entered=10, qualified=3)],
             recent={"later": {"24": dict(count=1, net="NaN", known=True), "168": dict(count=1, net="4", known=True)}})
     for sort in everything.SORTS:
         found = listed(tmp_path, sort)
-        assert len(found["rows"]) == 20
-    assert {words.name("original"), words.name("gap150_pct5")} <= set(found["missing"]) and words.name("later") not in found["missing"]
+        assert len(found["rows"]) == 19
+    assert {words.name(k) for k in ("original", "hold", "gap150_pct5", "gap150_pct10")} <= set(found["missing"]) and words.name("later") not in found["missing"]
     later = next(r for r in found["rows"] if r["key"] == "later")
     assert (later["net"], later["day"], later["week"]) == (D(5), None, D(4))
 

@@ -20,6 +20,7 @@ COLUMNS = (("return", "Return", True), ("net", "After fees", True), ("day", "Las
            ("trades", "Trades", True), ("won", "Won", True), ("drop", "Biggest drop", False), ("fee", "Fees per trade", False))
 SORTS = {"name": False, **{key: biggest for key, _, biggest in COLUMNS}}
 HOURS = dict(day=24, week=168)
+STATES = {"settled", "open", "missed"}
 DAMAGED = (KeyError, ValueError, TypeError, AttributeError, ArithmeticError)
 SHORT_OF_MONEY = {"bankrupt": "Out of money", "budget_too_small": "Too little money left to buy"}
 
@@ -27,18 +28,22 @@ SHORT_OF_MONEY = {"bankrupt": "Out of money", "budget_too_small": "Too little mo
 def number(value):
     """A damaged number leaves its account out. Sorting could not place it."""
     found = D(value)
-    if not found.is_finite():
-        raise ValueError("Not a number")
+    if not found.is_finite() or abs(found) >= 10**9:
+        raise ValueError("Not a possible amount")
     return found
 
 
-def row(key, link, raw, since, *, trades, bought, drop, note, recent):
-    """One account. What it cannot know yet, such as the share of trades won before the first trade, is None."""
-    start, net, done, paid = number(raw["start"]), number(raw["net"]), int(raw[trades]), int(raw[bought])
-    if start <= 0 or not 0 <= int(raw["wins"]) <= done <= paid:
+def row(key, link, raw, since, *, counts, drop, note, recent):
+    """One account. What it cannot know yet, such as the share of trades won before the first trade, is None.
+
+    The counts go from the fewest to the most: won, finished, bought and so on.
+    """
+    start, net, steps = number(raw["start"]), number(raw["net"]), [raw[name] for name in counts]
+    if start < D(".01") or not all(type(n) is int for n in steps) or steps != sorted(steps) or steps[0] < 0:
         raise ValueError("Not a possible account")
+    won, done, paid = steps[:3]
     return dict({"return": 100 * net / start}, key=key, link=link, name=words.name(key), five=key in FAVORITES, note=note, start=start, since=since, net=net, trades=done,
-                won=D(100 * int(raw["wins"])) / done if done else None, drop=100 * number(raw[drop]) / start if done else None,
+                won=D(100 * won) / done if done else None, drop=100 * number(raw[drop]) / start if done else None,
                 fee=number(raw["fees"]) / paid if done else None, **recent)
 
 
@@ -61,12 +66,14 @@ def favorite_recent(detail, raw, now):
     """
     end, found = boundary(now), dict.fromkeys(HOURS)
     try:
-        if (detail["mode"], detail["key"], detail["total"]) != ("forward", raw["key"], raw["qualified"]) or not int(raw["settled"]):
+        if (detail["mode"], detail["key"], detail["total"]) != ("forward", raw["key"], raw["qualified"]) or not raw["settled"]:
+            return found
+        if len({g["ticker"] for g in detail["rows"]}) != len(detail["rows"]) or not {g["state"] for g in detail["rows"]} <= STATES:
             return found
         games = [(parse_utc(g["closed"]), number(g["net"]) if g["state"] == "settled" else D(0)) for g in detail["rows"]]
         for name, hours in HOURS.items():
             start = end - timedelta(hours=hours)
-            if detail["total"] <= len(games) or games and games[-1][0] <= start:
+            if detail["total"] == len(games) or detail["total"] > len(games) and games and games[-1][0] <= start:
                 found[name] = sum((net for closed, net in games if start < closed <= end), D(0))
     except DAMAGED:
         return dict.fromkeys(HOURS)
@@ -95,10 +102,12 @@ def listing(files, sort="return", back=False):
     def collect(title, report, stamp, seconds, lists, expected, build):
         """Add one group. The page names a group that is silent or missing, and any account it had to leave out."""
         found, parts = {}, [(report or {}).get(name) for name in lists]
-        for raw in (r for part in parts if isinstance(part, list) for r in part):
+        given = [r for part in parts if isinstance(part, list) for r in part if isinstance(r, dict)]
+        for key in expected:
+            same = [r for r in given if r.get("key") == key]
             try:
-                if raw["key"] in expected and raw["key"] not in found:
-                    found[raw["key"]] = build(raw["key"], raw)
+                if len(same) == 1:
+                    found[key] = build(key, same[0])
             except DAMAGED:
                 continue
         if not found:
@@ -110,7 +119,7 @@ def listing(files, sort="return", back=False):
         rows.extend(found.values())
 
     def account(key, raw):
-        return row(key, f"/compare/recipes/{key}", raw, raw.get("since"), trades="trades", bought="trades", drop="drawdown",
+        return row(key, f"/compare/recipes/{key}", raw, raw.get("since"), counts=("wins", "trades", "trades"), drop="drawdown",
                    note="A what-if, not a recipe you can run" if key in STRESS else None, recent=account_recent(recent, key))
 
     favorites = files.read("favorites/forward.json")
@@ -118,7 +127,7 @@ def listing(files, sort="return", back=False):
 
     def favorite(key, raw):
         detail = files.read("favorites/forward", key + ".json") if live else None
-        return row(key, f"/compare/favorites/forward/{key}", raw, favorites.get("boundary"), trades="settled", bought="entered", drop="max_drawdown",
+        return row(key, f"/compare/favorites/forward/{key}", raw, favorites.get("boundary"), counts=("wins", "settled", "entered", "qualified"), drop="max_drawdown",
                    note=SHORT_OF_MONEY.get(raw.get("status")), recent=favorite_recent(detail, raw, now))
 
     collect("The first practice accounts", files.read(FIRST), "as_of", 45, ("accounts",), first, account)
