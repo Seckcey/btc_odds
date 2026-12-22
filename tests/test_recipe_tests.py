@@ -547,6 +547,48 @@ def test_an_older_wallet_is_refused(make, tmp_path, monkeypatch, version, old):
     assert not read(test.output)["finished"]
 
 
+def test_a_wallet_from_before_a_sale_is_refused(make, tmp_path):
+    test = make(("goal_1", "100", 5))
+    wallet = next(tmp_path.glob("*.sqlite3"))
+    game = begin(test)
+    buy(game)
+    with closing(sqlite3.connect(wallet)) as db, closing(sqlite3.connect(tmp_path / "backup")) as copy:
+        db.backup(copy)  # It has the purchase but not the sale.
+    for second in (184, 184.5, 185):
+        send(game, second, bid=".959", ask=".960")
+    assert test.live(game)["slots"][0]["event"]["state"] == "closed"
+    finish(test, game=game)
+    test.publish(END, False, END + timedelta(minutes=2))
+    test.close()
+    with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as whole:
+        assert whole.slots
+    for path in tmp_path.glob("*.sqlite3-*"):
+        path.unlink()
+    wallet.write_bytes((tmp_path / "backup").read_bytes())
+    with pytest.raises(OSError, match="older"):
+        Test(tmp_path, test.plan, END + timedelta(minutes=3))
+
+
+@pytest.mark.parametrize("result", ["yes", "no"])
+def test_a_wallet_ahead_of_its_report_opens(make, tmp_path, result):
+    # The result reached the wallet, and the app stopped before it wrote the game down again.
+    test = make(("settle", "100", 5))
+    game = begin(test)
+    buy(game)
+    finish(test, game=game, result=None)
+    test.publish(END, False, END + timedelta(minutes=1))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE markets(ticker,status,close_time,settlement_ts,result)")
+        db.execute("INSERT INTO markets VALUES(?,?,?,?,?)", (T, "finalized", utc_iso(END), utc_iso(END + timedelta(minutes=1)), result))
+        settle_open(db, test.slots, END + timedelta(minutes=2))
+    test.close()
+    assert test.output.exists()
+    with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as again:
+        again.settle_late(END + timedelta(minutes=3))
+        assert again.games[T]["slots"][0]["state"] == "closed" and not again.pending
+
+
 def test_a_stopped_test_that_cannot_open_gives_its_place_back(tmp_path):
     inbox, report = tmp_path / "inbox", tmp_path / "report"
     inbox.mkdir()

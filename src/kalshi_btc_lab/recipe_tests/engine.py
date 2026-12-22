@@ -205,13 +205,22 @@ class Test:
         atomic(self.path / "plan.json", plan)
 
     def check(self, wallet):
-        """Refuse a wallet that does not hold every reported purchase, such as one from an older backup. It would spend that money twice."""
-        paid = {(i, ticker): D(e["cost"]) for ticker, game in self.games.items() for i, e in enumerate(game["slots"], 1) if D(e.get("cost") or 0) > 0}
-        if not paid:
+        """Refuse a wallet that lacks a reported purchase or sale, such as one from an older backup. It would count that money twice."""
+        told = {(i, ticker): e for ticker, game in self.games.items() for i, e in enumerate(game["slots"], 1) if D(e.get("cost") or 0) > 0}
+        if not told:
             return
         with closing(sqlite3.connect(wallet.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            held = {(int(OWNER.match(name).group(1)), ticker): D(cost) for name, ticker, cost in db.execute("SELECT experiment_id,ticker,committed_cash_usd FROM paper_episodes")}
-        if any(held.get(k) != cost for k, cost in paid.items()):
+            held = {(int(OWNER.match(name).group(1)), ticker): tuple(map(D, amounts)) for name, ticker, *amounts in db.execute(
+                "SELECT experiment_id,ticker,committed_cash_usd,realized_net_proceeds_usd,open_quantity FROM paper_episodes")}
+
+        def right(k, e):
+            if k not in held:
+                return False
+            (cost, received, left), reported = held[k], (D(e["received"]), D(e["left"]))
+            # A trade still waiting for its result may have ended since. A finished one never changes.
+            newer = e["state"] in PENDING and received >= reported[0] and left <= reported[1]
+            return cost == D(e["cost"]) and (newer or (received, left) == reported)
+        if not all(right(k, e) for k, e in told.items()):
             raise OSError(f"{wallet.name} is older than this test's saved games")
 
     def read_games(self):
