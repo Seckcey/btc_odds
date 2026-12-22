@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from apex_live.desk import Desk, intent
-from apex_live.exchange import Exchange, Review
+from apex_live.exchange import Exchange, Review, time_left
 from apex_live.login import issue
 from apex_live.web import create_app
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES
@@ -43,7 +43,8 @@ class Fake:
         self.sent = []
 
     def market(self,ticker):
-        return {"open_time":quote()["open"], "close_time":quote()["close"],"price_ranges":DEFAULT_TAPERED_PRICE_RANGES}
+        return {"open_time":quote()["open"], "close_time":quote()["close"],"price_ranges":DEFAULT_TAPERED_PRICE_RANGES,
+                "floor_strike":97000, "strike_type":"greater_or_equal"}
 
     def balance(self):
         return self.available
@@ -52,6 +53,7 @@ class Fake:
         assert ticker == TICKER and self.expected == expected
 
     def submit(self,payload):
+        time_left()
         self.sent.append(payload)
         if self.fail:
             raise httpx.ReadTimeout("simulated response loss")

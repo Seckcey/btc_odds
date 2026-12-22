@@ -4,14 +4,29 @@ function update(form, selected=false) {
   const option = form.elements.recipe.selectedOptions[0];
   if (!option) return;
   const quantity = form.elements.quantity;
-  if (selected) quantity.value = option.dataset.size;
+  const share = Number(option.dataset.share);
+  // A limit set for one five-minute recipe stays when changing to another.
+  if (selected && !(share && form.dataset.share)) quantity.value = option.dataset.size;
+  form.dataset.share = share || "";
   const size = quantity.valueAsNumber;
-  const band = option.dataset.band.split(",").map(Number);
-  const estimate = band.map(p => (p + .07*p*(1-p))*size);
+  form.querySelector(".size-label").textContent = share ? "Most contracts per buy" : "Contracts per buy";
   form.querySelector(".result").textContent = option.dataset.real;
   form.querySelector(".practice").textContent = option.dataset.score;
   form.querySelector(".rule").textContent = option.dataset.rule;
   const note = form.querySelector(".estimate");
+  if (share) {
+    // These recipes spend a share of the slot's cash, so the number of contracts depends on the price.
+    const spend = Math.max(0, form.elements.budget.valueAsNumber || 0) * share / 100;
+    const short = spend < 1;
+    note.classList.toggle("negative", short);
+    note.textContent = !quantity.validity.valid ? "Choose 1 to 100 contracts." :
+      "Spends up to " + cash(spend) + " with fees on the first purchase" +
+      (short ? ". That may be too little for one contract." :
+       ", and never more than " + size + (size === 1 ? " contract" : " contracts") + ". Later purchases follow the cash that is left.");
+    return;
+  }
+  const band = option.dataset.band.split(",").map(Number);
+  const estimate = band.map(p => (p + .07*p*(1-p))*size);
   const low = form.elements.budget.valueAsNumber < estimate[0];
   note.classList.toggle("negative", low);
   note.textContent = quantity.validity.valid ?

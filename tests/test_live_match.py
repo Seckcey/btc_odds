@@ -15,6 +15,7 @@ from apex_live.desk import Desk
 from apex_live.reader import LiveRound
 from apex_live.recipes import RECIPES as LIVE
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES, net_buy_cost, walk_book_to_buy, walk_book_to_sell
+from kalshi_btc_lab.favorites.recipes import KEYS
 from kalshi_btc_lab.recipe_tests import plan as rules
 from kalshi_btc_lab.recipe_tests.engine import Game, Test
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso
@@ -150,8 +151,8 @@ def held(pair, i=0):
     return D(live["qty"]) if live else D(0), episode.open_quantity if episode else D(0)
 
 
-def test_same_35_recipes():
-    assert LIVE.keys() == rules.RECIPES.keys() and all(LIVE[k] is rules.RECIPES[k] for k in LIVE)
+def test_the_same_35_recipes_and_the_20_five_minute_ones():
+    assert LIVE.keys() == rules.RECIPES.keys() | KEYS.keys() and all(LIVE[k] is rules.RECIPES[k] for k in rules.RECIPES)
 
 
 # Written out by hand. The first price is in the range that recipe buys. The second is not, so nothing may happen there.

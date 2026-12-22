@@ -90,6 +90,7 @@ services:
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/state:/input/state:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/quiet:/input/quiet:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/quiet-comparisons/report:/input/comparisons:ro
+      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/data/favorites/report:/input/favorites:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/market:/market
     read_only: true
     tmpfs:

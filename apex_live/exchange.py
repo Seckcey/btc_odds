@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal as D
 import re
 import time
@@ -22,6 +24,39 @@ MARKET = re.compile(r"KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}")
 
 class Review(Exception):
     """An exchange fact needs verification. Messages contain no response bodies or credentials."""
+
+
+class Expired(Exception):
+    """The time for a purchase ran out before this request left. Nothing was sent."""
+
+
+_limit = ContextVar("limit", default=None)
+
+
+@contextmanager
+def within(seconds_left):
+    """Requests made inside this block, by this thread, leave only while `seconds_left()` is above zero."""
+    token = _limit.set(seconds_left)
+    try:
+        yield
+    finally:
+        _limit.reset(token)
+
+
+def time_left():
+    limit = _limit.get()
+    if limit is None:
+        return None
+    seconds = limit()
+    if seconds <= 0:
+        raise Expired
+    return seconds
+
+
+def leaving(event, info):
+    """httpx calls this as it works. Connecting takes time too, so look once more just before the first byte goes out."""
+    if event.endswith("send_request_headers.started"):
+        time_left()
 
 
 def check(valid, message="Check your Kalshi order history before continuing."):
@@ -55,7 +90,13 @@ class Exchange:
             signature = self.key.sign(message)
         headers = {"KALSHI-ACCESS-KEY": self.key_id, "KALSHI-ACCESS-TIMESTAMP": stamp,
                    "KALSHI-ACCESS-SIGNATURE": b64encode(signature).decode()}
-        res = self.http.request(verb, ORIGIN + BASE + path, params=params, headers=headers, json=order)
+        timeout, extensions, seconds = httpx.USE_CLIENT_DEFAULT, None, time_left()
+        if seconds is not None:
+            # An order that has left keeps the full time for its answer. Only the way out is limited.
+            seconds = min(3, seconds)
+            timeout, extensions = httpx.Timeout(3 if order is not None else seconds, connect=seconds), {"trace": leaving}
+        res = self.http.request(verb, ORIGIN + BASE + path, params=params, headers=headers, json=order,
+                                timeout=timeout, extensions=extensions)
         res.raise_for_status()
         return res.json()
 

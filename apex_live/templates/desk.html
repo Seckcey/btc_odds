@@ -88,12 +88,12 @@
 <div class="between"><h3>Slot {{ a.slot }}</h3>
 <span class="pill {{ 'on' if a.running }}">{{ "Exits only" if a.exits_only else "Running" if a.running else "Trading stopped" }}</span></div>
 {% if a.running or a.position or a.pending %}
-<h2>{{ recipes[a.recipe].name }}</h2>
+<h2>{{ recipe_name(a.recipe) }}</h2>
 {{ pick(picks[a.slot]) }}
 <p class="result">{{ stats(a,a.recipe) }}</p>
-<p><strong>Assigned {{ money(a.budget) }} · {{ a.quantity }} contracts per buy</strong></p><p> {{ describe(recipes[a.recipe]) }}</p>
+<p><strong>Assigned {{ money(a.budget) }} · {% if a.recipe in favorites %}Up to {{ favorites[a.recipe].percent }}% of its cash, at most {{ a.quantity }} contracts{% else %}{{ a.quantity }} contracts per buy{% endif %}</strong></p><p> {{ describe(recipes[a.recipe]) }}</p>
 {% set score=scores.get(a.recipe) %}
-{% if score %}<p class="practice">Practice {{ money(score.net) }} · {{ rate(score) }} wins · {{ score.days }} days · {{ score.trades }} trades · {{ score.as_of[:16] }} UTC</p>{% endif %}
+{% if score %}<p class="practice">Practice {{ money(score.net) }} · {{ rate(score) }} wins · {{ "running " if a.recipe in favorites }}{{ score.days }} days · {{ score.trades }} trades · {{ score.as_of[:16] }} UTC</p>{% endif %}
 {% endif %}
 <p class="state">{{ a.status }}</p>
 {% if a.cash|float < 0 %}<p class="warn">Actual charges exceeded this slot’s cash. No new buys with a deficit. Check the balance.</p>{% endif %}
@@ -121,18 +121,19 @@
 {% if a.slot in picks %}{{ pick(picks[a.slot]) }}{% endif %}
 <form method="post" class="setup">{{ csrf() }}
 <input type="hidden" name="slot" value="{{ a.slot }}"><input type="hidden" name="rev" value="{{ a.rev }}">
-<label>Recipe · practice name<select name="recipe">
-{% for key,r in recipes.items() %}{% set score=scores.get(key) %}
-<option value="{{ key }}" data-size="{{ r.entry.contracts|int }}" data-rule="{{ describe(r) }}"
- data-band="{{ r.entry.min_ask }},{{ r.entry.max_ask }}"
- data-real="{{ stats(a,key) }}" data-score="{% if score %}Practice {{ money(score.net) }} from {{ money(score.start) }} · {{ rate(score) }} wins · {{ score.trades }} trades · {{ score.days }} days · {{ score.as_of[:16] }} UTC{% else %}Practice results unavailable{% endif %}"
- {% if key == a.recipe %}selected{% endif %} {% if key not in live %}disabled{% endif %}>{{ r.name }}{% if key not in live %} · Practice only{% elif score %} · {{ money(score.net) }} · {{ rate(score) }} · {{ score.days }}d{% endif %}</option>
-{% endfor %}</select></label>
+<label>Recipe · same names as Apex Odds Paper<select name="recipe">
+{% for title,keys in groups %}<optgroup label="{{ title }}">
+{% for key in keys %}{% set r=recipes[key] %}{% set score=scores.get(key) %}
+<option value="{{ key }}" data-rule="{{ describe(r) }}"
+ {% if key in favorites %}data-size="100" data-share="{{ r.percent }}"{% else %}data-size="{{ r.entry.contracts|int }}" data-band="{{ r.entry.min_ask }},{{ r.entry.max_ask }}"{% endif %}
+ data-real="{{ stats(a,key) }}" data-score="{% if score %}Practice {{ money(score.net) }} from {{ money(score.start) }} · {{ rate(score) }} wins · {{ score.trades }} trades · {{ "running " if key in favorites }}{{ score.days }} days · {{ score.as_of[:16] }} UTC{% else %}Practice results unavailable{% endif %}"
+ {% if key == a.recipe %}selected{% endif %} {% if key not in live %}disabled{% endif %}>{{ recipe_name(key) }}{% if score and key in live %} · {{ money(score.net) }} · {{ rate(score) }}{% if key not in favorites %} · {{ score.days }}d{% endif %}{% endif %}</option>
+{% endfor %}</optgroup>{% endfor %}</select></label>
 <p class="result"></p><p class="practice"></p><p class="rule"></p>
 {% if a.funded %}<input type="hidden" name="remaining" value="yes">{% endif %}
 <div class="inputs"><label>{{ "Remaining cash ($)" if a.funded else "Budget ($)" }}
 <input name="budget" type="number" min=".01" step=".01" required value="{{ "%.4f"|format(a.cash|float) if a.funded else '100' }}" {% if a.funded %}disabled{% endif %}></label>
-<label>Contracts per buy<input name="quantity" type="number" min="1" max="100" step="1" required value="{{ a.quantity }}"></label></div>
+<label><span class="size-label">Contracts per buy</span><input name="quantity" type="number" min="1" max="100" step="1" required value="{{ a.quantity }}"></label></div>
 <p class="estimate"></p>
 <button class="start" name="action" value="start" {% if not s.connected %}disabled{% endif %}>{{ "Resume" if a.funded else "Start" }} real trading · Slot {{ a.slot }}</button>
 </form>
@@ -144,6 +145,6 @@
 <p class="warn">Closing this page or signing out does not stop trading. Running slots resume after server restarts. Stop all trading halts purchases and automatic sales. It cannot undo an order already sent. Check open positions on Kalshi.</p>
 <section id="activity" data-refresh><div class="between"><h2>Recent activity</h2><span>Last 60 events · UTC</span></div>
 {% if s.history %}<div class="scroll"><table><thead><tr><th>Time</th><th>Slot</th><th>Recipe</th><th>Activity</th><th>Round</th><th>Contracts</th><th>Gross</th><th>Fees</th><th>Net</th></tr></thead><tbody>
-{% for h in s.history %}<tr><td>{{ h.time[:19]|replace("T"," ") }}</td><td>{{ h.slot|default(1) }}</td><td>{{ "All" if h.slot=="All" else recipes[h.recipe|default("original")].name }}</td><td>{{ h.action }}{% if h.code is defined %} ({{ h.code }}){% endif %}{% if h.amount is defined %} · {{ money(h.amount) }}{% endif %}{% if h.reason %} · {{ h.reason }}{% endif %}{% if h.limit is defined %} · {{ money(h.limit) if h.limit else "Off" }}{% endif %} {{ h.side|default("")|upper }}</td><td>{{ h.ticker|default("—") }}</td><td>{{ h.qty|default("—") }}</td><td>{{ money(h.gross) if h.gross is defined else "—" }}</td><td>{{ money(h.fees) if h.fees is defined else "—" }}</td><td>{{ money(h.net) if h.net is defined else "—" }}</td></tr>{% endfor %}
+{% for h in s.history %}<tr><td>{{ h.time[:19]|replace("T"," ") }}</td><td>{{ h.slot|default(1) }}</td><td>{{ "All" if h.slot=="All" else recipe_name(h.recipe|default("original")) }}</td><td>{{ h.action }}{% if h.code is defined %} ({{ h.code }}){% endif %}{% if h.amount is defined %} · {{ money(h.amount) }}{% endif %}{% if h.reason %} · {{ h.reason }}{% endif %}{% if h.limit is defined %} · {{ money(h.limit) if h.limit else "Off" }}{% endif %} {{ h.side|default("")|upper }}</td><td>{{ h.ticker|default("—") }}</td><td>{{ h.qty|default("—") }}</td><td>{{ money(h.gross) if h.gross is defined else "—" }}</td><td>{{ money(h.fees) if h.fees is defined else "—" }}</td><td>{{ money(h.net) if h.net is defined else "—" }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p>No orders or settings recorded yet.</p>{% endif %}</section>
 {% endif %}{% endif %}</main>{% endif %}</body></html>

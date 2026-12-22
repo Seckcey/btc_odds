@@ -11,7 +11,7 @@ from apex_live.exchange import Review
 from apex_live.login import issue
 from apex_live.orders import exit_plan
 from apex_live.reader import LiveRound, snapshot
-from apex_live.recipes import ALL, RECIPES, candidate
+from apex_live.recipes import ALL, QUIET, RECIPES, SIMULATED, candidate
 from apex_live.tests.test_desk import Fake, TICKER, NOW, OPEN, BASE, quote, fill
 from apex_live.web import create_app
 from kalshi_btc_lab.time_utils import utc_iso
@@ -169,7 +169,7 @@ def test_only_complete_outside_sale_is_distributed(desk):
     assert not desk.positions(TICKER)
 
 
-@pytest.mark.parametrize("key", RECIPES)
+@pytest.mark.parametrize("key", [k for k in QUIET if k not in SIMULATED])
 def test_every_tradable_rule_rechecks_actual_ladder(key):
     q = quote(OPEN + timedelta(minutes=9))
     recipe = RECIPES[key]
@@ -226,7 +226,7 @@ def test_form_replay_and_paper_only_recipes(desk):
 
     post("/signin", code=issue(desk.home))
     page = c.get("/", base_url=BASE)
-    assert page.data.count(b"<option ") == 4 * len(ALL) == 148
+    assert page.data.count(b"<option ") == 4 * len(ALL) == 228
     assert b"round-tile" in page.data and b"round-tile" in c.get("/round", base_url=BASE).data
     for asset in ("round.js", "round.css"):
         assert c.get("/assets/" + asset, base_url=BASE).status_code == 200
@@ -296,7 +296,7 @@ def test_reader_publishes_lower_band_and_stale_tile():
     rec["ws_message"].update(seq=290, sending_ts_ms=int(later.timestamp() * 1000))
     q = live.consume(rec, later)
     assert q and q["bids"] and not live.complete and not q["features"]
-    assert all(candidate(q, r, D(10)) is None for r in RECIPES.values())
+    assert all(candidate(q, r, D(10)) is None for k, r in RECIPES.items() if k in QUIET)
 
 
 def test_shared_missing_sale_reconciles_only_after_matching_all_purchases(desk):
