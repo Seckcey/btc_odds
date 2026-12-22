@@ -4,19 +4,13 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 import hmac
-import ipaddress
 import secrets
-import socket
-import threading
 import time
 from typing import Any
 
 from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, send_from_directory
-from flask.json.provider import DefaultJSONProvider
-from waitress.proxy_headers import proxy_headers_middleware
 
 from .analysts.page import ANALYST_PANEL, ANALYST_TABS, SETTINGS_PAGE
-from .analysts.routes import register as register_analysts
 from .analytics import ParquetAnalytics
 from .auth import (
     LOGIN_CSRF_COOKIE_NAME,
@@ -27,28 +21,15 @@ from .auth import (
 from .collectors.public_poller import REST_LIMITATIONS, PublicRestCollector
 from .collectors.ws_adapter import KalshiWebSocketAdapter
 from .config import LabConfig
-from .favorites.api import register as register_favorites
 from .favorites.page import FAVORITES_PAGE
-from .feed_quality import read_report
-from .lab_plan import ALL as LAB_RECIPES, RUN_ID, request_test
+from .http_common import CSP_HEADER, DynamicTrustedProxyMiddleware, StrictFiniteJSONProvider, secure_headers  # noqa: F401
 from .lab_view import LAB_PAGE
+from .practice_api import register as register_practice
 from .replay import get_cached_or_run_replay
 from .round_view import round_snapshot
 from .storage import OperationalStore
 from .time_utils import format_local, parse_utc, utc_iso, utc_now
 from .walk_forward import get_cached_or_run_walk_forward
-
-CSP_HEADER = (
-    "default-src 'self'; "
-    "script-src 'self'; "
-    "style-src 'self'; "
-    "img-src 'self' data:; "
-    "manifest-src 'self'; "
-    "connect-src 'self'; "
-    "frame-ancestors 'none'; "
-    "base-uri 'self'; "
-    "form-action 'self'"
-)
 
 PUBLIC_AUTH_PATHS = frozenset(
     {
@@ -463,100 +444,6 @@ DASHBOARD_HTML = (
 )
 
 
-class _StrictFiniteJSONProvider(DefaultJSONProvider):
-    """Refuse non-standard NaN / Infinity JSON tokens on every jsonify() response."""
-
-    def dumps(self, obj: Any, **kwargs: Any) -> str:
-        kwargs["allow_nan"] = False
-        return super().dumps(obj, **kwargs)
-
-
-class DynamicTrustedProxyMiddleware:
-    """WSGI wrapper around Waitress proxy_headers_middleware supporting lazy DNS resolution (e.g. Docker `caddy`)."""
-
-    DNS_CACHE_TTL_SECONDS = 30.0
-
-    def __init__(
-        self,
-        app: Any,
-        *,
-        trusted_proxy: str | None,
-        trusted_proxy_count: int,
-        trusted_proxy_headers: set[str] | None = None,
-    ) -> None:
-        self.app = app
-        self.raw_trusted_proxy = (trusted_proxy or "").strip()
-        self.trusted_proxy_count = int(trusted_proxy_count)
-        self.trusted_proxy_headers = trusted_proxy_headers or {"x-forwarded-for", "x-forwarded-proto"}
-        self._lock = threading.Lock()
-        self._cached_ips: set[str] = set()
-        self._cache_expires_mono = 0.0
-        self._untrusted_handler = proxy_headers_middleware(
-            app,
-            clear_untrusted=True,
-        )
-        self._handler_by_ip: dict[str, Any] = {}
-
-    def _resolve_trusted_ips(self) -> set[str] | None:
-        if self.trusted_proxy_count <= 0 or not self.raw_trusted_proxy:
-            return set()
-        if self.raw_trusted_proxy == "*":
-            return None  # wildcard trust
-        try:
-            return {str(ipaddress.ip_address(self.raw_trusted_proxy))}
-        except ValueError:
-            pass
-
-        now_m = time.monotonic()
-        with self._lock:
-            if self._cached_ips and now_m < self._cache_expires_mono:
-                return set(self._cached_ips)
-
-        resolved: set[str] = set()
-        try:
-            infos = socket.getaddrinfo(self.raw_trusted_proxy, None)
-            for info in infos:
-                sockaddr = info[4]
-                if sockaddr and sockaddr[0]:
-                    try:
-                        resolved.add(str(ipaddress.ip_address(sockaddr[0])))
-                    except ValueError:
-                        continue
-        except OSError:
-            resolved = set()
-
-        if resolved:
-            with self._lock:
-                self._cached_ips = set(resolved)
-                self._cache_expires_mono = now_m + self.DNS_CACHE_TTL_SECONDS
-        return resolved
-
-    def _handler_for_peer(self, peer_ip: str) -> Any:
-        with self._lock:
-            h = self._handler_by_ip.get(peer_ip)
-            if h is None:
-                h = proxy_headers_middleware(
-                    self.app,
-                    trusted_proxy=peer_ip,
-                    trusted_proxy_count=self.trusted_proxy_count,
-                    trusted_proxy_headers=self.trusted_proxy_headers,
-                    clear_untrusted=True,
-                )
-                self._handler_by_ip[peer_ip] = h
-            return h
-
-    def __call__(self, environ: dict[str, Any], start_response: Any) -> Any:
-        if self.trusted_proxy_count <= 0 or not self.raw_trusted_proxy:
-            return self._untrusted_handler(environ, start_response)
-        trusted_ips = self._resolve_trusted_ips()
-        if trusted_ips is None:
-            return self._handler_for_peer("*")(environ, start_response)
-        remote_addr = str(environ.get("REMOTE_ADDR") or "").strip()
-        if remote_addr and remote_addr in trusted_ips:
-            return self._handler_for_peer(remote_addr)(environ, start_response)
-        return self._untrusted_handler(environ, start_response)
-
-
 def build_status_payload(
     *,
     config: LabConfig,
@@ -848,7 +735,7 @@ def create_app(
 ) -> Flask:
     """Create the hardened Flask application serving authentication, dashboard, and telemetry API."""
     app = Flask(__name__, static_folder="static", static_url_path="/static")
-    app.json = _StrictFiniteJSONProvider(app)
+    app.json = StrictFiniteJSONProvider(app)
     auth_manager = AuthManager(config, store)
 
     @app.before_request
@@ -868,15 +755,7 @@ def create_app(
 
     @app.after_request
     def _apply_security_headers(response: Response) -> Response:
-        response.headers["Content-Security-Policy"] = CSP_HEADER
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-        response.headers["Cache-Control"] = "no-store"
-        proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
-        if request.is_secure or proto == "https":
-            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        secure_headers(response, request)
         return response
 
     @app.get("/favicon.ico")
@@ -1050,94 +929,8 @@ def create_app(
         }
         return jsonify(payload), (200 if healthy else 503)
 
-    @app.get("/api/practice")
-    def practice_results() -> Response:
-        # The companion publishes an atomic, display-only summary. No broker or database access.
-        try:
-            data = (config.data_dir / "quiet" / "results.json").read_bytes()
-        except OSError:
-            return jsonify({"mode": "practice", "accounts": [], "as_of": None})
-        return Response(data, mimetype="application/json")
-
-    @app.get("/api/practice/comparisons")
-    def comparison_results() -> Response:
-        # Only the aggregate report directory is mounted in the dashboard.
-        try:
-            data = (config.data_dir / "comparisons" / "results.json").read_bytes()
-        except OSError:
-            return jsonify({"mode": "practice", "accounts": [], "as_of": None})
-        return Response(data, mimetype="application/json")
-
-    @app.get("/api/practice/lab/<name>")
-    @app.get("/api/practice/lab/<run>/<name>")
-    def lab_report(name, run=None):
-        folder = config.data_dir / "lab"
-        if run is not None:
-            if not RUN_ID.fullmatch(run):
-                return jsonify(error="Unknown practice test."), 404
-            folder = folder / run
-            if name not in {*LAB_RECIPES, "scores", "slot1", "slot2", "slot3", "slot4"}:
-                from .lab_plan import read
-                if not name.isascii() or not name.replace("_", "").isalnum():
-                    return jsonify(error="Unknown practice test."), 404
-                archive = read(folder / "scores.json") or {}
-                if not any(r["key"] == name for r in archive.get("catalog", [])):
-                    return jsonify(error="Unknown practice test."), 404
-        elif name not in {"status", "recent"}:
-            return jsonify(error="Unknown report."), 404
-        try:
-            return Response((folder / (name + ".json")).read_bytes(), mimetype="application/json")
-        except OSError:
-            return jsonify(error="Waiting for the practice lab."), 503
-
-    @app.post("/api/practice/lab")
-    def lab_start():
-        token = request.headers.get("X-Practice-CSRF", "")
-        if not token.isascii() or not token or (config.auth_enabled and (
-                not g.auth_session or not hmac.compare_digest(token, g.auth_session["csrf_token"]))):
-            return jsonify(error="Refresh the page and sign in again."), 403
-        if not request.is_json or not request.content_length or request.content_length > 4096:
-            return jsonify(error="Send a small practice plan."), 400
-        try:
-            plan = request_test(config.data_dir / "lab-inbox", config.data_dir / "lab",
-                                request.get_json(silent=True))
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-        except RuntimeError as exc:
-            return jsonify(error=str(exc)), 409
-        except OSError:
-            return jsonify(error="The lab is unavailable. Check the test list before retrying."), 503
-        return jsonify(plan), 202
-
-    @app.get("/api/practice/research")
-    def research_brief() -> Response:
-        # No DB access, submitted paths, raw data or write controls.
-        try:
-            data = (config.data_dir / "discovery" / "brief.json").read_bytes()
-        except OSError:
-            return jsonify(error="Waiting for the research report."), 503
-        return Response(data, mimetype="application/json")
-
-    @app.get("/api/practice/research/rounds")
-    def research_rounds() -> Response:
-        # One small summary written by the research service. No DB access, parameters, raw books, accounts or results.
-        return jsonify(read_report(config.data_dir / "discovery" / "rounds.json"))
-
-    # Two separate paper experiments. Published aggregates only, behind the same sign-in check.
-    register_favorites(app, config)
-
-    # Owner-only switches and saved commentary. The dashboard never calls a provider.
-    register_analysts(app, config)
-
-    @app.get("/api/practice/maker")
-    def maker_results() -> Response:
-        try:
-            data = (config.data_dir / "maker" / "results.json").read_bytes()
-            response = Response(data, mimetype="application/json")
-        except OSError:
-            response = jsonify(mode="practice", rows=[], state="offline", as_of=None)
-        response.cache_control.no_store = True
-        return response
+    # Published reports, the Fair test mailbox, favorites and the analyst switches.
+    register_practice(app, config)
 
     @app.get("/api/status")
     def api_status() -> Response:

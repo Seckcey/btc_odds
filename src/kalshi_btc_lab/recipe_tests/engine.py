@@ -18,7 +18,7 @@ from .plan import RECIPES, RULES
 LOG = logging.getLogger(__name__)
 GIVE_UP = timedelta(days=1)  # A result that is still missing by then is recorded as unknown.
 # Why a recipe is not buying, from the furthest away to the closest.
-LOOKS = ("early", "late", "warming", "price", "topped", "jumpy", "slipping", "thin", "close")
+LOOKS = ("restart", "broken", "early", "late", "warming", "price", "topped", "jumpy", "slipping", "thin", "close")
 
 
 class Quotes(TrialQuotes):
@@ -76,6 +76,9 @@ class Slot(Copy):
         asks = {side: levels[0][0] for side in ("yes", "no") if (levels := book.asks_ascending(side))}
         likely = max(asks, key=asks.get) if asks else None
         seen = dict(side=likely, ask=str(asks[likely]) if likely else None)
+        if not game.complete:
+            # Live and practice both sit out the rest of a game once its prices were not complete.
+            return dict(seen, code="restart" if game.restarted else "broken")
         if (now - game.opened).total_seconds() < spec.min_seconds_elapsed:
             return dict(seen, code="early")
         if (game.close - now).total_seconds() < spec.min_seconds_to_close:

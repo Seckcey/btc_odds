@@ -273,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("serve", help="Run continuous collector + health/telemetry dashboard")
+    sub.add_parser("site", help="Run the Paper website on its own, without the collector or a Kalshi key")
     imp = sub.add_parser("import-package", help="Verify and import Kalshi_Bitcoin_Research package")
     imp.add_argument("--force", action="store_true", help="Re-import even if already imported")
     sub.add_parser("collect-once", help="Execute a single public REST poll cycle")
@@ -370,6 +371,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         return cmd_serve(config)
+    if args.command == "site":
+        from .site.serve import main as serve_site
+
+        serve_site(config)
+        return 0
     if args.command == "import-package":
         return cmd_import_package(config, force=args.force)
     if args.command == "collect-once":

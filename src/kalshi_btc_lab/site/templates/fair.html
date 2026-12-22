@@ -1,0 +1,82 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Fair test · Apex Odds Paper{% endblock %}
+{% block refresh %}15{% endblock %}
+{% block main %}
+<h1>Does one recipe beat another?</h1>
+{{ bits.sections(section) }}
+<p>A Fair test gives every recipe the same money and the same games at the same time. It picks one winner between the two recipes you choose.</p>
+{% if runs %}
+<form class="pick" method="get" action="/compare/fair"><label for="run">Saved tests</label><select id="run" name="run" data-go>{% for r in runs %}<option value="{{ r.id }}"{% if r.id == run %} selected{% endif %}>{{ r.title }}</option>{% endfor %}</select><noscript><button class="quiet">Show</button></noscript></form>
+{% endif %}
+<div id="fair" data-live>
+{% if not online %}<p class="alert">The Fair test is not reporting right now. Saved results still show.</p>{% endif %}
+{% if not board %}{{ bits.missing('No Fair test yet.', 'Start one below.') }}
+{% else %}
+<p class="lead">{{ verdict.title }}.</p>
+{% if verdict.text %}<p>{{ verdict.text }}</p>{% endif %}
+<p class="soft">{% if board.finished %}Ran {{ plan.start|full }} to {{ board.actual_end|full }}{% else %}Running until {{ board.actual_end|full }}{% endif %}, {{ board.rounds|count('game') }}. Every recipe started with {{ plan.budget|money }} and tried {{ plan.size|count('contract') }} at a time.</p>
+{% if current and current.id == run and not current.finished %}
+{% if current.stopping %}<p class="note">Stopping early. Open trades still get their result.</p>
+{% elif current.can_finish and online %}<p><button class="act" id="finish" data-post="/api/practice/lab" data-body='{{ {"finish": run}|tojson }}'>End after this game</button></p>{% endif %}{% endif %}
+<details id="winner-rules"><summary>What it takes to win</summary><p>The test runs at least 7 days and is not cut short. At least 90 of every 100 games count for both recipes. Each recipe finishes 50 trades in those games. Then the one with more money after fees wins, by any amount.</p></details>
+
+<h2>Your shared setup</h2>
+<p>These recipes played together{% if plan.cap %} with a {{ plan.cap|money }} game limit{% endif %}. <b class="{{ shared|tone }}">{{ shared|result }}</b> after fees{% if waiting %}, with a trade still open{% endif %}.</p>
+<table class="stack four"><thead><tr><th scope="col">Slot</th><th scope="col" class="n">After fees</th><th scope="col" class="n">On its own</th><th scope="col" class="n">Trades</th><th scope="col" class="n">Fees</th></tr></thead><tbody>
+{% for s in slots %}<tr><th scope="row"><a href="?run={{ run }}&detail=slot{{ s.index }}#story">{{ s.index }}. {{ s.name }}</a><small>{{ s.cash|money }}, {{ s.size|count('contract') }} each time{% for text, n in s.skips %}. {{ text }} {{ n|count('time') }}{% endfor %}</small></th>
+<td class="n" data-label="After fees">{{ bits.net(s.stats.net) }}</td><td class="n" data-label="On its own">{{ s.solo|signed }}</td><td class="n" data-label="Trades">{{ s.stats.trades }}</td><td class="n" data-label="Fees">{{ s.stats.fees|money }}</td></tr>{% endfor %}
+</tbody></table>
+<p class="soft">“On its own” is the same recipe with all {{ plan.budget|money }} and nobody to share with.</p>
+{% if pairs %}<details id="overlap"><summary>Do the slots do the same thing?</summary>
+<table class="stack"><thead><tr><th scope="col">Recipes</th><th scope="col" class="n">Both bought</th><th scope="col" class="n">Same side</th><th scope="col" class="n">Both lost</th></tr></thead><tbody>
+{% for p in pairs %}<tr><th scope="row">{{ p.a|recipe }} and {{ p.b|recipe }}</th><td class="n" data-label="Both bought">{{ p.both|default(0) }}</td><td class="n" data-label="Same side">{{ p.same|default(0) }}</td><td class="n" data-label="Both lost">{{ p.both_lost|default(0) }}</td></tr>{% endfor %}</tbody></table>
+<p class="soft">Recipes that often buy the same side can lose together.</p></details>{% endif %}
+
+<details id="all"{% if opened %} open{% endif %}><summary>How every recipe did in this test</summary>
+{{ bits.choose('Time', periods.items(), period, '/compare/fair?run=' ~ run, 'period=', '#all') }}
+<table class="stack four"><thead><tr><th scope="col">Recipe</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Trades</th><th scope="col" class="n">Won money</th><th scope="col" class="n">Worst drop</th></tr></thead><tbody>
+{% for r in rows %}
+{% if r.status != 'ready' and (loop.first or rows[loop.index0 - 1].status == 'ready') %}<tr class="split"><th colspan="5" scope="rowgroup">Too early to rank</th></tr>{% endif %}
+<tr><th scope="row">{% if r.place %}<span class="place">{{ r.place }}</span>{% endif %}<a href="?run={{ run }}&period={{ period }}&detail={{ r.key }}#story">{{ r.name }}</a><small>{% if r.status == 'stress' %}Harder to fill, never ranked{% elif r.status == 'missing' %}Too many games had missing prices{% elif r.twin %}Same rules as {{ r.twin|recipe }}{% endif %}</small></th>
+<td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Trades">{{ r.trades }}</td><td class="n" data-label="Won money">{{ r.wins }}</td><td class="n" data-label="Worst drop">{{ r.drop|money }}</td></tr>{% endfor %}
+</tbody></table></details>
+<div id="story">{% if story %}
+<h2>{{ story.name }}, game by game</h2><p class="soft">{{ story.rule }} Showing the newest {{ story.rounds|length }} of {{ story.total }}.</p>
+<ol class="games">{% for e in story.rounds %}<li><a class="when" href="/games/{{ e.ticker }}">{{ e.end|full }}</a><p>{{ e.text }}{% if e.gap %} <span class="soft">Prices broke in this game.</span>{% endif %}</p></li>{% endfor %}</ol>{% endif %}</div>
+{% endif %}
+</div>
+{% if board %}
+<details id="real" data-run="{{ run }}" data-size="{{ plan.size }}"><summary>Check a real trade</summary>
+<p>Compare something you did for real with what your setup did in the same game. What you type stays on this page. It is never saved or sent.</p>
+<form id="real-form"><div class="fields">
+<div><label for="real-slot">Your slot</label><select id="real-slot">{% for s in slots %}<option value="slot{{ s.index }}">{{ s.index }}. {{ s.name }}</option>{% endfor %}</select></div>
+<div><label for="real-game">Game</label><select id="real-game"></select></div>
+<div><label for="real-side">What you did</label><select id="real-side"><option value="skip">Did not buy</option><option value="yes">Bought Up</option><option value="no">Bought Down</option></select></div></div>
+<div class="fields" id="real-figures" hidden>
+<div><label for="real-qty">Contracts</label><input id="real-qty" type="number" min="0.01" step="any"></div>
+<div><label for="real-price">Average price (¢)</label><input id="real-price" type="number" min="0.01" max="99.99" step="any"></div>
+<div><label for="real-fees">Fees ($)</label><input id="real-fees" type="number" min="0" step="any"></div>
+<div><label for="real-net">Made or lost after fees ($)</label><input id="real-net" type="number" step="any"></div>
+<div><label for="real-time">When you ordered (optional)</label><input id="real-time" type="datetime-local" step="1"></div></div>
+<p class="buttons"><button class="act">Compare them</button><button type="reset" class="link">Clear</button></p><p id="real-answer" role="status"></p></form></details>
+{% endif %}
+<details id="new-fair"{% if not runs %} open{% endif %}><summary>Start a Fair test</summary>
+{% if not online %}<p class="alert">The Fair test is not reporting, so a new one cannot start yet.</p>{% elif not ready %}<p class="note">One Fair test runs at a time. End the current one, or wait for it to finish.</p>{% endif %}
+<form id="fair-form" novalidate><div class="fields">
+<div><label for="challenger">Recipe to try</label>{{ bits.recipes(recipes, 'settle', 'challenger', 'challenger') }}</div>
+<div><label for="baseline">Compare it with</label>{{ bits.recipes(recipes, 'goal_3', 'baseline', 'baseline') }}</div>
+<div><label for="budget">Pretend money for each ($)</label><input id="budget" name="budget" inputmode="decimal" value="100.00" autocomplete="off"></div>
+<div><label for="fair-size">Contracts per buy</label><input id="fair-size" name="size" inputmode="numeric" value="5" autocomplete="off"></div>
+<div><label for="fair-days">Run for</label><select id="fair-days" name="days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></div></div>
+<details id="setup"><summary>Shared setup: <span id="setup-says">1 recipe, no game limit</span></summary>
+<p>This is a second result in the same test. Up to four recipes split the money and play together.</p>
+<div class="fields"><div><label for="setup-count">Recipes</label><select id="setup-count">{% for n in (1, 2, 3, 4) %}<option>{{ n }}</option>{% endfor %}</select></div>
+<div><label for="fair-cap">Spending limit per game ($)</label><input id="fair-cap" name="cap" inputmode="decimal" autocomplete="off" aria-describedby="fair-cap-help"><small id="fair-cap-help">Leave it empty for no limit.</small></div></div>
+{% for key in ('settle', 'goal_3', 'lower_settle', 'timer_3') %}<fieldset class="slot" data-share="{{ loop.index }}"{% if loop.index > 1 %} hidden disabled{% endif %}><legend>Slot {{ loop.index }}</legend><div class="fields">
+<div class="wide"><label for="share-key{{ loop.index }}">Recipe</label>{{ bits.recipes(recipes, key, 'share-key' ~ loop.index) }}</div>
+<div><label for="share-cash{{ loop.index }}">Its money ($)</label><input id="share-cash{{ loop.index }}" name="cash" inputmode="decimal" autocomplete="off" value="{{ '100.00' if loop.first else '25.00' }}"></div>
+<div><label for="share-size{{ loop.index }}">Contracts per buy</label><input id="share-size{{ loop.index }}" name="size" inputmode="numeric" autocomplete="off" value="5"></div></div></fieldset>{% endfor %}</details>
+<p id="fair-wrong" class="alert" role="alert" hidden></p>
+<p class="buttons"><button class="act"{% if not ready %} disabled{% endif %}>Start the Fair test</button></p></form></details>
+{% endblock %}

@@ -1,0 +1,100 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Research · Apex Odds Paper{% endblock %}
+{% block refresh %}30{% endblock %}
+{% macro facts_of(r) %}
+{% if r.arms and r.arms['100'] and r.arms.benchmark %}
+<dl class="facts"><div><dt>The new idea</dt><dd>{{ bits.net(r.arms['100'].net) }}</dd></div><div><dt>The simple recipe</dt><dd>{{ bits.net(r.arms.benchmark.net) }}</dd></div>
+<div><dt>Clean games</dt><dd>{{ r.clean }} of {{ r.rounds }}</dd></div>{% if r.arms.stress %}<div><dt>With harder orders</dt><dd>{{ bits.net(r.arms.stress.net) }}</dd></div>{% endif %}</dl>
+{% endif %}{% endmacro %}
+{% macro comment(b, id) %}
+{% if b.abstain %}<p>Nothing useful to add today.</p>{% else %}
+<p><b>{{ b.focus|plain }}</b></p>
+{% if b.causes %}<p>{{ b.causes[0].title|plain }}. {{ b.causes[0].text|plain }}</p>{% elif b.limits %}<p>{{ b.limits[0].title|plain }}. {{ b.limits[0].text|plain }}</p>{% endif %}
+<p>Next step: {{ b.next|plain }}</p>
+<details id="full-{{ id }}"><summary>Read all of it</summary>
+{% if b.changes %}<h4>What changed</h4><ul>{% for c in b.changes %}<li>{{ c.text|plain }} <span class="soft">{{ c.note|plain }}</span></li>{% endfor %}</ul>{% endif %}
+{% if b.causes %}<h4>Possible reasons</h4><ul>{% for c in b.causes %}<li><b>{{ c.title|plain }}.</b> {{ c.text|plain }} <span class="soft">{{ c.confidence }}. {{ c.evidence|map('plain')|join('. ') }}. {{ c.check|plain }}</span></li>{% endfor %}</ul>{% endif %}
+{% if b.limits %}<h4>Why to be careful</h4><ul>{% for c in b.limits %}<li><b>{{ c.title|plain }}.</b> {{ c.text|plain }} <span class="soft">{{ c.evidence|plain }}</span></li>{% endfor %}</ul>{% endif %}
+</details>{% endif %}{% endmacro %}
+{% block main %}
+<h1>Is there a winner yet?</h1>
+<div id="brief" data-live>
+{% if not brief %}{{ bits.missing('No research report yet.') }}
+{% elif not study %}{{ bits.missing('The research service is starting.', 'It says: ' ~ (brief.state or 'nothing yet')) }}
+{% else %}
+{% if old %}<p class="alert">Research stopped reporting {{ brief.at|ago }}. These are its last saved numbers.</p>{% endif %}
+{% set f = study.forward %}
+{% set code = (f.verdict if f else '')|string %}
+<p class="lead">{% if code.startswith('Paper signal') %}Maybe. The new idea did better in this study, and it needs a repeat.{% elif code.startswith('Rejected') %}No. The new idea did not do better.{% elif code.startswith('Insufficient') %}No. There was not enough to go on.{% else %}Not yet.{% endif %}</p>
+<p>The app looks for a better mix of recipes, then tries it on new games it has never seen. It compares that with a simple recipe that buys 7 contracts and waits for the result.
+{% if study.phase == 'forward' %}It has played {{ study['count'] }} of {{ '{:,}'.format(study.target) }} new games.{% elif study.phase == 'holdout' %}It is checking its pick on {{ study.target }} saved games first, and it has done {{ study['count'] }}.{% else %}It is still choosing what to try, with {{ study['count'] }} of {{ study.target }} saved games read.{% endif %}</p>
+{% if f and f.clean %}<h2>New games so far</h2>{{ facts_of(f) }}{% endif %}
+{% if study.slots %}<h2>What it is trying</h2><ul>{% for name, size in study.slots %}<li>{{ name }}, {{ size|count('contract') }} each time</li>{% endfor %}</ul><p class="soft">It starts with $100, uses {{ study.plan.allocation }}% of it and spends up to {{ study.plan.cap|money }} per game.</p>{% endif %}
+<p class="soft">In the last day, {{ study.day[1] }} of {{ study.day[0] }} games could be used. <a href="/games">See the ones that failed</a>. {% if brief.computed_at %}Numbers are from {{ brief.computed_at|full }}.{% endif %}</p>
+{% if study.done %}<h2>Finished studies</h2>
+{% for old in study.done %}<details id="study{{ old.id }}"><summary>Study {{ old.id }}, {{ old.start|day }}: {% if old.verdict.startswith('Paper signal') %}did better, needs a repeat{% elif old.verdict.startswith('Rejected') %}did not do better{% else %}not enough to go on{% endif %}</summary>
+{{ facts_of(old) }}<p class="soft">It tried {% for name, size in old.slots %}{{ name }} ({{ size }}){{ ', ' if not loop.last }}{% endfor %}.</p></details>{% endfor %}{% endif %}
+{% endif %}
+</div>
+
+<h2>What the AI analysts said</h2>
+<div id="comments" data-live>
+{% if not analysts %}{{ bits.missing('The analysts cannot be read right now.' if auth_enabled else 'Sign-in is off, so the analysts are locked.', 'The research above does not need them.') }}
+{% elif not days %}{{ bits.missing('No morning comments yet.', 'Turn an analyst on in Settings, and its first comment comes with the next morning run.') }}
+{% else %}
+<form class="pick" method="get" action="/research"><label for="day">Morning</label><select id="day" name="day" data-go>{% for d in days %}<option value="{{ d.day }}"{% if d.day == day %} selected{% endif %}>{{ (d.day ~ 'T12:00:00Z')|day }}{% if not d.frozen %}, skipped{% elif d.shadow %}, private check{% elif d.members %}, {{ d.valid }} of {{ d.members }} answered{% endif %}</option>{% endfor %}</select><noscript><button class="quiet">Show</button></noscript></form>
+{% if not report %}<p>This morning is not ready to read.</p>
+{% elif not report.facts %}<p>This morning was skipped. {{ report.reason|plain }}.</p>
+{% else %}
+{% set answers = report.entries|selectattr('brief')|list %}
+{% if report.pending %}<p>Waiting for {{ report.pending|count('analyst') }}. All answers show together, so nobody can guess who wrote which.</p>
+{% elif not answers %}<p>{{ 'Answers from this private check stay hidden.' if report.shadow and report.entries else 'No analyst answered this morning.' }}</p>{% endif %}
+{% if answers and not report.named and not report.pending %}<div class="note"><p>Score each answer first. The names show after the last score.</p><p><button class="quiet" id="reveal" data-post="/api/practice/analysts/reveal" data-body='{{ {"day": report.day}|tojson }}'>Show names and skip scoring</button></p></div>{% endif %}
+{% for e in answers %}<section class="card"><h3>{{ e.name }}</h3>{{ comment(e.brief, e.label) }}
+{% if e.score %}<p class="soft">You gave it {{ e.score }} of 5.</p>{% elif not report.named %}<div class="score" role="group" aria-label="How useful was {{ e.name }}, from 1 to 5"><span>How useful was this?</span>{% for n in range(1, 6) %}<button class="quiet" id="score-{{ e.label }}-{{ n }}" aria-label="{{ n }} of 5" data-post="/api/practice/analysts/rate" data-body='{{ {"day": report.day, "label": e.label, "score": n}|tojson }}'>{{ n }}</button>{% endfor %}</div>{% endif %}</section>{% endfor %}
+{% set absent = report.entries|rejectattr('brief')|list %}{% if absent %}<p class="soft">No comment from {% for e in absent %}{{ e.name }} ({{ (e.reason or e.state)|plain|lower }}){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+<details id="rules-comment"><summary>The same numbers without an AI</summary><p class="soft">Fixed rules wrote this one.</p>{{ comment(report.template, 'rules') }}</details>
+<details id="sheet"><summary>The numbers they were given</summary><ul>{% for line in report.conclusion[:2] %}<li>{{ line|plain }}</li>{% endfor %}</ul>
+<table class="stack"><thead><tr><th scope="col">Number</th><th scope="col">Value</th><th scope="col">Change</th><th scope="col">Covers</th></tr></thead><tbody>{% for f in report.facts %}<tr><th scope="row">{{ f.label|plain }}</th><td data-label="Value">{{ f.value }}</td><td data-label="Change">{{ f.change|plain }}</td><td data-label="Covers">{{ f.window|plain }}, {{ f.arm|plain }}</td></tr>{% endfor %}</tbody></table></details>
+{% endif %}{% endif %}
+</div>
+
+<h2>More</h2>
+{% if analysts %}
+<details id="ideas"><summary>Ideas from the analysts{% if analysts.ideas_waiting %}: {{ analysts.ideas_waiting }} to review{% endif %}</summary>
+<p>Saying yes only saves an idea for a later version of the app. It does not start a test.</p>
+<div id="idea-list" data-live>
+{% for item in analysts.queue %}<section class="card" id="idea-{{ item.recipe }}"><h3>{{ item.text|plain }}</h3>
+<p><b>{{ analysts.decisions[item.decision]|plain if item.decision else 'Waiting for you' }}</b></p>
+{% if item.known %}<p>{{ item.known }} already uses this recipe.</p>{% endif %}{% if item.extra %}<p>{{ item.extra|plain }}</p>{% endif %}
+{% for p in item.proposers %}<p class="soft">{{ p.name }}, {{ (p.day ~ 'T12:00:00Z')|day }}</p><ul><li>{{ p.mechanism|plain }}</li><li>Hoped for: {{ p.expectation|plain }}</li><li>Wrong if: {{ p.falsifier|plain }}</li></ul>{% endfor %}
+<form class="pick" data-review="{{ item.recipe }}" data-seen="{{ item.seen }}"><label for="decide-{{ item.recipe }}">Your decision</label><select id="decide-{{ item.recipe }}"><option value="">Choose one</option>
+{% for decision, label in (('approve', 'Yes'), ('park', 'Later'), ('reject', 'No')) %}{% if decision != 'approve' or not item.extra %}{% for reason, text in analysts.reasons[decision].items() %}<option value="{{ decision }}|{{ reason }}">{{ label }}: {{ text|plain }}</option>{% endfor %}{% endif %}{% endfor %}</select><button class="quiet">Save</button></form>
+{% if item.history %}<details id="past-{{ item.recipe }}"><summary>Past decisions</summary><ul>{% for h in item.history %}<li>{{ h.at|full }}: {{ analysts.decisions[h.decision]|plain }}. {{ analysts.reasons[h.decision][h.reason]|plain }}</li>{% endfor %}</ul></details>{% endif %}</section>
+{% else %}<p>No ideas yet. {% if analysts.weekly %}Analysts that are on can suggest up to three each Monday.{% elif analysts.weekly is none %}The weekly setting is unknown until they report.{% else %}Weekly ideas are off.{% endif %}</p>{% endfor %}
+{% if analysts.queue_left_out %}<p class="soft">{{ analysts.queue_left_out|count('older idea is', 'older ideas are') }} saved but not listed.</p>{% endif %}
+</div></details>
+<details id="scores"><summary>How the analysts compare</summary><div id="score-tables" data-live>
+{% set s = analysts.scores %}{% if not s %}<p>Scores show up after the analysts report.</p>{% else %}
+<p>The last {{ s.days }} days. There is no overall winner. A new version of an analyst starts over.</p>
+{% if s.held %}<p class="soft">{{ s.held|count('recent morning waits', 'recent mornings wait') }} for your scores.</p>{% endif %}
+<table class="stack"><thead><tr><th scope="col">Analyst</th><th scope="col" class="n">Answered</th><th scope="col" class="n">Right numbers</th><th scope="col" class="n">Right verdict</th><th scope="col" class="n">Made-up claims</th><th scope="col" class="n">Your score</th><th scope="col" class="n">Cost</th></tr></thead><tbody>
+{% for m in analysts.models if s.models[m.id] %}{% set one = s.models[m.id] %}{% set q = one.quality %}<tr><th scope="row">{{ m.name }}<small>{% if one.since %}Since {{ (one.since ~ 'T12:00:00Z')|day }}{% endif %}{% if one.reliability.late or one.reliability.failed or one.reliability.rejected %}. {{ one.reliability.failed }} failed, {{ one.reliability.late }} late, {{ one.reliability.rejected }} turned down{% endif %}</small></th>
+<td class="n" data-label="Answered">{{ one.reliability.valid }} of {{ one.reliability.scheduled }}</td><td class="n" data-label="Right numbers">{{ q.correct ~ ' of ' ~ q.references if q.references else '–' }}</td><td class="n" data-label="Right verdict">{{ q.verdicts ~ ' of ' ~ q.answered if q.answered else '–' }}</td><td class="n" data-label="Made-up claims">{{ q.unsupported if q.answered else '–' }}</td><td class="n" data-label="Your score">{{ q.usefulness ~ ' of 5' if q.ratings else '–' }}</td><td class="n" data-label="Cost">{{ 'At least ' if one.cost.unpriced }}{{ one.cost.known|money }}</td></tr>{% endfor %}
+</tbody></table>
+{% endif %}</div>
+{% if analysts.scores and names|length > 1 %}<h3>Two side by side</h3>
+<form class="fields" method="get" action="/research"><input type="hidden" name="day" value="{{ day or '' }}">{% for n, label in (('first', 'First'), ('second', 'Second')) %}<div><label for="{{ n }}">{{ label }} analyst</label><select id="{{ n }}" name="{{ n }}" data-go="#scores">{% for id, name in names.items() %}<option value="{{ id }}"{% if chosen[0 if n == "first" else 1] == id %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>{% endfor %}<noscript><button class="quiet">Show</button></noscript></form>
+{% if chosen[0] == chosen[1] %}<p>Choose two different analysts.</p>{% elif not pair %}<p>No comparison yet.</p>{% else %}<p>Both answered on {{ pair.paired|count('day') }}.{% if not pair.enough %} They need {{ analysts.scores.minimum }} before a comparison is fair.{% endif %}</p>
+{% if pair.enough %}<table class="stack"><thead><tr><th scope="col">Analyst</th><th scope="col" class="n">Right numbers</th><th scope="col" class="n">Right verdict</th><th scope="col" class="n">Made-up claims</th><th scope="col" class="n">Your score</th></tr></thead><tbody>{% for id in chosen %}{% set q = pair.models[id] %}<tr><th scope="row">{{ names[id] }}</th><td class="n" data-label="Right numbers">{{ q.correct }} of {{ q.references }}</td><td class="n" data-label="Right verdict">{{ q.verdicts }} of {{ q.answered }}</td><td class="n" data-label="Made-up claims">{{ q.unsupported }}</td><td class="n" data-label="Your score">{{ q.usefulness ~ ' of 5' if q.ratings else '–' }}</td></tr>{% endfor %}</tbody></table>{% endif %}{% endif %}{% endif %}
+</details>
+{% endif %}
+{% if study %}<details id="study-more"><summary>Study details</summary><ul>
+<li>Study {{ study.id }} began {{ study.start|full }}.</li>
+{% if study.plan %}<li>It tried {{ study.trials }} mixes on saved games and kept one. The pick was locked {{ study.frozen|full }}, and new games count from {{ study.forward_at|full }}.</li>{% endif %}
+{% if study.held and study.held.clean %}<li>On saved games, the new idea was {{ study.held.delta|signed }} against the simple recipe over {{ study.held.clean|count('game') }}. That does not count as proof.</li>{% endif %}
+<li>{{ study.usable }} of {{ study.processed }} games in this study could be used.{% if study.backlog %} {{ study.backlog|count('game is', 'games are') }} waiting to be read.{% endif %}</li>
+{% if study.forward and study.forward.min_untied %}<li>To win, it needs {{ (study.forward.target / 96)|int }} full days, 90 of every 100 games clean, 50 buys on each side, and it must beat both the simple recipe and doing nothing on enough days that luck is unlikely. Only the last check counts.</li>{% endif %}
+</ul></details>{% endif %}
+{% endblock %}

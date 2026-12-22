@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Settings · Apex Odds Paper{% endblock %}
+{% block refresh %}15{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+<h2 id="analysts-title">AI analysts</h2>
+<p>Each one reads the morning numbers and writes a short comment. Every request costs real money from your own account with that company. They cannot trade or change a test.</p>
+<div id="analysts" data-live>
+{% if not analysts %}{{ bits.missing('The analyst switches cannot be read right now.' if auth_enabled else 'Sign-in is off, so the analyst switches are locked.', 'Nothing about them has changed.') }}
+{% else %}
+{% if not analysts.online %}<p class="alert">The analysts stopped reporting{% if analysts.at %} {{ analysts.at|ago }}{% endif %}. The switches still work, and they are checked before every request.</p>{% endif %}
+<p class="buttons"><button class="act" id="pause" data-post="/api/practice/analysts/switch" data-body='{{ {"target": "all", "on": not analysts.running, "revision": analysts.revision}|tojson }}'>{{ 'Pause all of them' if analysts.running else 'Let them run again' }}</button></p>
+{% if not analysts.running %}<p class="note">All analysts are paused. Your choices below are kept.</p>{% endif %}
+<ul class="switches">{% for m in analysts.models %}<li>
+  <button role="switch" id="switch-{{ m.id }}" aria-checked="{{ 'true' if m.on else 'false' }}" aria-label="{{ m.name }}" data-post="/api/practice/analysts/switch" data-body='{{ {"target": m.id, "on": not m.on, "revision": analysts.revision}|tojson }}'>{{ 'On' if m.on else 'Off' }}</button>
+  <div><b>{{ m.name }}</b>
+  <p>{% if m.status == 'Setup needed' %}Needs setup before it can run. {{ m.note or '' }}{% elif not m.on %}Off.{% elif not analysts.running %}Paused.{% elif m.next %}Next run {{ m.next|full }}.{% else %}Next run unknown until it reports.{% endif %}{% if m.last %} Last time: {{ m.last.state|plain|lower }}{{ ', ' ~ m.last.reason|plain|lower|trim('.') if m.last.reason }}.{% endif %}</p>
+  <p class="soft">{% if m.spent is none %}Spending this month unknown{% else %}{{ 'At least ' if m.unpriced }}{{ m.spent|money }} this month{% endif %}{% if m.limit %}, limit {{ m.limit|money }}{% endif %}{% if m.estimate is not none %}. About {{ m.estimate|money }} for 30 days{% endif %}.{% if m.unpriced %} {{ m.unpriced|count('charge is', 'charges are') }} not confirmed, up to {{ m.reserved|money }} more.{% endif %}</p></div>
+</li>{% endfor %}</ul>
+<p>{% if money.spent.any %}{{ 'At least ' if money.spent.unknown or money.open }}{{ money.spent.value|money }} spent this month{% else %}Spending this month is unknown{% endif %}{% if analysts.limit %}, with a limit of {{ analysts.limit|money }} for all of them{% endif %}. {% if money.on and money.estimate.any %}The {{ money.on }} turned on would cost {{ 'at least ' if money.estimate.unknown }}{{ money.estimate.value|money }} for 30 days.{% endif %}</p>
+<p class="soft">Turning one off cancels work it has not started. A request already sent can still cost money. The numbers come from your saved prices and are not a bill.</p>
+{% endif %}
+</div>
+<h2>Look</h2>
+<form method="post" action="/look" class="buttons"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="back" value="/settings">
+<button class="quiet" name="look" value="light" aria-pressed="{{ 'true' if look == 'light' else 'false' }}">Light chart paper</button><button class="quiet" name="look" value="dark" aria-pressed="{{ 'true' if look == 'dark' else 'false' }}">Dark navy</button></form>
+<h2 id="system">System check</h2>
+<div id="health" data-live><ul class="health">{% for h in health %}<li><b>{{ h.name }}</b><span class="{{ 'fine' if h.ok else 'unsure' if h.ok is none else 'bad' }}">{{ 'OK' if h.ok else 'Unknown' if h.ok is none else 'Problem' }}</span><p>{{ h.text }}</p></li>{% endfor %}</ul></div>
+{% if signed_in %}<h2>Your account</h2><form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="quiet">Sign out</button></form>{% endif %}
+<p class="soft">Times are in {{ zone|replace('_', ' ') }}. Paper uses pretend money only and never sends an order to Kalshi.</p>
+{% endblock %}

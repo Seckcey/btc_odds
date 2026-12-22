@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Games · Apex Odds Paper{% endblock %}
+{% block refresh %}30{% endblock %}
+{% block main %}
+<h1>Which games had bad prices?</h1>
+<p class="intro">A game is 15 minutes of Bitcoin. If prices stop for 5 seconds or more, nobody can say what an order would have done, so studies leave that game out.</p>
+<div id="games" data-live>
+{% if report.state != 'ready' %}{{ bits.missing('The list of failed games is not ready.', 'The research service checks each game after it ends. Your tests keep running without it.') }}
+{% else %}
+{% if report.stale %}<p class="alert">This list stopped updating {{ report.at|ago }}.</p>{% endif %}
+<p class="lead">{{ report.failed }} of the last {{ report['count'] }} games failed.</p>
+{% if rows %}<ol class="games">{% for g in rows %}<li><a class="when" href="/games/{{ g.ticker }}">{{ g.close|full }}</a><p>{{ g.why }}</p></li>{% endfor %}</ol>{% else %}<p>All {{ report['count'] }} had clean prices.</p>{% endif %}
+{% endif %}
+{% if recent %}<h2>Games your tests played today</h2><ul class="chips">{% for ticker, end in recent %}<li><a href="/games/{{ ticker }}">{{ end|time }}</a></li>{% endfor %}</ul>{% endif %}
+</div>
+{% endblock %}

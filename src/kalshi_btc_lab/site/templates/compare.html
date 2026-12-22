@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Compare · Apex Odds Paper{% endblock %}
+{% block refresh %}60{% endblock %}
+{% block main %}
+<h1>Which recipe made the most?</h1>
+{{ bits.sections(section) }}
+<div id="compare" data-live>
+{% if not data %}{{ bits.missing('No totals yet.', 'Recipe tests work them out after each game. They will show up here by themselves.') }}
+{% else %}
+{{ bits.choose('Time', periods.items(), period, '/compare?group=' ~ group, 'period=') }}
+{{ bits.choose('Practice money', groups, group, '/compare?period=' ~ period, 'group=') }}
+{% if old %}<p class="alert">These totals are from {{ data.at|full }}. New ones have stopped arriving.</p>{% endif %}
+{% if not window %}{{ bits.missing('These accounts have no totals for this time yet.') }}
+{% else %}
+{% if group == 'stress-2000' %}
+<p class="lead">What if orders were harder to fill?</p>
+<p>These are the Original recipe again, with slower orders or half as many contracts for sale. They test how fragile it is, so they never rank.</p>
+{% else %}
+<p class="lead">{{ headline }}.</p>
+<p>{{ why }}</p>
+{% endif %}
+<p class="soft">{{ window.counted }} of {{ window.games }} games counted. A game counts when every recipe in this list could see clean prices. Results are through {{ data.through|full }}.</p>
+<table class="stack four">
+  <caption class="sr">Recipes, {{ periods[period] }}</caption>
+  <thead><tr><th scope="col">Recipe</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Trades</th><th scope="col" class="n">Won money</th><th scope="col" class="n">Worst drop</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  {% if not r.ready and (loop.first or rows[loop.index0 - 1].ready) and group != 'stress-2000' %}<tr class="split"><th colspan="5" scope="rowgroup">Too few trades to rank. A recipe needs {{ bar }}.</th></tr>{% endif %}
+  <tr><th scope="row">{% if r.ready %}<span class="place">{{ r.place }}</span>{% endif %}<a href="/compare/recipes/{{ r.key }}">{{ r.name }}</a>{% if twins[r.key] %}<small>Same rules as {{ twins[r.key] }}</small>{% endif %}</th>
+    <td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Trades">{{ r.trades }}</td><td class="n" data-label="Won money">{{ r.wins }}</td><td class="n" data-label="Worst drop">{{ r.worst|money }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if original %}
+<details id="original"><summary>The original account: {{ original.net|result|lower }} in {{ original.trades|count('trade') }}{% if original.last %}, last trade {{ original.last|day }}{% endif %}</summary>
+  <p class="soft">This is the first recipe the app ever ran. It buys 100 contracts at a time from $2,000.</p>
+  {% if original.recent %}<ol class="games">{% for t in original.recent %}<li><a class="when" href="/games/{{ t.ticker }}">{{ (t.end or t.at)|full }}</a><p>Bought {{ t.side|side }} for {{ t.cost|money }}. {% if t.net is none %}Waiting for the result.{% else %}{{ t.net|result }} after fees.{% endif %}</p></li>{% endfor %}</ol>{% else %}<p>No trades yet.</p>{% endif %}
+</details>
+{% endif %}
+{% endif %}
+</div>
+{% endblock %}
