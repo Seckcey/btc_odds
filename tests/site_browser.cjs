@@ -176,6 +176,10 @@ function measure() {
       await chart.waitForFunction(at => document.querySelector("#chart .price")?.getAttribute("d").split(/[ML]/).length === 6, null);
       await chart.waitForFunction(() => document.getElementById("up").textContent === "Paused", null, {timeout: 6000});
       assert(Date.now() - quoted < 3500, "an old price stayed on the page");
+      // Signing in again from one test's window comes back to that test.
+      await chart.unroute(/\/api\/game\?/); await chart.route(/\/api\/game\?/, route => route.fulfill({status: 401, json: {}}));
+      await chart.route(/\/login\?/, route => route.fulfill({contentType: "text/html", body: "Sign in"}));
+      await chart.goto(site + "/round?test=" + "1".repeat(24)); await chart.waitForURL(url => url.searchParams.get("next") === "/round?test=" + "1".repeat(24));
       await chart.close();
       notes.push("late and old prices");
       // The look stays after leaving.

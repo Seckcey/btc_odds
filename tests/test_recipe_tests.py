@@ -150,6 +150,9 @@ def test_three_tests_at_once_and_pressing_start_twice_makes_one(box):
     first = rules.request_start(inbox, report, IDS[0], ASK, now)
     assert first["start"] == utc_iso(OPEN) and first["end"] == utc_iso(OPEN + timedelta(days=7))
     assert rules.request_start(inbox, report, IDS[0], ASK, now + timedelta(seconds=9)) == first
+    for change in (dict(days=1), dict(cap=None), dict(slots=[dict(key="settle", cash="100", size=50)])):
+        with pytest.raises(rules.Busy, match="other settings"):  # Never answer yes to settings that were not saved.
+            rules.request_start(inbox, report, IDS[0], {**ASK, **change}, now)
     for key in IDS[1:3]:
         rules.request_start(inbox, report, key, ASK, now)
     with pytest.raises(rules.Busy, match="Three tests"):
@@ -516,6 +519,32 @@ def test_a_missing_wallet_is_never_replaced(make, tmp_path, monkeypatch, version
     with pytest.raises(OSError, match="missing"):
         Test(tmp_path, test.plan, END + timedelta(minutes=3))
     assert not list(tmp_path.glob("*.sqlite3")) and test.output.read_bytes() == saved
+
+
+@pytest.mark.parametrize("version", ["same", "new"])
+@pytest.mark.parametrize("old", ["empty", "backup"])
+def test_an_older_wallet_is_refused(make, tmp_path, monkeypatch, version, old):
+    test = make(("settle", "100", 5))
+    wallet = next(tmp_path.glob("*.sqlite3"))
+    with closing(sqlite3.connect(wallet)) as db, closing(sqlite3.connect(tmp_path / "backup")) as copy:
+        db.backup(copy)  # Before it bought anything.
+    game = begin(test)
+    buy(game)
+    finish(test, game=game, result="no")
+    test.publish(END, False, END + timedelta(minutes=2))
+    test.close()
+    whole = Test(tmp_path, test.plan, END + timedelta(minutes=3))  # The real wallet opens.
+    assert whole.slots
+    whole.close()
+    for path in tmp_path.glob("*.sqlite3-*"):
+        path.unlink()
+    wallet.write_bytes((tmp_path / "backup").read_bytes() if old == "backup" else b"")
+    if version == "new":
+        monkeypatch.setattr("kalshi_btc_lab.recipe_tests.engine.RULES", "new")
+    from kalshi_btc_lab.recipe_tests.worker import TROUBLE
+    with pytest.raises(TROUBLE):
+        Test(tmp_path, test.plan, END + timedelta(minutes=3))
+    assert not read(test.output)["finished"]
 
 
 def test_a_stopped_test_that_cannot_open_gives_its_place_back(tmp_path):

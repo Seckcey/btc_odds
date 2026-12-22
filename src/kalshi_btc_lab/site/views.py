@@ -68,19 +68,21 @@ class Views:
         plan, result, live = test["plan"], test["result"], test.get("slots")
         slots = []
         playing = bool(live) and not test["finished"]
+        # Reports leave out money in open trades. Only the wallet knows it, so without one there is no balance to show.
+        known = playing or test["finished"] or not result and test["state"] != "unopened"
         for i, chosen in enumerate(plan["slots"]):
             saved = result["slots"][i] if result else None
             now = live[i] if live else None
             facts = self.facts(test, i, saved, now.get("event") if now else None)
             slots.append(dict(
-                chosen, name=words.played(chosen["key"]), net=facts["net"], left=D(now["cash"]) if playing else D(chosen["cash"]) + facts["net"],
+                chosen, name=words.played(chosen["key"]), net=facts["net"], left=D(now["cash"]) if playing else D(chosen["cash"]) + facts["net"] if known else None,
                 saved=saved, now=now, facts=facts, sentence=self.sentence(test, chosen, now) if playing else None,
                 waiting=D(now["held"]) + D(now["reserve"]) if now else D(0)))
         total = sum((s["net"] for s in slots), D(0))
         start = sum((D(s["cash"]) for s in plan["slots"]), D(0))
         return dict(id=test["id"], plan=plan, state=test["state"], label=words.STATES[test["state"]], finished=test["finished"], online=test["online"], stopped=bool(test.get("stop")), over=bool(test.get("free")),
                     title=" and ".join(s["name"] for s in slots) if len(slots) < 3 else f"{slots[0]['name']} and {len(slots) - 1} more",
-                    slots=slots, net=total, start=start, left=sum((s["left"] for s in slots), D(0)), result=result, end=test.get("end") or (result or {}).get("end") or plan["end"],
+                    slots=slots, net=total, start=start, left=sum((s["left"] for s in slots), D(0)) if known else None, result=result, end=test.get("end") or (result or {}).get("end") or plan["end"],
                     trades=sum(s["facts"]["finished"] for s in slots), games=(result or {}).get("played", 0),
                     waiting=sum((s["waiting"] for s in slots), D(0)))
 

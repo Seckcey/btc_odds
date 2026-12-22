@@ -6,7 +6,7 @@
 <p class="back"><a href="/">My tests</a></p>
 <div id="summary" data-live>
 <div class="head"><h1>{{ test.title }}</h1>{{ bits.net(test.net) }}</div>
-<p class="intro">{{ test.label }}. {{ test.left|money }} left from {{ test.start|money }}{% if test.waiting %}, and {{ test.waiting|money }} is in a trade{% endif %}.
+<p class="intro">{{ test.label }}. {% if test.left is none %}Money left unknown until the wallet opens. It started with {{ test.start|money }}{% else %}{{ test.left|money }} left from {{ test.start|money }}{% endif %}{% if test.waiting %}, and {{ test.waiting|money }} is in a trade{% endif %}.
 {% if test.finished %}It ran from {{ test.plan.start|full }} to {{ test.end|full }}.{% else %}Started {{ test.plan.start|full }}{% if test.state != 'scheduled' %}, runs{% else %}, set to run{% endif %} until {{ test.end|full }}.{% endif %}</p>
 {% if not test.online and not test.finished %}<p class="alert">Recipe tests are not reporting right now. This test is saved, and it picks up where it left off.</p>{% endif %}
 <p class="buttons">
@@ -24,7 +24,7 @@
   {% if s.sentence %}<p class="now"><b>This game:</b> {{ s.sentence }}</p>{% endif %}
   <p class="soft">{{ s.key|rule }}</p>
   <dl class="facts">
-    <div><dt>Money left</dt><dd>{{ s.left|money }} <span class="soft">of {{ s.cash|money }}</span></dd></div>
+    <div><dt>Money left</dt><dd>{{ 'Unknown' if s.left is none else s.left|money }} <span class="soft">of {{ s.cash|money }}</span></dd></div>
     <div><dt>Contracts per buy</dt><dd>{{ s.size }}</dd></div>
     {% if s.saved or s.facts.tried %}
     <div><dt>Tried to buy</dt><dd>{{ s.facts.tried|count('contract') }}</dd></div>
@@ -32,7 +32,7 @@
     <div><dt>Average price</dt><dd>{{ s.facts.price|cents(2) if s.facts.price else 'No buys yet' }}</dd></div>
     <div><dt>Fees</dt><dd>{{ s.facts.fees|money }}</dd></div>
     <div><dt>Won money</dt><dd>{{ s.facts.wins }} of {{ s.facts.finished|count('trade') }}</dd></div>
-    <div><dt>Worst drop</dt><dd>{{ s.facts.drop|money }}</dd></div>
+    <div><dt>Worst drop, completed games</dt><dd>{{ s.facts.drop|money }}</dd></div>
     {% if s.facts.locked %}<div><dt>Spent, result unknown</dt><dd>{{ s.facts.locked|money }}</dd></div>{% endif %}
     {% endif %}
   </dl>

@@ -131,7 +131,7 @@
       const query = new URLSearchParams({since: points.length ? Math.max(0, points.at(-1)[0] - 10000) : 0});
       if (board.dataset.watch) query.set("test", board.dataset.watch);
       const reply = await fetch("/api/game?" + query, {credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout?.(8000)});
-      if (reply.status === 401) return void location.assign("/login?next=" + encodeURIComponent(location.pathname));
+      if (reply.status === 401) return void location.assign("/login?next=" + encodeURIComponent(location.pathname + location.search));
       if (!reply.ok) throw new Error();
       const data = await reply.json();
       if ((data.market?.ticker || "") !== ticker) {

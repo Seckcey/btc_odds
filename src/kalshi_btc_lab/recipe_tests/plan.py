@@ -144,6 +144,8 @@ def request_start(inbox, report, key, data, now=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         saved = read(inbox / f"{key}.json")
         if saved:
+            if any(saved[k] != v for k, v in plan.items()):
+                raise Busy("This page already started a test, with other settings. Find it in My tests. To start another, open Test a recipe again.")
             return saved
         now = now or utc_now()  # Taken after the lock, so a queued request cannot join a game that already began.
         status = running(report, now)

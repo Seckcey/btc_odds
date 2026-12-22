@@ -288,7 +288,7 @@ ISSUES = {
 SKIPS = {
     "skip": "No price fit the recipe", "cash": "Not enough money", "cap": "Over the game limit", "opposite": "Other side already bought",
     "busy": "Another slot was ordering", "settling": "Waiting for an earlier result", "recheck": "Price changed at the last check",
-    "broken": "Something went wrong", "goal": "No room for the goal", "fee": "Unusual fee", "miss": "Tried, none left", "unknown": "Result unknown",
+    "broken": "Something went wrong", "goal": "No room for the goal", "fee": "Unusual fee", "miss": "Tried, none left",
 }
 STATES = {
     "unopened": "This test's saved wallet can't be opened. Trying again", "scheduled": "Starts soon", "running": "Running", "stopping": "Stopping after this game", "settling": "Waiting for the last results",

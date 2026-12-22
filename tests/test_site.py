@@ -468,6 +468,15 @@ def test_a_test_that_cannot_open_can_still_be_stopped(empty):
     assert "Aim for 3%" in page and "Buy 100 contracts" not in page and f'href="/round?test={plan["id"]}"' in page
     assert f'data-watch="{plan["id"]}"' in client.get(f"/round?test={plan['id']}").get_data(as_text=True)
     assert "data-watch" not in client.get("/round?test=..%2Fx").get_data(as_text=True)
+    # Its last report leaves out an open trade, so $100.00 would be a guess.
+    (report / plan["id"]).mkdir()
+    row = dict(net="0", tried="5", qty="5", fees=".02", price=".92", drop="0", locked="0", wins=0, finished=0, reasons=dict(held=1, unknown=1, miss=2))
+    atomic(report / plan["id"] / "result.json", dict(id=plan["id"], plan=plan, slots=[row], issues={}, missed=0, played=1, finished=False, interrupted=False, end=plan["end"]))
+    for where in (address, "/"):
+        page = client.get(where).get_data(as_text=True)
+        assert "Money left unknown until the wallet opens. It started with $100.00" in page and "$100.00 left" not in page, where
+    page = client.get(address).get_data(as_text=True)
+    assert "Tried, none left, 2 games" in page and "Result unknown" not in page and "Worst drop, completed games" in page
     rules.request_stop(inbox, report, plan["id"])
     page = client.get(address).get_data(as_text=True)
     assert 'id="stop"' not in page and "Your stop is saved" in page

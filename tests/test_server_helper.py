@@ -107,7 +107,8 @@ def test_a_new_key_and_its_id_switch_together_or_not_at_all(server, key, trouble
         assert saved["KALSHI_API_KEY_ID"] == "new" and saved["KALSHI_PRIVATE_KEY_PATH"].split("/")[-1] in names and saved["KALSHI_PRIVATE_KEY_PATH"] != "/run/kalshi-keys/kalshi_readonly.pem"
     else:
         assert done.returncode != 0 and "put back" in done.stderr and settings.read_text() == before
-        assert ("the recorder works" if "once" in trouble else "STILL NOT GETTING") in done.stderr
+        said = {"refuse": "DOES NOT START", "silent": "STILL NOT GETTING"}.get(trouble, "the recorder works")
+        assert said in done.stderr
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
@@ -117,12 +118,27 @@ def test_a_key_change_that_was_cut_off_never_loses_the_working_key(server, key, 
     working = settings.read_text()
     # The power went out after the switch, before any prices came.
     settings.with_name("runtime.env.before-key").write_text(working)
-    settings.write_text(working.replace("KALSHI_API_KEY_ID=old", "KALSHI_API_KEY_ID=unproven"))
+    settings.write_text(working.replace("KALSHI_API_KEY_ID=old", "KALSHI_API_KEY_ID=unproven").replace("'old'", "'newer'"))
     if trouble:
         (server.home / trouble).touch()
     done, _ = install()
+    lines = settings.read_text().splitlines()
     assert "never finished" in done.stdout and "unproven" not in settings.read_text()
-    assert (settings.read_text() == working) == bool(trouble) and not settings.with_name("runtime.env.before-key").exists()
+    # The password was changed after the cut. Only the key and its ID go back.
+    assert "DASHBOARD_PASSWORD_HASH='newer'" in lines and "DASHBOARD_PASSWORD_HASH='old'" not in lines
+    assert ("KALSHI_API_KEY_ID=old" in lines and "KALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/kalshi_readonly.pem" in lines) == bool(trouble)
+    assert sum(line.startswith("KALSHI_") for line in lines) == 2 and not settings.with_name("runtime.env.before-key").exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
+@pytest.mark.parametrize("empty", ["", "KALSHI_API_KEY_ID=\nKALSHI_PRIVATE_KEY_PATH=\n"])
+def test_a_first_key_that_fails_never_sounds_like_success(server, key, empty):
+    install, settings = key
+    settings.write_text("AUTH_ENABLED=true\n" + empty)
+    (server.home / "silent").touch()
+    done, _ = install()
+    assert done.returncode != 0 and "WITHOUT signed-in prices" in done.stderr and "the recorder works" not in done.stderr
+    assert settings.read_text() == "AUTH_ENABLED=true\nKALSHI_API_KEY_ID=\nKALSHI_PRIVATE_KEY_PATH=\n"
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")

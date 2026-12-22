@@ -153,12 +153,25 @@ sys.exit(1)
 '
 }
 
-# Puts the last working key and ID back, and says plainly whether that worked. Uses the names set_kalshi_key defines.
+# Only the key and its ID go back. A password changed since then stays. Both use the names set_kalshi_key defines.
+restore_pair() {
+  local pair
+  pair="$(printf 'KALSHI_API_KEY_ID=\nKALSHI_PRIVATE_KEY_PATH=\n' | ${sudo_cmd} awk -F= '/^KALSHI_(API_KEY_ID|PRIVATE_KEY_PATH)=/ { last[$1] = $0 } END { print last["KALSHI_API_KEY_ID"]; print last["KALSHI_PRIVATE_KEY_PATH"] }' - "${before}")" \
+    && printf '%s\n' "${pair}" | save_settings "${settings}" \
+    && ${sudo_cmd} rm -f "${before}"
+}
+
+# Puts the last working key and ID back, and says plainly whether that worked.
 put_key_back() {
   trap '' HUP INT TERM
-  ${sudo_cmd} mv -f "${before}" "${settings}"
-  if up --force-recreate --wait --wait-timeout 120 collector \
-    && { ! ${sudo_cmd} grep -qE '^KALSHI_API_KEY_ID=.' "${settings}" || prices_arrive; }; then
+  restore_pair || fail "The old key could not be put back. Do not start Live. Its settings are in ${before}. Free some disk space and run this command again."
+  if ! up --force-recreate --wait --wait-timeout 120 collector; then
+    fail "The new key was not kept. The old settings were put back, but THE RECORDER DOES NOT START. Do not start Live. Look at: kalshi-lab logs collector"
+  fi
+  if ! ${sudo_cmd} grep -qE '^KALSHI_API_KEY_ID=.' "${settings}"; then
+    fail "The new key was not kept, because no signed-in prices came with it. There was no earlier key, so the recorder runs WITHOUT signed-in prices. Do not start Live. Check the key, its ID, and that a game is open."
+  fi
+  if prices_arrive; then
     fail "The new key was not kept, because no signed-in prices came with it. The old settings were put back and the recorder works. Check the key, its ID, and that a game is open."
   fi
   fail "The new key was not kept. The old settings were put back, but THE RECORDER IS STILL NOT GETTING signed-in prices. Do not start Live. Look at: kalshi-lab logs collector"
@@ -213,8 +226,8 @@ set_kalshi_key() {
   ${sudo_cmd} chown 1000:1000 "${KEYS_DIR}"
   ${sudo_cmd} chmod 700 "${KEYS_DIR}"
   if ${sudo_cmd} test -e "${before}"; then
-    echo "An earlier key change never finished. Its saved settings go back first."
-    ${sudo_cmd} mv -f "${before}" "${settings}"
+    echo "An earlier key change never finished. Its saved key goes back first."
+    restore_pair || fail "The earlier key could not be put back. Its settings are in ${before}."
   fi
   ${sudo_cmd} cp -p "${settings}" "${before}.new"
   ${sudo_cmd} mv -f "${before}.new" "${before}"

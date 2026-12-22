@@ -186,13 +186,14 @@ class Test:
         if (self.path / "plan.json").exists() and not wallet.exists():
             # A new wallet would hand back money this test already spent.
             raise FileNotFoundError(f"{wallet.name} is missing, and this test has already used it")
+        self.read_games()
+        self.check(wallet)
         if plan["rules"] != RULES:
             self.wind_up(wallet, now)
             return
         self.store = OperationalStore(wallet)
         for i, slot in enumerate(plan["slots"], 1):
             self.slots.append(Slot(f"slot{i}", RECIPES[slot["key"]], slot["cash"], slot["size"], self.store, plan, now, self.slots))
-        self.read_games()
         for ticker, game in self.games.items():
             for slot, event in zip(self.slots, game["slots"], strict=True):
                 if event["state"] in PENDING:
@@ -202,6 +203,16 @@ class Test:
         # A stop between a buy and its report must not turn that buy into a skip.
         self.recover = {ep.ticker for slot in self.slots for ep in slot.broker.episodes.values() if ep.ticker not in self.games}
         atomic(self.path / "plan.json", plan)
+
+    def check(self, wallet):
+        """Refuse a wallet that does not hold every reported purchase, such as one from an older backup. It would spend that money twice."""
+        paid = {(i, ticker): D(e["cost"]) for ticker, game in self.games.items() for i, e in enumerate(game["slots"], 1) if D(e.get("cost") or 0) > 0}
+        if not paid:
+            return
+        with closing(sqlite3.connect(wallet.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            held = {(int(OWNER.match(name).group(1)), ticker): D(cost) for name, ticker, cost in db.execute("SELECT experiment_id,ticker,committed_cash_usd FROM paper_episodes")}
+        if any(held.get(k) != cost for k, cost in paid.items()):
+            raise OSError(f"{wallet.name} is older than this test's saved games")
 
     def read_games(self):
         for path in self.path.glob("games-*.json"):
@@ -214,7 +225,6 @@ class Test:
 
     def wind_up(self, wallet, now):
         """End a test whose rules changed. Its wallet is only read, never traded again, and money it spent stays spent."""
-        self.read_games()
         self.salvage(wallet)
         self.write_games()
         # Add everything up again. The last totals may be older than the saved games.
@@ -226,7 +236,7 @@ class Test:
 
     def salvage(self, wallet):
         """Write down each trade the old version had not finished reporting."""
-        if not wallet.exists():
+        if not wallet.exists():  # It never played.
             return
         with closing(sqlite3.connect(wallet.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             db.row_factory = sqlite3.Row
