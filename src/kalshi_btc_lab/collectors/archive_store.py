@@ -1,4 +1,4 @@
-"""The collector's store. It saves and clears trades without holding up live prices."""
+"""The collector's store. It saves and clears trades with less delay to live prices."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ from ..time_utils import utc_iso
 # would scan every trade left in the market again and again while holding the shared lock.
 PRUNE_TRADE = "DELETE FROM public_trades WHERE trade_id = ? AND +ticker = ?"
 
-# Every new trade recounts the receipts kept for the last 12 hours or more. SQLite's own 2 MB cache
-# cannot hold that list, so each count read it all again inside the live price loop.
+# Once the receipt backfill is complete, each batch with a new trade recounts every receipt kept, inside
+# the live price loop. A busy day's list does not fit in SQLite's own 2 MB cache, so each count read the
+# file again. The cache only grows as it is used.
 WRITE_CACHE_MB = 64
 
 

@@ -166,8 +166,8 @@ def test_collector_commands_use_it(tmp_path, monkeypatch, command):
 
 
 @pytest.mark.skipif(not Path("/proc/thread-self/io").exists(), reason="Counts this thread's reads through Linux")
-def test_live_trades_do_not_reread_every_receipt_from_disk(tmp_path):
-    """Each new trade recounts the receipts. That list is larger than SQLite's own 2 MB cache."""
+def test_live_trades_do_not_reread_every_receipt_from_the_file(tmp_path):
+    """Saving new trades recounts the receipts. This list is larger than SQLite's own 2 MB cache."""
     def reads():
         return int(re.search(r"syscr: (\d+)", Path("/proc/thread-self/io").read_text())[1])
 
