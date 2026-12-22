@@ -18,7 +18,7 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
 
 - The public practice dashboard separates **Current round**, **Practice recipes**, **Past results** and **More details**. The optional [real-money app](../../apex_live/README.md) has a separate Compose project, SSH access, key, storage and explicit start button. No public route reaches it.
 - `collector` binds **only** inside an internal Docker bridge network (`expose: 8000`), never directly to the host NIC.
-- `caddy` terminates HTTPS on `80`/`443` (automatic Let's Encrypt when a domain is configured, or temporary `:443` `tls internal` until DNS is ready) and proxies to `collector:8000` with `TRUSTED_PROXY=caddy`, `TRUSTED_PROXY_COUNT=1`, and `COOKIE_SECURE=true`. `DynamicTrustedProxyMiddleware` resolves `caddy` lazily over Docker DNS (stripping untrusted `X-Forwarded-*` headers from any non-proxy peer; use `TRUSTED_PROXY_COUNT=0` for direct loopback).
+- `caddy` terminates HTTPS on `80`/`443` (automatic Let's Encrypt when a domain is configured, or temporary `:443` `tls internal` until DNS is ready) and proxies to `site:8000` with `TRUSTED_PROXY=caddy`, `TRUSTED_PROXY_COUNT=1`, and `COOKIE_SECURE=true`. `DynamicTrustedProxyMiddleware` resolves `caddy` lazily over Docker DNS (stripping untrusted `X-Forwarded-*` headers from any non-proxy peer; use `TRUSTED_PROXY_COUNT=0` for direct loopback).
 - Every dashboard and `/api/*` endpoint (except minimal `GET /healthz` returning `{"ok": true|false}`) requires a `scrypt`-verified login issuing a 256-bit HMAC-SHA256-hashed session cookie (`HttpOnly`, `SameSite=Lax`, `Secure`), per-session CSRF token on `POST` actions, strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), and rolling IP brute-force lockout (`8` failed attempts / 15 min -> HTTP `429`).
 
 ## One-Command Bootstrap (Fresh Ubuntu 24.04 VM)
@@ -29,11 +29,12 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
    curl -fsSL https://raw.githubusercontent.com/Seckcey/btc_odds/main/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh -o bootstrap.sh && chmod +x bootstrap.sh && ./bootstrap.sh
    ```
    *(If you switch the GitHub repository to **Private**, clone via SSH/deploy key or PAT first: `git clone git@github.com:Seckcey/btc_odds.git /tmp/btc_odds && bash /tmp/btc_odds/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh`.)*
+   It refuses to run where the lab is already installed. Update that one with the [release steps](../../docs/practice/operations.md) instead.
 3. What the script installs and configures automatically:
    - Installs `chrony` time sync, `unattended-upgrades`, `qemu-guest-agent`, `fstrim.timer`, `ufw`, `rsync`, `jq`, `git`, and official **Docker Engine + Compose v2**.
    - Enables UFW (`22/tcp`, `80/tcp`, `443/tcp`, `443/udp` only).
    - Creates `/srv/kalshi-btc-lab/{app,data,secrets,caddy}` with UID `1000` permissions on `data/`.
-   - Prompts for domain (or blank for IP-only TLS), username, and hidden 12+ char password, builds `kalshi-btc-lab:0.2.0`, writes `/srv/kalshi-btc-lab/secrets/runtime.env` (`chmod 600`) with single-quoted `scrypt` hash and random session secret, runs unit tests inside the container, installs [`kalshi-lab`](kalshi-lab) in `/usr/local/bin`, and optionally starts the stack.
+   - Prompts for domain (or blank for IP-only TLS), username, and hidden 12+ char password, builds `kalshi-btc-lab:0.2.0`, writes `/srv/kalshi-btc-lab/secrets/runtime.env` (`chmod 600`) with single-quoted `scrypt` hash and random session secret, installs [`kalshi-lab`](kalshi-lab) in `/usr/local/bin`, and optionally starts the stack.
 4. Migrating existing staging data (answer `n` to "Start the stack now?" when running bootstrap):
    ```bash
    # On your staging server: stop collector first so SQLite WAL flushes cleanly

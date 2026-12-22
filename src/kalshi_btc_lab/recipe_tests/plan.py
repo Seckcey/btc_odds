@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from ..economics import net_buy_cost
+from ..economics import minimum_exit_grid_bid, net_buy_cost
 from ..lab_plan import ALL, PERIOD, RULES as LAB_RULES, STRESS, atomic, boundary, read
 from ..time_utils import parse_utc, utc_iso, utc_now
 
@@ -75,15 +75,22 @@ def cushion(size):
     return D(".01") + D(size) * D(".0001")
 
 
-def preview(key, cash, size, cap, cents=None):
+def room(spec, price, size):
+    """The same check the recipe makes: can a later sale still reach its goal after fees?"""
+    return spec.target_roi is None or minimum_exit_grid_bid(net_buy_cost(price, D(size)), D(size), target_roi=spec.target_roi) is not None
+
+
+def preview(key, cash, size, cap):
     """What one full buy could cost, win and lose, using the exchange's fee formula."""
     spec = RECIPES[key].entry
     low, high = D(str(spec.min_ask)), D(str(spec.max_ask))
-    price = D(cents) / 100 if cents is not None else (D(".95") if low <= D(".95") <= high else high)
+    price = D(".95") if low <= D(".95") <= high else high
+    while price > low and not room(spec, price, size):  # Show a price this recipe would really buy at.
+        price = max(low, price - D(".01"))
     tickets = price * size
     cost = net_buy_cost(price, D(size))
     need = cost + cushion(size)
-    block = "cash" if need > D(cash) else "cap" if cap and need > D(cap) else None
+    block = "goal" if not room(spec, price, size) else "cash" if need > D(cash) else "cap" if cap and need > D(cap) else None
     return dict(price=price, tickets=tickets, fee=cost - tickets, cost=cost, cushion=cushion(size), need=need,
                 win=D(size) - cost, back=D(size), block=block, low=low, high=high)
 

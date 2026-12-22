@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -28,7 +29,7 @@ def server(tmp_path):
     docker = f"() {{ echo \"$*\" >> '{log}'; case \"$*\" in *hash-password*) cat >/dev/null; echo '{saved}';; " \
              f"*generate-secret*) echo $RANDOM$RANDOM$RANDOM | sha256sum | cut -c1-64;; *sign_ws_handshake*) cat >/dev/null;; " \
              f"*images.yaml*'config --images'*) grep -oE 'kalshi-btc-lab:analysts-[0-9]+' '{home}/images.yaml' || echo kalshi-btc-lab:0.2.0;; " \
-             f"*'config --images'*) echo kalshi-btc-lab:0.2.0;; *'collector'*) [ ! -e '{home}/refuse' ];; esac; }}"
+             f"*'config --images'*) echo kalshi-btc-lab:0.2.0;; *orderbook_ws*) [ ! -e '{home}/silent' ];; *'collector'*) [ ! -e '{home}/refuse' ];; esac; }}"
     for name in ("runtime.env", "site.env"):
         (home / "secrets" / name).write_text(f"AUTH_ENABLED=true\nDASHBOARD_USERNAME=owner\nDASHBOARD_PASSWORD_HASH='old'\nWHO={name}\n")
 
@@ -87,13 +88,14 @@ def key(server, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
-@pytest.mark.parametrize("starts", [True, False])
-def test_a_new_key_and_its_id_switch_together_or_not_at_all(server, key, starts):
+@pytest.mark.parametrize("trouble", [None, "refuse", "silent"])  # It does not start, or it starts and Kalshi refuses the key.
+def test_a_new_key_and_its_id_switch_together_or_not_at_all(server, key, trouble):
     install, settings = key
-    before = settings.read_text()
-    if not starts:
-        (server.home / "refuse").touch()
-    done, _ = install()
+    before, starts = settings.read_text(), not trouble
+    if trouble:
+        (server.home / trouble).touch()
+    done, asked = install()
+    assert starts or sum("--force-recreate" in line for line in asked) == 2  # The old pair is running again.
     names = sorted(p.name for p in (server.home / "keys").iterdir())
     assert (server.home / "keys/kalshi_readonly.pem").read_text() == "the working key" and len(names) == 2
     assert not (server.home / "secrets/runtime.env.before-key").exists()
@@ -121,6 +123,29 @@ def test_a_new_password_is_saved_twice_and_only_the_site_restarts(server):
     assert "restart collector --live-is-stopped" in done.stdout
     assert "a-brand-new-password" not in " ".join(asked) + done.stdout + done.stderr
     assert server.saved not in " ".join(asked) + done.stdout + done.stderr
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="Root can write anywhere")
+def test_a_reset_that_cannot_save_both_files_changes_neither(server):
+    names = ("runtime.env", "site.env")
+    before = [(server.home / "secrets" / n).read_text() for n in names]
+    # The second file's place is taken, so its new copy cannot be prepared.
+    (server.home / "secrets/site.env.new").mkdir()
+    done, asked = server("reset-password", typed="frank\na-brand-new-password\na-brand-new-password\n")
+    assert done.returncode != 0 and not any("--force-recreate" in line for line in asked)
+    assert before == [(server.home / "secrets" / n).read_text() for n in names]
+
+
+def test_a_switch_that_fails_halfway_is_undone(tmp_path):
+    code = HELPER.read_text(encoding="utf-8").split('"${writer[@]}" -c \'', 1)[1].split("\n' \"$@\"", 1)[0]
+    paths = [tmp_path / n for n in ("one.env", "two.env")]
+    for path in paths:
+        path.write_text("NAME=old\nKEEP=1\n")
+    fail = "import os\nreal=os.replace\ndef once(a, b):\n    if str(a).endswith('two.env.new'): raise OSError('full')\n    real(a, b)\nos.replace=once\n"
+    run = lambda start: subprocess.run([sys.executable, "-c", start + code, *map(str, paths)], input="NAME=new\n1:MARK=a\n2:MARK=b\n", text=True, capture_output=True)
+    assert run(fail).returncode != 0 and [p.read_text() for p in paths] == ["NAME=old\nKEEP=1\n"] * 2
+    assert run("").returncode == 0 and [p.read_text() for p in paths] == [f"KEEP=1\nNAME=new\nMARK={m}\n" for m in "ab"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["one.env", "two.env"]
 
 
 @pytest.mark.parametrize("typed", ["frank\nshort\nshort\n", "frank\nlong-enough-password\nsomething-else-here\n", "bad name\nlong-enough-password\nlong-enough-password\n"])
@@ -151,6 +176,31 @@ def test_setup_installs_the_same_helper_and_gives_the_site_no_key():
     assert "pytest" not in text  # The image has no Live code or deployment files, and tests belong on another computer.
     copied = text.split("grep -E '^(", 1)[1].split(")=", 1)[0]
     assert "KALSHI" not in copied and "SECRET" not in copied
+
+
+BOOTSTRAP = ROOT / "deploy/proxmox-vm/bootstrap-ubuntu-vm.sh"
+
+
+def test_setup_makes_every_folder_the_services_use():
+    made = subprocess.run(["bash", "-c", "DATA_DIR=/d; echo " + re.search(r'"\$\{DATA_DIR\}"/(\{\S+\})', BOOTSTRAP.read_text(encoding="utf-8")).group(0)],
+                          text=True, capture_output=True, check=True).stdout.split()
+    folders = set(re.findall(r"/srv/kalshi-btc-lab/data/([\w/-]+):", (ROOT / MANIFESTS[1]).read_text(encoding="utf-8")))
+    assert len(folders) > 15
+    # Docker would make a missing one as root, and the services could not write there.
+    assert [f for f in sorted(folders) if not any(m == f"/d/{f}" or m.startswith(f"/d/{f}/") for m in made)] == []
+
+
+@pytest.mark.parametrize("here,there", [("nothing", False), ("database", True), ("containers", True)])
+def test_setup_refuses_a_machine_that_has_the_lab(tmp_path, here, there):
+    text = BOOTSTRAP.read_text(encoding="utf-8")
+    assert text.index("if already_installed") < min(text.index(word) for word in ("apt-get", "git clone", "docker build", "ufw"))
+    check = "already_installed() {" + text.split("already_installed() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    if here == "database":
+        (tmp_path / "state").mkdir()
+        (tmp_path / "state/kalshi_lab.sqlite3").touch()
+    docker = "docker() { " + ("echo abc123" if here == "containers" else ":") + "; }\n"
+    done = subprocess.run(["bash", "-c", f"set -euo pipefail\nSUDO=''\nDATA_DIR='{tmp_path}'\n{docker}{check}if already_installed; then echo yes; else echo no; fi"], text=True, capture_output=True)
+    assert done.stdout.strip() == ("yes" if there else "no"), done.stderr
 
 
 def service(name, which):

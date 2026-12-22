@@ -8,7 +8,7 @@ For an ongoing study, read [Collecting new evidence](#collecting-new-evidence) b
 
 ## Before starting
 
-Use Bash on a dedicated Linux host with Git, Python 3, OpenSSL, Docker Engine and recent Docker Compose with `--wait`, `env_file.required` and `!reset` support. Use a trusted Docker daemon on that host. The commands assume the shell user and group are 1000, matching the image. Have the host administrator prepare ownership if different. Leave space for the build, the database, raw receipts and backups. The build fetches the base image and locked packages. The seven running containers below have no external network. Host setup and release procedures for the public deployment are [separate](../../deploy/proxmox-vm/README.md).
+Use Bash on a dedicated Linux host with Git, Python 3, OpenSSL, Docker Engine and recent Docker Compose with `--wait`, `env_file.required` and `!reset` support. Use a trusted Docker daemon on that host. The commands assume the shell user and group are 1000, matching the image. Have the host administrator prepare ownership if different. Leave space for the build, the database, raw receipts and backups. The build fetches the base image and locked packages. The nine running containers below have no external network. Host setup and release procedures for the public deployment are [separate](../../deploy/proxmox-vm/README.md).
 
 Choose a private parent directory. The default is `$HOME/paper-work`. On a managed host, verify the host, read its local testing rules and set `PAPER_PARENT` to the approved isolated directory. Use only synthetic inputs in shared test environments. Keep this shell throughout. Do not run these commands in a production checkout. Never run a public bootstrap installer to launch a test.
 
@@ -266,13 +266,15 @@ Use a dedicated research host and a new project for **authorized** ongoing colle
 | Public HTTPS REST | Current market metadata, settled results, public books and trades as available | Full receipt order, continuous depth and authenticated BRTI |
 | Authorized Practice WebSocket plus REST | Continuous book and trade observations and BRTI when entitled, plus official results | Queue priority, private fills, unobserved liquidity and future outcomes |
 
-Run steps 1 and 2 in a fresh directory. Replace the function after step 2 with the version below, leaving out the offline overlay **only for this new project**. Pick an unused host loopback port. Ask the operator to provide a new private [runtime file](operations.md#owner-access) and, for WebSocket research, a dedicated read-only feed credential. Use the container's path for the key. Never copy a production environment or a Live account key. Public REST alone is a useful wiring check. Treat absent WebSocket evidence as missing.
+Run steps 1 and 2 in a fresh directory. Replace the function after step 2 with the version below, leaving out the offline overlay **only for this new project**. The version below picks two unused host loopback ports. Ask the operator to provide a new private [runtime file](operations.md#owner-access) and, for WebSocket research, a dedicated read-only feed credential. Use the container's path for the key. Never copy a production environment or a Live account key. Public REST alone is a useful wiring check. Treat absent WebSocket evidence as missing.
 
 ```bash
 # step: connected-definition
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-export KALSHI_BIND_ADDR="127.0.0.1:$PORT"
+# Two free ports at once, so they can never be the same one. The first is the recorder's, the second is the website's.
+read -r PORT SITE_PORT < <(python3 -c 'import socket; a,b=socket.socket(),socket.socket(); a.bind(("127.0.0.1",0)); b.bind(("127.0.0.1",0)); print(a.getsockname()[1],b.getsockname()[1])')
+export KALSHI_BIND_ADDR="127.0.0.1:$PORT" KALSHI_SITE_BIND_ADDR="127.0.0.1:$SITE_PORT"
 printf '%s\n' "$PORT" > "$RUN/port"
+printf '%s\n' "$SITE_PORT" > "$RUN/site-port"
 pc() {
   docker compose --env-file /dev/null -p "$PROJECT" \
     -f "$RUN/app/compose.yaml" -f "$RUN/own.yaml" "$@"
@@ -294,11 +296,11 @@ test -s "$KALSHI_ENV_FILE"
 pc config -q
 pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites recipe-tests site
 pc ps
-pc port collector 8000
+pc port site 8000
 ```
 
-Expect only `127.0.0.1` on the selected port. If another process claimed the port in the meantime, choose a new one and record it. From the operator's computer forward a free local port to that remote port, for example `ssh -N -L 127.0.0.1:18415:127.0.0.1:REMOTE_PORT user@research-host` after replacing both placeholders. Open `http://127.0.0.1:18415/` using a separate browser profile. Cookies are scoped to a host, so separate ports alone do not isolate sessions. Use TLS and secure cookies on any public installation.
+Expect only `127.0.0.1` on the website's port. If another process claimed the port in the meantime, choose a new one and record it. From the operator's computer forward a free local port to the website's port, for example `ssh -N -L 127.0.0.1:18415:127.0.0.1:SITE_PORT user@research-host` after replacing both placeholders. Open `http://127.0.0.1:18415/` using a separate browser profile. Cookies are scoped to a host, so separate ports alone do not isolate sessions. Use TLS and secure cookies on any public installation.
 
-Check **More details** for a fresh active market, the expected connection, successive full books, sequence continuity, index ticks and series fee confirmation. Then check **Research → Practice quality** on closed rounds. Wait for shared clean observations, record the warm-up period and [register the experiment](research.md). The statistics worker automatically begins screening history. A new instance needs time to build its own tape. A manual Fair test is a separate choice. Never import a result summary as raw evidence.
+Check **Settings → System check** for a fresh recorder and fresh Up and Down prices. Then check **Games** for closed rounds that failed. Wait for shared clean observations, record the warm-up period and [register the experiment](research.md). The statistics worker automatically begins screening history. A new instance needs time to build its own tape. A manual Fair test is a separate choice. Never import a result summary as raw evidence.
 
-To reopen a shell, restore `RUN` to the exact recorded absolute path, `cd "$RUN"`, set `PROJECT=$(basename "$RUN" | tr '[:upper:]' '[:lower:]')`, restore the exports and unset command from step 2, then redefine only the appropriate `pc` function. For connected mode also restore `export KALSHI_BIND_ADDR="127.0.0.1:$(cat port)"`. Check `pc ps`, `revision` and `image-id` before any change. Do not rerun directory creation, login generation or the rehearsal plan on an existing study.
+To reopen a shell, restore `RUN` to the exact recorded absolute path, `cd "$RUN"`, set `PROJECT=$(basename "$RUN" | tr '[:upper:]' '[:lower:]')`, restore the exports and unset command from step 2, then redefine only the appropriate `pc` function. For connected mode also restore `export KALSHI_BIND_ADDR="127.0.0.1:$(cat port)" KALSHI_SITE_BIND_ADDR="127.0.0.1:$(cat site-port)"`. Check `pc ps`, `revision` and `image-id` before any change. Do not rerun directory creation, login generation or the rehearsal plan on an existing study.

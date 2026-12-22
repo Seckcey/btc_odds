@@ -51,7 +51,7 @@ class Views:
     def live_game(self, since=0, only=None):
         data = self.files.game()
         market, quote = data["market"], data["quote"]
-        fresh = bool(quote and data["now"] - quote["at"] <= 5000)
+        fresh = bool(quote and data["now"] - quote["at"] <= 5000)  # The page checks this again on every redraw.
         price = data["price"] if data["price"] and data["now"] - data["price"]["at"] <= 10_000 else None
         return dict(online=data["online"], now=data["now"], market=market, price=price, fresh=fresh,
                     quote=quote if fresh else None, points=[p for p in data["points"] if p[0] > since],
@@ -136,8 +136,9 @@ class Views:
         scores = self.files.read("lab", status["id"], "scores.json")
         if not plan:
             return None
+        mine = [scores["scores"][f"slot{i}"]["all"] for i in range(1, len(plan["slots"]) + 1)] if scores else []
         return dict(id=status["id"], finished=status["finished"], stopping=status.get("stopping"), plan=plan, online=self.files.fresh(status, 45),
-                    net=sum_net([scores["scores"][f"slot{i}"]["all"] for i in range(1, len(plan["slots"]) + 1)]) if scores else D(0),
+                    net=sum_net(mine), locked=locked(mine),
                     rounds=scores["rounds"] if scores else 0, can_finish=status.get("can_finish"))
 
     def new_test(self, copy, recipe):
@@ -173,10 +174,12 @@ class Views:
             p = rules.preview(slot["key"], slot["cash"], slot["size"], data["cap"])
             what = words.count(slot["size"], "contract")
             lead = f"{what} at {words.cents(p['price'])} cost{'s' if slot['size'] == 1 else ''} {words.money(p['tickets'])} plus {words.money(p['fee'])} in fees."
-            if p["block"] == "cash":
-                outcome = f"That needs {words.money(p['need'])}, more than this slot's {words.money(slot['cash'])}. It would skip."
+            if p["block"] == "goal":
+                outcome = "No price it buys at leaves room to reach its goal after fees. It would skip every game. Try a different number of contracts."
+            elif p["block"] == "cash":
+                outcome = f"That needs {words.needed(p['need'])}, more than this slot's {words.money(slot['cash'])}. It would skip."
             elif p["block"] == "cap":
-                outcome = f"That needs {words.money(p['need'])}, over the {words.money(data['cap'])} game limit. It would skip."
+                outcome = f"That needs {words.needed(p['need'])}, over the {words.money(data['cap'])} game limit. It would skip."
             else:
                 outcome = f"If it wins, you get {words.money(p['back'])} back and make {words.money(p['win'])}. If it loses, you lose {words.money(p['cost'])}."
             rows.append(dict(slot=i, title=f"If it buys at {words.cents(p['price'])}", lead=lead, outcome=outcome, skip=bool(p["block"]),
@@ -231,10 +234,7 @@ class Views:
             rows.append(dict(r, name=words.name(r["key"]), ready=r["trades"] >= bar and group != "stress-2000", net=D(r["net"])))
         rows.sort(key=lambda r: (not r["ready"], -r["net"], r["name"]))
         ready = [r for r in rows if r["ready"]]
-        place = 0
-        for i, r in enumerate(ready if len(ready) > 1 else []):
-            place = place if i and r["net"] == ready[i - 1]["net"] else i + 1
-            r["place"] = place
+        give_places(ready)
         when = {"day": "in the last 24 hours", "week": "in the last 7 days", "all": "since they started"}[period]
         if len(ready) < 2:
             headline = "Too early to compare"
@@ -298,14 +298,10 @@ class Views:
         rows = []
         for key, r in catalog.items():
             s = board["scores"][key][period]
-            rows.append(dict(key=key, name=self.fair_name(key, r), net=D(s["net"]), trades=s["trades"], wins=s["wins"], drop=s["drop"], known=s["known"], rounds=s["rounds"],
+            rows.append(dict(key=key, name=self.fair_name(key, r), net=D(s["net"]), locked=D(s["locked"]), trades=s["trades"], wins=s["wins"], drop=s["drop"], known=s["known"], rounds=s["rounds"],
                              status=self.fair_bar(s, r, period, finished), twin=board["groups"][key] if board["groups"][key] != key else None))
         rows.sort(key=lambda r: (r["status"] != "ready", not catalog[r["key"]]["desk"], -r["net"], r["name"]))
-        place = 0
-        for r in rows:
-            if r["status"] == "ready":
-                place += 1
-                r["place"] = place
+        give_places([r for r in rows if r["status"] == "ready"])
         slots = []
         for i, slot in enumerate(plan["slots"], 1):
             s = board["scores"][f"slot{i}"]["all"]
@@ -321,7 +317,7 @@ class Views:
                 dict(ticker=t, end=e["end"], text=words.event(key, size, e, cap=plan["cap"]), net=e.get("net") if e["state"] == "closed" else None,
                      gap=e.get("gap") or e.get("unknown")) for t, e in listed])
         return dict(base, plan=plan, period=period, rows=rows, slots=slots, verdict=self.verdict(board), story=story, pairs=board["pairs"],
-                    shared=sum_net([s["stats"] for s in slots]), waiting=any(s["stats"]["pending"] for s in slots), pending=PENDING)
+                    shared=sum_net([s["stats"] for s in slots]), locked=locked([s["stats"] for s in slots]), waiting=any(s["stats"]["pending"] for s in slots), pending=PENDING)
 
     @staticmethod
     def fair_name(key, r):
@@ -517,8 +513,22 @@ class Views:
                 rows.append(dict(name=title, ok=None, text="Unknown, because recipe tests are not reporting."))
                 continue
             ok = self.files.fresh(data, limit, key)
+            if ok and data.get("unopened"):
+                rows.append(dict(name=title, ok=False, text=f"{words.count(len(data['unopened']), 'saved test')} can't be opened. It keeps trying, and the other tests go on."))
+                continue
             rows.append(dict(name=title, ok=ok, text="Working." if ok else f"Stopped reporting {self.clock.ago(data.get(key))}. Saved results still show." if data else "Has not reported yet."))
         return rows
+
+
+def give_places(ready):
+    """Same money, same place. One recipe alone has nobody to beat."""
+    for i, r in enumerate(ready if len(ready) > 1 else []):
+        r["place"] = ready[i - 1]["place"] if i and r["net"] == ready[i - 1]["net"] else i + 1
+
+
+def locked(stats):
+    """Money a Fair test spent on trades whose results never arrived. Its totals leave these out."""
+    return sum((D(s["locked"]) for s in stats), D(0))
 
 
 def total(models, key):

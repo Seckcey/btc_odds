@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Ubuntu 24.04 LTS complete setup script for Kalshi KXBTC15M Research Lab
 # Configures OS tooling, Docker Engine, UFW firewall, TLS reverse proxy (Caddy),
-# scrypt dashboard auth, /usr/local/bin/kalshi-lab CLI, and verifies tests before boot.
+# scrypt dashboard auth and the /usr/local/bin/kalshi-lab CLI. For a new machine only.
 
 BASE_DIR="/srv/kalshi-btc-lab"
 APP_DIR="${BASE_DIR}/app"
@@ -36,6 +36,17 @@ run_as_target_user() {
     "$@"
   fi
 }
+
+# Running this again would replace the shared image and restart the recorder and every study.
+already_installed() {
+  ${SUDO} test -e "${DATA_DIR}/state/kalshi_lab.sqlite3" && return 0
+  command -v docker >/dev/null 2>&1 && [ -n "$(${SUDO} docker ps -aq --filter name=kalshi-btc-lab)" ]
+}
+
+if already_installed; then
+  echo "ERROR: The lab is already installed here, so nothing was changed. Follow the release steps in docs/practice/operations.md." >&2
+  exit 1
+fi
 
 prompt_tty() {
   local prompt_msg="$1"
@@ -116,7 +127,7 @@ ${SUDO} ufw allow 443/udp
 ${SUDO} ufw --force enable
 
 echo "==> Preparing /srv/kalshi-btc-lab directory layout..."
-${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research,quiet,quiet-comparisons/report,maker/report,lab/report,lab/inbox,favorites/report,recipe-tests/report,recipe-tests/inbox,site} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
+${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,favorites/report,discovery/report,analysts/worker/report,analysts/control,recipe-tests/report,recipe-tests/inbox,site} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R "${TARGET_USER}:${TARGET_GROUP}" "${BASE_DIR}" "${SECRETS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R 1000:1000 "${DATA_DIR}" "${KEYS_DIR}"
 ${SUDO} chmod 700 "${SECRETS_DIR}" "${KEYS_DIR}"

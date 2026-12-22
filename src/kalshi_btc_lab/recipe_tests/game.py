@@ -17,6 +17,15 @@ SKEW = 4000  # The index clock and ours may differ by this many milliseconds.
 OVERLAP = 10_000  # Read a little further back each time, in case a price was saved late.
 
 
+def recorder_file(root):
+    """Which file the recorder's database is right now, or None while it is missing."""
+    try:
+        found = (root / "state/kalshi_lab.sqlite3").stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
 def positive(value):
     try:
         number = float(value)
@@ -53,6 +62,7 @@ class Board:
         self.points = {}
         self.price = None
         self.broken = False
+        self.opened = None
 
     def close(self):
         if self.db is not None:
@@ -60,14 +70,17 @@ class Board:
             self.db = None
 
     def _read(self, now):
+        now_file = recorder_file(self.root)
+        if self.db is not None and now_file != self.opened:
+            self.close()
         if self.db is None:
-            self.db = open_reader(self.root)
+            self.db, self.opened = open_reader(self.root), now_file
         market = current_market(self.db, now)
         if not market or not self.market or market["ticker"] != self.market["ticker"]:
             # Let go of the old game completely. Reopening also lets the recorder's file be replaced.
             self.points, self.price, self.quote = {}, None, None
             self.close()
-            self.db = open_reader(self.root)
+            self.db, self.opened = open_reader(self.root), now_file
         self.market = market
         if not market:
             return None

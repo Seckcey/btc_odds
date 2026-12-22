@@ -26,14 +26,14 @@
 {% if old %}<p class="alert">Research stopped reporting {{ brief.at|ago }}. These are its last saved numbers.</p>{% endif %}
 {% set f = study.forward %}
 {% set code = (f.verdict if f else '')|string %}
-<p class="lead">{% if code.startswith('Paper signal') %}Maybe. The new idea did better in this study, and it needs a repeat.{% elif code.startswith('Rejected') %}No. The new idea did not do better.{% elif code.startswith('Insufficient') %}No. There was not enough to go on.{% else %}Not yet.{% endif %}</p>
+<p class="lead">{% if code.startswith('Paper signal') %}Maybe. The new idea did better in this study, and it needs a repeat.{% elif code.startswith('Rejected') %}No. The new idea did not pass every check.{% elif code.startswith('Insufficient') %}No. There was not enough to go on.{% else %}Not yet.{% endif %}</p>
 <p>The app looks for a better mix of recipes, then tries it on new games it has never seen. It compares that with a simple recipe that buys 7 contracts and waits for the result.
 {% if study.phase == 'forward' %}It has played {{ study['count'] }} of {{ '{:,}'.format(study.target) }} new games.{% elif study.phase == 'holdout' %}It is checking its pick on {{ study.target }} saved games first, and it has done {{ study['count'] }}.{% else %}It is still choosing what to try, with {{ study['count'] }} of {{ study.target }} saved games read.{% endif %}</p>
 {% if f and f.clean %}<h2>New games so far</h2>{{ facts_of(f) }}{% endif %}
 {% if study.slots %}<h2>What it is trying</h2><ul>{% for name, size in study.slots %}<li>{{ name }}, {{ size|count('contract') }} each time</li>{% endfor %}</ul><p class="soft">It starts with $100, uses {{ study.plan.allocation }}% of it and spends up to {{ study.plan.cap|money }} per game.</p>{% endif %}
 <p class="soft">In the last day, {{ study.day[1] }} of {{ study.day[0] }} games could be used. <a href="/games">See the ones that failed</a>. {% if brief.computed_at %}Numbers are from {{ brief.computed_at|full }}.{% endif %}</p>
 {% if study.done %}<h2>Finished studies</h2>
-{% for old in study.done %}<details id="study{{ old.id }}"><summary>Study {{ old.id }}, {{ old.start|day }}: {% if old.verdict.startswith('Paper signal') %}did better, needs a repeat{% elif old.verdict.startswith('Rejected') %}did not do better{% else %}not enough to go on{% endif %}</summary>
+{% for old in study.done %}<details id="study{{ old.id }}"><summary>Study {{ old.id }}, {{ old.start|day }}: {% if old.verdict.startswith('Paper signal') %}did better, needs a repeat{% elif old.verdict.startswith('Rejected') %}did not pass every check{% else %}not enough to go on{% endif %}</summary>
 {{ facts_of(old) }}<p class="soft">It tried {% for name, size in old.slots %}{{ name }} ({{ size }}){{ ', ' if not loop.last }}{% endfor %}.</p></details>{% endfor %}{% endif %}
 {% endif %}
 </div>

@@ -1,9 +1,13 @@
 """One recipe test: its slots, wallet, games and results. Tests share the price reader and nothing else."""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import timedelta
 from decimal import Decimal as D
+import json
 import logging
+import re
+import sqlite3
 
 from ..economics import ONE, snap_price_to_grid
 from ..lab_accounts import Copy
@@ -16,6 +20,7 @@ from ..time_utils import parse_utc, utc_iso
 from .plan import RECIPES, RULES
 
 LOG = logging.getLogger(__name__)
+OWNER = re.compile(r"trial_slot([1-4])_")  # How a wallet names the slot a trade belongs to.
 GIVE_UP = timedelta(days=1)  # A result that is still missing by then is recorded as unknown.
 # Why a recipe is not buying, from the furthest away to the closest.
 LOOKS = ("restart", "broken", "early", "late", "warming", "price", "topped", "jumpy", "slipping", "thin", "close")
@@ -178,17 +183,12 @@ class Test:
         if self.finished:
             return
         if plan["rules"] != RULES:
-            # Never reopen a wallet under different rules. Keep what it had.
-            self.finished = True
-            through = self.result["through"] if self.result else plan["start"]
-            self.result = dict(self.result or self.summary(self.start), finished=True, interrupted=True, end=through, updated=utc_iso(now))
-            atomic(self.output, self.result)
+            self.wind_up(home / f"{plan['id']}.sqlite3", now)
             return
         self.store = OperationalStore(home / f"{plan['id']}.sqlite3")
         for i, slot in enumerate(plan["slots"], 1):
             self.slots.append(Slot(f"slot{i}", RECIPES[slot["key"]], slot["cash"], slot["size"], self.store, plan, now, self.slots))
-        for path in self.path.glob("games-*.json"):
-            self.games.update(read(path))
+        self.read_games()
         for ticker, game in self.games.items():
             for slot, event in zip(self.slots, game["slots"], strict=True):
                 if event["state"] in PENDING:
@@ -199,6 +199,59 @@ class Test:
         self.recover = {ep.ticker for slot in self.slots for ep in slot.broker.episodes.values() if ep.ticker not in self.games}
         atomic(self.path / "plan.json", plan)
 
+    def read_games(self):
+        for path in self.path.glob("games-*.json"):
+            self.games.update(read(path))
+
+    def write_games(self):
+        for day in sorted(self.dirty):
+            atomic(self.path / f"games-{day}.json", {t: g for t, g in self.games.items() if g["end"][:10] == day})
+        self.dirty.clear()
+
+    def wind_up(self, wallet, now):
+        """End a test whose rules changed. Its wallet is only read, never traded again, and money it spent stays spent."""
+        self.read_games()
+        self.salvage(wallet)
+        through = parse_utc(self.result["through"]) if self.result else self.start
+        if any(g["issue"] == "update" for g in self.games.values()):
+            self.write_games()
+            through = max(through, *(parse_utc(g["end"]) for g in self.games.values()))
+            self.result = self.summary(through)
+        self.finished = True
+        self.result = dict(self.result or self.summary(self.start), finished=True, interrupted=True, end=utc_iso(through), updated=utc_iso(now))
+        atomic(self.output, self.result)
+        self.close()
+
+    def salvage(self, wallet):
+        """Write down each trade the old version had not finished reporting."""
+        if not wallet.exists():
+            return
+        with closing(sqlite3.connect(wallet.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            buys = {r["episode_id"]: r for r in db.execute("SELECT * FROM paper_orders WHERE side_action='buy'")}
+            lost = {r["episode_id"] for r in db.execute("SELECT episode_id FROM paper_orders WHERE state='cancelled_unobserved'")}
+            trades = db.execute("SELECT * FROM paper_episodes ORDER BY opened_at_utc").fetchall()
+        for ep in trades:
+            i, ticker, order = int(OWNER.match(ep["experiment_id"]).group(1)) - 1, ep["ticker"], buys[ep["episode_id"]]
+            saved = self.games.get(ticker)
+            if saved and saved["slots"][i]["state"] not in PENDING:
+                continue
+            more = json.loads(order["details_json"])
+            end = saved["end"] if saved else utc_iso(parse_utc(more["market_close_utc"]))
+            seen = ep["exit_reason"] != "unobserved_entry"
+            state = {"closed": "closed", "cancelled_unfilled": "miss"}.get(ep["state"], "unknown") if seen else "unknown"
+            qty = sum((D(f["qty"]) for f in more["fills"]), D(0))
+            cost, back = D(ep["committed_cash_usd"]), D(ep["realized_net_proceeds_usd"])
+            event = dict(state=state, at=order["submitted_at_utc"], side=ep["side"], limit=order["limit_price"], tried=order["requested_qty"],
+                         filled=more["fills"][0]["at_utc"] if qty else None, price=str(sum(D(f["price"]) * D(f["qty"]) for f in more["fills"]) / qty) if qty else None,
+                         qty=str(qty), cost=str(cost), fee=ep["total_fees_usd"], reason="unconfirmed_result" if state == "unknown" else ep["exit_reason"],
+                         unknown=state == "unknown" or ep["episode_id"] in lost, closed=ep["closed_at_utc"], received=str(back), left=ep["open_quantity"], won=None,
+                         net=str(back - cost) if state == "closed" else None, end=end, gap=True)
+            saved = dict(saved or dict(end=end, gap=True, slots=[dict(state="skip", signal=None, end=end, gap=True) for _ in self.plan["slots"]]), issue="update")
+            saved["slots"] = [event if j == i else e for j, e in enumerate(saved["slots"])]
+            self.games[ticker] = saved
+            self.dirty.add(end[:10])
+
     def close(self):
         if self.store:
             self.store.close()
@@ -208,6 +261,10 @@ class Test:
 
     def plays(self, opened):
         return not self.finished and self.start <= opened < self.end
+
+    def joined(self, game):
+        """Whether this test is in the game being read. A wallet that only opened later never saw its prices."""
+        return game is not None and self.plays(game.opened) and any(a is s for a in game.accounts for s in self.slots)
 
     def collect(self, ticker, close, game=None, *, expired=False):
         """Write down one finished game. Later calls may only finish what was still open."""
@@ -239,6 +296,9 @@ class Test:
             if failed and not saved["gap"] and not event.get("at"):
                 event["state"] = "broken"
             events[i] = dict(event, end=saved["end"], gap=saved["gap"] or failed)
+        if not saved["issue"]:
+            # Clean prices are not enough. Nobody knows what this order or this result did.
+            saved["issue"] = "result" if any(e.get("reason") == "unconfirmed_result" for e in events) else "order" if any(e.get("unknown") for e in events) else None
         result = dict(saved, slots=events)
         if result != self.games.get(ticker):
             self.games[ticker] = result
@@ -289,16 +349,14 @@ class Test:
                     issues={k: sum(g["issue"] == k for g in games) for k in {g["issue"] for g in games} - {None}}, slots=rows)
 
     def publish(self, through, finished, now):
-        for day in sorted(self.dirty):
-            atomic(self.path / f"games-{day}.json", {t: g for t, g in self.games.items() if g["end"][:10] == day})
-        self.dirty.clear()
+        self.write_games()
         result = dict(self.summary(through), finished=finished, interrupted=False, end=utc_iso(self.end), updated=utc_iso(now))
         atomic(self.output, result)
         self.result, self.through, self.finished = result, through, finished
 
     def due(self, now, game):
         """The next report, or None when the last one is still right."""
-        playing = game is not None and self.plays(game.opened)
+        playing = self.joined(game)
         through = min(self.end, max(self.start, boundary(now)))
         finished = (now >= self.end or self.end <= self.start) and not (self.pending or self.recover or playing)
         planned = self.result and self.result.get("end") == utc_iso(self.end)
@@ -320,7 +378,7 @@ class Test:
 
     def live(self, game):
         """This game, slot by slot. Pending money and unseen results are never shown as profit."""
-        ticker = game.book.ticker if game and self.plays(game.opened) else None
+        ticker = game.book.ticker if self.joined(game) else None
         rows = []
         for slot in self.slots:
             broker = slot.broker

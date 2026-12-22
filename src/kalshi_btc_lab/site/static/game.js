@@ -34,7 +34,7 @@
     const room = Math.max((top - low) * .22, 12);
     low -= room; top += room;
     const x = t => wide * (t - m.open) / GAME, y = v => high * (top - v) / (top - low), at = points.at(-1), nowX = x(at[0]), nowY = y(at[1]), old = now - at[0] > 10000;
-    const mark = [wide, high, at, target, state.marks.length, state.price?.value, old].join();
+    const mark = [wide, high, points.length, at, target, state.marks.length, state.price?.value, old].join();
     if (mark === last) return;
     last = mark;
     const svg = document.createElementNS(NS, "svg"), line = target == null ? null : y(target), small = wide < 520;
@@ -110,9 +110,9 @@
     const left = Math.max(0, Math.ceil((m.close - now) / 1000));
     say("clock", Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") + " left");
     say("ends", "Game ends " + state.ends);
-    const fresh = state.fresh && !quiet;
+    const fresh = state.quote && now - state.quote.at <= 5000 && !quiet;
     costs(fresh ? cost(state.quote.yes) : "Paused", fresh ? cost(state.quote.no) : "Paused");
-    say("note", !fresh ? "Up and Down prices have paused here." : m.target == null ? "Price to beat not posted yet." : !state.price ? "Bitcoin's price has paused." : "Each contract pays $1 if it's right.");
+    say("note", !fresh ? "Up and Down prices have paused here." : m.target == null ? "Price to beat not posted yet." : !state.price || now - state.price.at > 10000 ? "Bitcoin's price has paused." : "Each contract pays $1 if it's right.");
     if ($("bought")) {
       const lines = state.marks.map(b => b.recipe + ". " + b.text + ".");
       if ($("bought").dataset.now !== lines.join()) {
@@ -127,7 +127,8 @@
     if (busy || document.hidden) return;
     busy = true;
     try {
-      const query = new URLSearchParams({since: points.length ? points.at(-1)[0] : 0});
+      // Ask again for the last ten seconds, because a price can be saved after a newer one.
+      const query = new URLSearchParams({since: points.length ? Math.max(0, points.at(-1)[0] - 10000) : 0});
       if (board.dataset.watch) query.set("test", board.dataset.watch);
       const reply = await fetch("/api/game?" + query, {credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout?.(8000)});
       if (reply.status === 401) return void location.assign("/login?next=" + encodeURIComponent(location.pathname));
@@ -140,7 +141,7 @@
         points = [];
         if (again && ticker) { busy = false; return poll(); }
       }
-      points.push(...data.points);
+      points = [...new Map([...points, ...data.points])].sort((a, b) => a[0] - b[0]);
       state = data;
       heard = Date.now();
       offset = data.now - heard;

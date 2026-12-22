@@ -224,7 +224,7 @@
     fair.addEventListener("input", says);
     fair.addEventListener("submit", async event => {
       event.preventDefault();
-      const button = fair.querySelector("button.act");
+      const button = $("fair-start");
       button.disabled = true;
       try {
         const plan = await send("/api/practice/lab", {budget: $("budget").value.trim(), size: Number($("fair-size").value), cap: $("fair-cap").value.trim() || null,
@@ -232,9 +232,9 @@
           slots: used().map(s => ({key: s.querySelector("select").value, cash: s.querySelector("[name=cash]").value.trim(), size: Number(s.querySelector("[name=size]").value)}))});
         location.assign("/compare/fair?run=" + plan.id);
       } catch (error) {
-        button.disabled = false;
+        $("fair-start").disabled = false;
         wrong($("fair-wrong"), fair, error, {});
-        button.focus();
+        $("fair-start").focus();
       }
     });
     says();
@@ -245,27 +245,29 @@
   if (real) {
     const form = $("real-form"), figures = $("real-figures"), answer = $("real-answer"), clean = e => !e.gap && !e.unknown && !["pending", "held", "unknown", "settling"].includes(e.state);
     const side = s => s === "yes" ? "Up" : "Down", made = n => (n < 0 ? "lost " : "made ") + usd(n);
-    let games = {};
+    let games = {}, asked = 0;
     const clear = () => { form.reset(); shape(); answer.textContent = ""; };
     function shape() {
       figures.hidden = $("real-side").value === "skip";
       for (const field of figures.querySelectorAll("input")) { field.disabled = figures.hidden; field.required = !figures.hidden && field.id !== "real-time"; }
     }
     async function load() {
-      const slot = $("real-slot").value;
+      const slot = $("real-slot").value, mine = ++asked;
+      games = {};
       $("real-game").replaceChildren();
       try {
         const found = await (await get(`/api/practice/lab/${real.dataset.run}/${slot}`)).json();
+        if (mine !== asked) return;  // Another slot was picked while this one loaded.
         games = Object.fromEntries(Object.entries(found).filter(([, e]) => clean(e)));
         for (const [ticker, e] of Object.entries(games).sort((a, b) => Date.parse(b[1].end) - Date.parse(a[1].end)))
           $("real-game").add(new Option(new Date(e.end).toLocaleString("en-US", {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}), ticker));
         answer.textContent = $("real-game").options.length ? "" : "No clean, finished games to compare yet.";
-      } catch { answer.textContent = "The games could not be loaded. Close this and open it again."; }
+      } catch { if (mine === asked) answer.textContent = "The games could not be loaded. Close this and open it again."; }
     }
     real.addEventListener("toggle", () => { if (real.open) load(); });
     $("real-slot").addEventListener("change", load);
     $("real-side").addEventListener("change", shape);
-    form.addEventListener("reset", () => setTimeout(() => { shape(); answer.textContent = ""; }));
+    form.addEventListener("reset", () => setTimeout(() => { shape(); answer.textContent = ""; if (real.open) load(); }));
     form.addEventListener("submit", event => {
       event.preventDefault();
       const e = games[$("real-game").value], bought = $("real-side").value !== "skip", practice = e?.state === "closed";

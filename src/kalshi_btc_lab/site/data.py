@@ -71,12 +71,13 @@ class Files:
         found = {}
         for row in (status or {}).get("tests", []):
             found[row["id"]] = dict(row, online=online)
+        stuck = set((status or {}).get("unopened", [])) if online else set()
         for path in sorted((self.root / "recipe-tests/inbox").glob("*.json")) if (self.root / "recipe-tests/inbox").is_dir() else []:
             if RUN.fullmatch(path.stem) and path.stem not in found:
                 plan = self.read("recipe-tests/inbox", path.name)
                 if plan:
-                    # Just saved. The worker picks it up within a second or two.
-                    found[path.stem] = dict(id=path.stem, plan=plan, state="scheduled", finished=False, slots=None, end=plan["end"], online=online)
+                    # Just saved. The worker picks it up within a second or two, or says that it cannot open it.
+                    found[path.stem] = dict(id=path.stem, plan=plan, state="unopened" if path.stem in stuck else "scheduled", finished=False, slots=None, end=plan["end"], online=online)
         rows = []
         for test in found.values():
             test["result"] = self.read("recipe-tests/report", test["id"], "result.json")

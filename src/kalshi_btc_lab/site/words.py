@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal as D, InvalidOperation
+from decimal import Decimal as D, InvalidOperation, ROUND_CEILING
 import re
 
 from ..lab_plan import ALL, catalog, family
@@ -77,6 +77,11 @@ def result(value):
 def tone(value):
     n = number(value)
     return "" if not n else "made" if n > 0 else "lost"
+
+
+def needed(value):
+    """The least anyone could type to cover this. Rounding down would show an amount that is not enough."""
+    return money(D(value).quantize(D(".01"), ROUND_CEILING))
 
 
 def cents(price, digits=1):
@@ -268,6 +273,9 @@ ISSUES = {
     "late": "Prices started more than 5 seconds late, so buying was off.",
     "gap": "Prices broke or paused for 5 seconds or more, so this game is not counted.",
     "slot": "Something went wrong with a slot, so this game is not counted.",
+    "order": "Nobody can say what one order did, so this game is not counted.",
+    "result": "The result never arrived, so this game is not counted.",
+    "update": "An app update ended this test before this game was finished and saved, so it is not counted.",
     "missed": "The app was off or had no prices for the whole game.",
 }
 SKIPS = {
@@ -276,7 +284,7 @@ SKIPS = {
     "broken": "Something went wrong", "goal": "No room for the goal", "fee": "Unusual fee", "miss": "Tried, none left", "unknown": "Result unknown",
 }
 STATES = {
-    "scheduled": "Starts soon", "running": "Running", "stopping": "Stopping after this game", "settling": "Waiting for the last results",
+    "unopened": "This test's saved wallet can't be opened. Trying again", "scheduled": "Starts soon", "running": "Running", "stopping": "Stopping after this game", "settling": "Waiting for the last results",
     "finished": "Finished", "stopped": "Stopped early", "cancelled": "Cancelled", "interrupted": "Ended by an app update",
 }
 TICKER = re.compile(r"KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}")

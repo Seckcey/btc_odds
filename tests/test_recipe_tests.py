@@ -115,6 +115,17 @@ def test_preview_uses_the_real_fee_and_shows_the_cushion_apart():
     assert rules.preview("lower_settle", "100", 5, None)["price"] == D(".89")  # Never a price the recipe would refuse.
 
 
+@pytest.mark.parametrize("size", [1, 5, 100])
+def test_preview_never_shows_a_buy_the_recipe_would_skip(size):
+    for key, recipe in rules.RECIPES.items():
+        p, goal = rules.preview(key, "1000", size, None), recipe.entry.target_roi
+        assert p["low"] <= p["price"] <= p["high"]
+        # A sale at the highest price anyone can offer, 99.9 cents, must still reach the goal after fees.
+        reaches = goal is None or D(".999") * size >= p["cost"] * (1 + D(str(goal)))
+        assert p["block"] == "goal" or reaches, key
+    assert rules.preview("goal_7", "100", 5, None)["price"] < D(".93") and rules.preview("goal_7", "100", 5, None)["block"] is None
+
+
 # The mailbox
 
 
@@ -293,6 +304,10 @@ def test_a_fee_change_while_an_order_travels_makes_it_unknown(make):
     send(game, 182.3, multiplier="2")
     event = test.live(game)["slots"][0]["event"]
     assert event["state"] == "unknown" and not test.slots[0].broker.has_active_orders
+    # Every price came through, but nobody knows what that order did.
+    send_until_close(game)
+    test.collect(T, END, game)
+    assert not test.games[T]["gap"] and test.games[T]["issue"] == "order" and test.summary(END)["counted"] == 0
 
 
 @pytest.mark.parametrize("second,opts,code", [
@@ -400,6 +415,7 @@ def test_a_missing_result_holds_the_money_a_day_then_stays_spent(make):
     event = test.games[T]["slots"][0]
     row = test.summary(END)["slots"][0]
     assert event["state"] == "unknown" and not test.pending and D(row["net"]) == -cost and D(row["locked"]) == cost
+    assert test.games[T]["issue"] == "result" and test.summary(END)["counted"] == 0
     settle(test, result="yes", now=END + timedelta(hours=30))
     assert test.games[T]["slots"][0] == event
 
@@ -416,6 +432,42 @@ def test_changed_rules_end_a_test_without_opening_its_wallet(make, tmp_path, mon
     with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as old:
         assert old.store is None and old.finished and old.state(END) == "interrupted"
         assert old.result["slots"] == saved["slots"] and read(old.output)["finished"]
+
+
+@pytest.mark.parametrize("when", ["holding", "waiting", "sent", "settled"])
+def test_an_update_never_gives_spent_money_back(make, tmp_path, monkeypatch, when):
+    test = make(("settle", "100", 5), ("goal_3", "50", 5))
+    test.publish(OPEN, False, OPEN)
+    game = begin(test)
+    if when == "sent":
+        for step in (0, 1.25):
+            send(game, 181 + step)
+        assert test.slots[0].broker.has_active_orders
+    else:
+        buy(game)
+    if when == "waiting":
+        finish(test, game=game, result=None)
+        test.publish(END, False, END + timedelta(minutes=2))
+    elif when == "settled":  # Paid out, and the app stopped before it wrote that down.
+        send_until_close(game)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE markets(ticker,status,close_time,settlement_ts,result)")
+            db.execute("INSERT INTO markets VALUES(?,?,?,?,?)", (T, "finalized", utc_iso(END), utc_iso(END + timedelta(minutes=1)), "yes"))
+            settle_open(db, test.slots, END + timedelta(minutes=2))
+    wallets = [s.broker.available_cash_usd + s.broker.reserved_cash_usd for s in test.slots]
+    test.close()
+    before = {p: p.read_bytes() for p in tmp_path.glob("*.sqlite3")}
+    monkeypatch.setattr("kalshi_btc_lab.recipe_tests.engine.RULES", "new")
+    for _ in range(2):  # A second restart changes nothing.
+        with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as old:
+            rows = old.result["slots"]
+            assert old.state(END) == "interrupted" and [D(s["cash"]) + D(s["net"]) for s in rows] == wallets
+            assert old.result["issues"] == {"update": 1} and old.result["counted"] == 0
+            game_saved = next(iter(read(next(old.path.glob("games-*.json"))).values()))
+            assert game_saved["slots"][0]["state"] == ("closed" if when == "settled" else "unknown")
+            assert (D(rows[0]["locked"]) > 0) == (when in ("holding", "waiting"))
+    assert {p: p.read_bytes() for p in tmp_path.glob("*.sqlite3")} == before
 
 
 def test_a_restart_after_a_day_cannot_change_the_money(make, tmp_path):
@@ -591,6 +643,54 @@ def test_a_game_that_live_would_drop_is_not_bought(tmp_path, recorder, trouble):
         worker.step(END + timedelta(seconds=4))
         test = worker.tests[IDS[0]]
         assert test.games[T]["issue"] == "gap" and test.result["counted"] == 0
+
+
+def test_a_wallet_that_opens_late_never_claims_the_game_it_missed(tmp_path, recorder, monkeypatch):
+    root, add = recorder
+    home = tmp_path / "home"
+    home.mkdir()
+    before = OPEN - timedelta(minutes=2)
+    add(T, OPEN)
+    with closing(Worker(home, root, before)) as worker:
+        atomic(worker.report / "status.json", worker.status(before))
+        for key in IDS[:2]:
+            rules.request_start(worker.inbox, worker.report, key, ASK, before)
+        real = Test.__init__
+
+        def stuck(self, home, plan, now):
+            if plan["id"] == IDS[0]:
+                raise OSError("busy")
+            real(self, home, plan, now)
+        monkeypatch.setattr(Test, "__init__", stuck)
+        worker.step(before)
+        worker.step(OPEN + timedelta(seconds=1))
+        assert worker.status(before)["unopened"] == [IDS[0]] and len(worker.game.accounts) == 1
+        monkeypatch.setattr(Test, "__init__", real)
+        worker.step(OPEN + timedelta(seconds=2))
+        assert not worker.retry and worker.status(OPEN + timedelta(seconds=2))["tests"][0]["ticker"] != worker.status(OPEN + timedelta(seconds=2))["tests"][1]["ticker"]
+        send(worker.game, 3)
+        send_until_close(worker.game)
+        worker.step(END + timedelta(seconds=4))
+        late, whole = (worker.tests[k] for k in IDS[:2])
+        assert late.games == {} and late.result["missed"] == 1 and whole.result["missed"] == 0 and whole.result["counted"] == 1
+
+
+def test_a_replaced_recorder_database_is_noticed_between_games(tmp_path, recorder):
+    root, add = recorder
+    home, path = tmp_path / "home", root / "state/kalshi_lab.sqlite3"
+    home.mkdir()
+    before = OPEN - timedelta(minutes=2)
+    with closing(Worker(home, root, before)) as worker:
+        atomic(worker.report / "status.json", worker.status(before))
+        rules.request_start(worker.inbox, worker.report, IDS[0], ASK, before)
+        worker.step(before)
+        assert worker.markets is not None and worker.game is None
+        # Restored from a backup. The old file still opens and still answers, so no error ever says so.
+        path.with_name("new.sqlite3").write_bytes(path.read_bytes())
+        path.with_name("new.sqlite3").replace(path)
+        add(T, OPEN)
+        worker.step(OPEN + timedelta(seconds=1))
+        assert worker.game and worker.game.book.ticker == T
 
 
 def test_expiry_does_not_need_the_recorders_database(tmp_path, recorder):

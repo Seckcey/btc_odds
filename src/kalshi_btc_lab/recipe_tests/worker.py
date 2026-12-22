@@ -16,7 +16,7 @@ from ..quiet_worker import INPUT, Tape, current_market, open_reader, publish, ro
 from ..time_utils import parse_utc, utc_iso, utc_now
 from .compare import compare
 from .engine import Game, Test
-from .game import Board
+from .game import Board, recorder_file
 from .plan import RULES, final_end, plans
 
 LOG = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ class Worker:
         self.inbox, self.report = home / "inbox", home / "report"
         self.inbox.mkdir(exist_ok=True)
         self.report.mkdir(exist_ok=True)
-        self.tape, self.game, self.markets = Tape(), None, None
+        self.tape, self.game, self.markets, self.opened = Tape(), None, None, None
         self.tests = {}
         self.retry = {}
         self.blind = False
@@ -46,8 +46,13 @@ class Worker:
 
     # The recorder's database can be missing or restarting. Say so, wait, and carry on by itself.
     def reader(self):
+        # A replaced file would otherwise answer from the old copy forever, with no error.
+        now = recorder_file(self.root)
+        if self.markets is not None and now != self.opened:
+            self.markets.close()
+            self.markets = None
         if self.markets is None:
-            self.markets = open_reader(self.root)
+            self.markets, self.opened = open_reader(self.root), now
         return self.markets
 
     def lost(self):
@@ -94,7 +99,7 @@ class Worker:
             rotate_accounts(game.accounts, now, None)
             for test in self.playing():
                 if test.plays(game.opened):
-                    test.collect(game.book.ticker, game.close, game)
+                    test.collect(game.book.ticker, game.close, game if test.joined(game) else None)
             # A new connection for each game notices a replaced or restarted recorder.
             if self.markets is not None:
                 self.markets.close()
@@ -180,7 +185,7 @@ class Worker:
     def watch(self, now):
         if self.game and self.game.last:
             for test in self.playing():
-                if test.plays(self.game.opened):
+                if test.joined(self.game):
                     for slot in test.slots:
                         slot.watch(self.game, now)
 

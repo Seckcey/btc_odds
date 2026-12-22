@@ -45,7 +45,8 @@ The rules match a Live slot. A test sends at most one buy order per slot in each
 | Kalshi closes or changes a game early, or the recorder's records can't be read | Like Live, the test drops any order it was about to send. If the game itself changed, it buys nothing more in it. The game is not counted. |
 | The app is off for a whole game | The test page counts it as a game that was not counted. |
 | Kalshi's result is late | The money stays on hold for a day. After that the buy is marked unknown and its cost stays spent. |
-| The app's rules change | The test ends and keeps its record. Start a new one. |
+| Nobody can say if an order filled | The game is not counted, even when its prices were complete. |
+| The app's rules change | The test ends and keeps its record. Money in an open trade stays spent, because its result is never written down. Start a new one. |
 
 ### How pretend buys differ from real ones
 
@@ -68,7 +69,7 @@ This ranks the 37 always-on practice accounts. Recipes that started with differe
 
 ### Fair test
 
-A Fair test gives all recipes the same money over the same games and picks one winner between the two you choose. To win, a test must run at least 7 days without being cut short, 90 of every 100 games must count, and each recipe needs 50 buys. Otherwise it says **No winner** and why.
+A Fair test gives all recipes the same money over the same games and picks one winner between the two you choose. To win, a test must run at least 7 days without being cut short, 90 of every 100 games must count, and each recipe needs 50 buys. Otherwise it says **No winner** and why. Money spent on trades whose results never arrived is shown apart from the totals.
 
 - **Your shared setup** shows how up to four recipes did together with one wallet and a game limit.
 - **How every recipe did in this test** opens the full list. Choose one to read its games.

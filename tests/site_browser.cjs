@@ -142,6 +142,42 @@ function measure() {
       // When the page moves on to another test, the parts below it come along.
       await page.evaluate(() => { document.querySelector("[data-whole]").dataset.whole = "another"; window.before = true; document.dispatchEvent(new Event("visibilitychange")); });
       await page.waitForFunction(() => !window.before && document.querySelector("[data-whole]").dataset.whole === document.getElementById("real").dataset.run);
+      // Check a real trade: Clear goes back to the first slot, and its games come with it. A slow answer for another slot is dropped.
+      const runs = await page.locator("#run option").evaluateAll(all => all.map(o => o.value));
+      for (const run of runs) { await page.goto(site + "/compare/fair?run=" + run); if (await page.locator("#real-slot option").count() > 1) break; }
+      const trades = slot => ({at0: {end: "2026-12-20T10:00:00Z", state: "closed", side: "yes", qty: "5", price: slot === "slot1" ? ".91" : ".92", net: ".40", fee: ".02"}});
+      let slow = 0;
+      await page.route(/\/api\/practice\/lab\/[^/]+\/slot\d$/, async route => {
+        const slot = route.request().url().split("/").at(-1);
+        if (slot === "slot2") await new Promise(done => setTimeout(done, slow));
+        await route.fulfill({json: trades(slot)});
+      });
+      const says = async want => { await page.waitForFunction(() => document.querySelectorAll("#real-game option").length === 1); await page.click("#real-form .act"); assert.match(await page.locator("#real-answer").innerText(), want); };
+      await page.click("#real > summary"); await says(/91\.00¢/);
+      await page.selectOption("#real-slot", "slot2"); await says(/92\.00¢/);
+      await page.click("#real-form button[type=reset]"); await page.waitForTimeout(300); await says(/91\.00¢/);
+      slow = 600;
+      await page.selectOption("#real-slot", "slot2"); await page.selectOption("#real-slot", "slot1"); await page.waitForTimeout(900); await says(/91\.00¢/);
+      notes.push("check a real trade");
+      // The chart: a price saved late still joins the line, and Up and Down go blank five seconds after their own time.
+      const opened = Math.floor(Date.now() / 900000) * 900000;
+      let point = 0, frozen = 0;
+      const chart = await context.newPage();
+      await chart.route(/\/api\/game\?/, async route => {
+        const now = Date.now(), since = Number(new URL(route.request().url()).searchParams.get("since")), line = [[now - 8000, 100], [now - 1000, 101]];
+        if (point++) line.push([frozen, 100.5]); else frozen = now - 4000;
+        if (point > 2) return route.abort();
+        await route.fulfill({json: {online: true, now, market: {ticker: "T", open: opened - 60000, close: opened + 840000 + 900000, target: 100}, price: {at: now, value: 101}, fresh: true,
+          quote: {at: now - 3500, yes: 91, no: 10}, points: line.filter(p => p[0] > since), marks: [], ends: "1:00 PM"}});
+      });
+      await chart.goto(site + "/round");
+      await chart.waitForFunction(() => document.getElementById("up").textContent === "91¢");
+      const quoted = Date.now();
+      await chart.waitForFunction(at => document.querySelector("#chart .price")?.getAttribute("d").split(/[ML]/).length === 6, null);
+      await chart.waitForFunction(() => document.getElementById("up").textContent === "Paused", null, {timeout: 6000});
+      assert(Date.now() - quoted < 3500, "an old price stayed on the page");
+      await chart.close();
+      notes.push("late and old prices");
       // The look stays after leaving.
       await page.click(".look button"); await page.waitForSelector("html[data-look=dark]"); await page.goto(site + "/compare"); await page.waitForSelector("html[data-look=dark]");
       await page.click(".look button"); await page.waitForSelector("html[data-look=light]");

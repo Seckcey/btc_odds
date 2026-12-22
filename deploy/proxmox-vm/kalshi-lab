@@ -92,8 +92,9 @@ check_services() {
   done
 }
 
-# Replace some settings in private files. Each new file is complete before it takes the old one's place.
-# Usage: save_settings FILE... with NAME=value lines on standard input, so no value shows in the process list.
+# Replace some settings in private files. All new files are complete before any takes an old one's place, and if one
+# cannot, the files already switched go back. Usage: save_settings FILE... with NAME=value lines on standard input, so no
+# value shows in the process list. A line that starts with "2:" is only for the second file, and so on.
 save_settings() {
   local writer=(python3)
   local file
@@ -103,25 +104,53 @@ save_settings() {
     fi
   done
   "${writer[@]}" -c '
-import os, pathlib, sys
-new = sys.stdin.read().splitlines()
-names = tuple(line.split("=", 1)[0] + "=" for line in new)
-ready = []
-for name in sys.argv[1:]:
-    path = pathlib.Path(name)
-    kept = [line for line in path.read_text().splitlines() if not line.startswith(names)]
-    was, draft = path.stat(), path.with_name(path.name + ".new")
-    draft.unlink(missing_ok=True)
-    with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-        out.write("\n".join(kept + new) + "\n")
+import os, pathlib, re, sys
+given = [re.match(r"(?:(\d):)?(.*)", line).groups() for line in sys.stdin.read().splitlines()]
+def private(path, text, like):
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        out.write(text)
         out.flush()
         os.fsync(out.fileno())
     if os.geteuid() == 0:
-        os.chown(draft, was.st_uid, was.st_gid)
-    ready.append((draft, path))
-for draft, path in ready:
-    os.replace(draft, path)
+        os.chown(path, like.st_uid, like.st_gid)
+paths = [pathlib.Path(name) for name in sys.argv[1:]]
+drafts, backups, switched = [], [], []
+try:
+    for i, path in enumerate(paths, 1):
+        new = [line for only, line in given if only in (None, str(i))]
+        names = tuple(line.split("=", 1)[0] + "=" for line in new)
+        old = path.read_text()
+        drafts.append(path.with_name(path.name + ".new"))
+        backups.append(path.with_name(path.name + ".old"))
+        private(drafts[-1], "\n".join([line for line in old.splitlines() if not line.startswith(names)] + new) + "\n", path.stat())
+        private(backups[-1], old, path.stat())
+    for draft, backup, path in zip(drafts, backups, paths):
+        os.replace(draft, path)
+        switched.append((backup, path))
+except OSError as problem:
+    for backup, path in switched:
+        os.replace(backup, path)
+    sys.exit(f"ERROR: The settings could not be saved, so the old ones are back. {problem}")
+finally:
+    for leftover in drafts + backups:
+        leftover.unlink(missing_ok=True)
 ' "$@"
+}
+
+# Kalshi sends order books only after it accepts the key, and only the signed-in feed writes this file.
+prices_arrive() {
+  compose exec -T collector python -c '
+import pathlib, sys, time
+began = time.time()
+while time.time() - began < 90:
+    for day in sorted(pathlib.Path("/data/raw").glob("date=*"))[-2:]:
+        for book in day.glob("market=*/orderbook_ws.jsonl"):
+            if book.stat().st_mtime > began + 2:
+                sys.exit(0)
+    time.sleep(1)
+sys.exit(1)
+'
 }
 
 set_kalshi_key() {
@@ -176,22 +205,19 @@ set_kalshi_key() {
   # Only the recorder gets the key. The website refuses to start with one.
   printf 'KALSHI_API_KEY_ID=%s\nKALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/%s\n' "${api_key_id}" "${key_name}" \
     | save_settings "${settings}"
-  if ! up --force-recreate --wait --wait-timeout 120 collector; then
+  echo "Restarting the recorder and waiting for signed-in prices. This can take three minutes."
+  if ! up --force-recreate --wait --wait-timeout 120 collector || ! prices_arrive; then
     ${sudo_cmd} mv -f "${before}" "${settings}"
     up --force-recreate collector || true
-    fail "The recorder did not start with the new key, so the old key and ID were put back. Check the recorder before you start Live."
+    fail "No signed-in prices came with the new key, so the old key and ID were put back. Check the key and its ID, that a game is open, and the recorder before you start Live."
   fi
   ${sudo_cmd} rm -f "${before}"
-  echo "Saved the key and restarted the recorder. Check that prices are fresh before you start Live."
-  echo "The new key is ${KEYS_DIR}/${key_name}. Once prices are fresh, delete the older key files in that folder."
+  echo "Saved the key. Signed-in prices are arriving."
+  echo "The new key is ${KEYS_DIR}/${key_name}. You can delete the older key files in that folder."
 }
 
 new_secret() {
   "${DOCKER[@]}" run --rm --pull never --network none --user 1000:1000 "${SITE_IMAGE}" python -m kalshi_btc_lab.cli generate-secret
-}
-
-save_sign_in() {
-  printf "DASHBOARD_USERNAME=%s\nDASHBOARD_PASSWORD_HASH='%s'\nDASHBOARD_SESSION_%s=%s\n" "${new_user}" "${new_hash}" SECRET "$2" | save_settings "$1"
 }
 
 reset_password() {
@@ -232,8 +258,9 @@ reset_password() {
   if [ "${#site_mark}" -lt 32 ] || [ "${#old_mark}" -lt 32 ]; then
     fail "New session secrets could not be made. Nothing was changed."
   fi
-  save_sign_in "${SECRETS_DIR}/runtime.env" "${old_mark}"
-  save_sign_in "${SECRETS_DIR}/site.env" "${site_mark}"
+  printf "DASHBOARD_USERNAME=%s\nDASHBOARD_PASSWORD_HASH='%s'\n1:DASHBOARD_SESSION_%s=%s\n2:DASHBOARD_SESSION_%s=%s\n" \
+    "${new_user}" "${new_hash}" SECRET "${old_mark}" SECRET "${site_mark}" \
+    | save_settings "${SECRETS_DIR}/runtime.env" "${SECRETS_DIR}/site.env"
   up --force-recreate site
   echo "Changed the sign-in for '${new_user}', signed everyone out and restarted the website."
   echo "The recorder keeps the old sign-in until it restarts. Before you ever go back to the old pages, stop Live and run:"

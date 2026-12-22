@@ -3,6 +3,7 @@ from datetime import timedelta
 from decimal import Decimal as D
 import json
 import re
+import shutil
 
 import pytest
 
@@ -164,10 +165,12 @@ def test_lockout_is_per_visitor_behind_the_proxy(tmp_path):
         assert codes[0] == 401 and codes[-1] == 429
         assert sign_in(bad, **visitor("203.0.113.5")).status_code == 429  # Even with the right password.
         assert sign_in(good, **visitor("203.0.113.9")).status_code == 302
-        # A visitor who does not come through the proxy cannot borrow another address.
-        direct = app.test_client()
-        page = direct.get("/login", headers={"X-Forwarded-For": "203.0.113.77"}, environ_overrides={"REMOTE_ADDR": "198.51.100.4"})
-        assert page.status_code in (200, 400, 403)
+        # A visitor who does not come through the proxy cannot borrow a new address for each try.
+        direct = lambda n: dict(headers={"X-Forwarded-For": f"203.0.113.{100 + n}"}, environ_overrides={"REMOTE_ADDR": "198.51.100.4"})
+        codes = [sign_in(app.test_client(), "wrong-password-here", **direct(n)).status_code for n in range(12)]
+        assert codes[0] == 401 and codes[-1] == 429 and sign_in(app.test_client(), **direct(50)).status_code == 429
+        # Nor lock out the address it named.
+        assert sign_in(app.test_client(), **visitor("203.0.113.105")).status_code == 302
     finally:
         store.close()
 
@@ -395,6 +398,58 @@ def test_places_need_two_and_a_loser_never_speaks_for_all(empty):
     two = show(row("settle", "-3", 12), row("goal_3", "-5", 12), row("goal_1", "9", 2))
     assert two["headline"].startswith("No ranked recipe made money") and [r.get("place") for r in two["rows"]] == [1, 2, None]
     assert "Worst trade" in client.get("/compare").get_data(as_text=True)
+
+
+def test_a_fair_test_ranks_ties_together_and_shows_money_with_no_result(full, empty):
+    client, folder = empty
+    shutil.copytree(full[1] / "lab", folder / "lab")
+    status = json.loads((folder / "lab/status.json").read_text())
+    run = next(p["id"] for p in status["runs"] if (folder / "lab" / p["id"] / "scores.json").exists())
+    path = folder / "lab" / run / "scores.json"
+    board = json.loads(path.read_text())
+    view = client.application.extensions["paper"]
+
+    def show(**nets):
+        for key in (r["key"] for r in board["catalog"]):
+            board["scores"][key]["all"].update(rounds=672, known=672, clean_trades=60 if key in nets else 0, net=nets.get(key, "99"))
+        board["scores"]["slot1"]["all"].update(net="0", locked="4.6258")
+        board["scores"]["settle"]["all"]["locked"] = "4.6258"
+        atomic(path, board)
+        return {r["key"]: r.get("place") for r in view.fair(run, "all", None)["rows"] if r["status"] == "ready"}
+    assert show(settle="5", goal_3="5", goal_1="2") == {"settle": 1, "goal_3": 1, "goal_1": 3}
+    assert show(settle="5") == {"settle": None}
+    page = client.get(f"/compare/fair?run={run}&period=all").get_data(as_text=True)
+    assert "Another $4.63 was spent on trades whose results never arrived" in page and page.count("$4.63 more spent, result unknown") == 2
+
+
+def test_the_fair_start_button_comes_back_by_itself(full):
+    client = full[0].test_client()
+    sign_in(client)
+    page = client.get("/compare/fair").get_data(as_text=True)
+    # Both parts refresh while the page is open, so a finished test frees the button.
+    assert re.search(r'id="fair-ready" data-live', page) and re.search(r'id="fair-go" data-live><button class="act" id="fair-start"', page)
+
+
+def test_the_preview_asks_for_enough_money_and_a_goal_it_can_reach(client):
+    head = {"X-Practice-CSRF": re.search(r'data-token="([a-f0-9]+)"', client.get("/tests/new").get_data(as_text=True)).group(1)}
+    show = lambda key, cash, size, cap=None: client.post("/api/tests/preview", json=dict(slots=[dict(key=key, cash=cash, size=size)], cap=cap, days=1), headers=head).get_json()["slots"][0]
+    assert "needs $0.97, more than this slot's $0.96" in show("settle", "0.96", 1)["outcome"]
+    assert "needs $0.97, over the $0.96 game limit" in show("settle", "5", 1, "0.96")["outcome"]
+    assert not show("settle", "0.97", 1)["skip"] and "95¢" not in show("goal_7", "100", 5)["title"]
+
+
+def test_a_wallet_that_cannot_be_opened_says_so(empty):
+    client, folder = empty
+    (folder / "recipe-tests/report").mkdir(parents=True)
+    (folder / "recipe-tests/inbox").mkdir()
+    now = utc_now()
+    plan = rules.freeze(rules.settings(dict(slots=[dict(key="settle", cash="100", size=5)], cap=None, days=1)), "e" * 24, now)
+    atomic(folder / "recipe-tests/inbox" / f"{plan['id']}.json", plan)
+    atomic(folder / "recipe-tests/report/status.json", dict(at=utc_iso(now), rules=rules.RULES, ticker=None, quote=None, tests=[], unopened=[plan["id"]]))
+    for address in ("/", f"/tests/{plan['id']}"):
+        page = client.get(address).get_data(as_text=True)
+        assert "saved wallet can&#39;t be opened" in page and ">None<" not in page, address
+    assert "1 saved test can&#39;t be opened" in client.get("/settings").get_data(as_text=True)
 
 
 def test_recipes_with_the_same_rules_say_how_they_differ():
