@@ -14,8 +14,9 @@ PRUNE_TRADE = "DELETE FROM public_trades WHERE trade_id = ? AND +ticker = ?"
 
 # Once the receipt backfill is complete, each batch with a new trade recounts every receipt kept, inside
 # the live price loop. A busy day's list does not fit in SQLite's own 2 MB cache, so each count read the
-# file again. The cache only grows as it is used.
-WRITE_CACHE_MB = 64
+# file again. A list that outgrows this cache is slow again, so it has room for about 3 million receipts.
+# It only grows as it is used.
+WRITE_CACHE_MB = 128
 
 
 class CollectorStore(OperationalStore):
