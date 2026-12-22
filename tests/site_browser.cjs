@@ -72,6 +72,7 @@ function measure() {
         await page.waitForTimeout(["my-tests", "test", "round"].includes(name) ? 1500 : 300);
         await picture(name, {fullPage: name !== "round"});
         const found = await page.evaluate(measure);
+        await page.waitForTimeout(250);  // Opening a fold can load something. Let it finish before leaving.
         lowest = Math.min(lowest, found.lowest);
         if (found.faint.length || found.small.length || found.nameless.length || found.twice.length || found.over > 0 || found.h1 !== 1) failed.push([name, found]);
       }

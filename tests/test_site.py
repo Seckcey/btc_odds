@@ -311,6 +311,7 @@ def test_one_game_in_one_sentence():
     assert "(wanted 5)" in words.event("settle", 5, dict(won, qty="3", tried="5"))
     assert words.event("settle", 5, dict(state="cap", signal=sent), cap="4") == "Skipped. Up looked right at 95¢, but that would go over the $4.00 game limit."
     assert "stays spent" in words.event("settle", 5, dict(held, state="unknown", reason="unconfirmed_result"))
+    assert words.event("settle", 5, dict(state="skip", look=dict(code="restart"))) == "Skipped."
     assert "No money was used" in words.event("settle", 5, dict(state="unknown"))
 
 

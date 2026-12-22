@@ -233,6 +233,8 @@ def event(key, size, e, *, live=False, cap=None):
         return reasons[state]
     if live:
         return look(key, e.get("look"), now=True)
+    if (e.get("look") or {}).get("code") in ("restart", "broken"):
+        return "Skipped."  # The game's own note says why.
     return "Skipped. " + look(key, e.get("look"))
 
 

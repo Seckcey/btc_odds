@@ -84,7 +84,7 @@ def totals(now):
                 dice = Random(f"{key}{name}{money}")
                 trades = dice.randint(6, 30) * max(1, counted // 60)
                 nets = [D(dice.choice([4, 5, 5, 6, 3, -11, -38])) * (1 if money == 2000 else D(".06")) for _ in range(trades)]
-                rows.append(dict(key=key, net=str(sum(nets)), trades=trades, wins=sum(n > 0 for n in nets), worst=str(abs(min(nets)) * 2)))
+                rows.append(dict(key=key, net=str(sum(nets)), trades=trades, wins=sum(n > 0 for n in nets), worst=str(min(nets))))
             rows.sort(key=lambda r: -D(r["net"]))
             windows[name] = dict(start=utc_iso(now - games * PERIOD), games=games, counted=counted, missing=games - counted, rows=rows)
         lists.append(dict(kind=kind, money=money, windows=windows))
