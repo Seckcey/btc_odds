@@ -4,7 +4,7 @@
 {% block refresh %}30{% endblock %}
 {% macro heading(key, label, number=True) %}
 {# The heading that sorts the list flips it next time. Any other starts with its best first. #}
-<th scope="col"{% if number %} class="n"{% endif %}{% if sort == key %} aria-sort="{{ 'descending' if sorts[key] != back else 'ascending' }}"{% endif %}><a href="{{ address }}?sort={{ key }}{% if sort == key and not back %}&amp;back=1{% endif %}">{{ label }}{% if sort == key %} <span aria-hidden="true">{{ '↓' if sorts[key] != back else '↑' }}</span>{% endif %}</a></th>
+<th scope="col"{% if number %} class="n"{% endif %}{% if sort == key %} aria-sort="{{ 'descending' if sorts[key] != back else 'ascending' }}"{% endif %}><a href="{{ address }}?sort={{ key }}{% if sort == key and not back %}&amp;back=1{% endif %}">{{ label }}{% if sort == key %} <span aria-hidden="true">{{ '↓' if sorts[key] != back else '↑' }}</span>{% endif %}</a><span class="plain">{{ label }}</span></th>
 {% endmacro %}
 {% macro gain(value) %}{% if value is none %}–{% else %}<b class="{{ value|tone }}">{{ value|signed }}</b>{% endif %}{% endmacro %}
 {% block main %}
@@ -16,7 +16,8 @@
 {% if not rows %}{{ bits.missing('No accounts have reported yet.') }}
 {% else %}
 {% for t in trouble %}<p class="alert">{% if t.at %}{{ t.title }} stopped updating {{ t.at|ago }}. These are their last saved numbers.{% else %}{{ t.title }} have not reported yet, so they are not in the list.{% endif %}</p>{% endfor %}
-<p class="soft">{{ rows|length|count('recipe') }}. They started on different days with different money, so this list never picks a winner. <a href="/compare">Ranking</a> compares them fairly. Return and biggest drop are shares of the starting money. Five-minute favorites count new games only.</p>
+{% if missing %}<p class="alert">{{ missing|length|count('recipe') }} could not be read and {{ 'is' if missing|length == 1 else 'are' }} not in the list{% if missing|length <= 5 %}: {{ missing|join('; ') }}{% endif %}.</p>{% endif %}
+<p class="soft">{{ rows|length|count('recipe') }}. They started on different days with different money, so this list never picks a winner. <a href="/compare">Ranking</a> compares the {{ always }} always-on recipes fairly. Return and biggest drop are shares of the starting money. Five-minute favorites count new games only.</p>
 <table class="stack sort">
   <caption class="sr">Every recipe</caption>
   <thead><tr>{{ heading('name', 'Recipe', False) }}{% for key, label, _ in columns %}{{ heading(key, label) }}{% endfor %}</tr></thead>
@@ -30,7 +31,7 @@
   {% endfor %}
   </tbody>
 </table>
-<p class="soft">A dash means there is nothing to measure yet.</p>
+<p class="soft">A dash means there is not enough to measure yet.</p>
 {% endif %}
 </div>
 {% endblock %}

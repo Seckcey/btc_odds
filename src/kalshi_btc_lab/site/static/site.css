@@ -149,7 +149,7 @@ th small { display: block; font-weight: 400; }
 .sort thead .n { white-space: normal; }
 .sort thead .n a { justify-content: flex-end; text-align: right; }
 .sort [aria-sort] { color: var(--ink); }
-.pick.only-narrow { display: none; }
+.pick.only-narrow, .sort .plain { display: none; }
 
 details { border-top: 1px solid var(--line); margin-top: 18px; padding-bottom: 4px; }
 details + details { margin-top: 0; }
@@ -233,6 +233,8 @@ fieldset > .soft { margin-top: 10px; }
   .pick select { width: 100%; }
   .only-wide { display: none; }
   .pick.only-narrow { display: flex; }
+  .sort thead a { display: none; }
+  .sort .plain { display: inline; }
   .health li { grid-template-columns: 1fr auto; }
   .health p { grid-column: 1 / -1; }
   .stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

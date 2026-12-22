@@ -144,6 +144,8 @@ function measure() {
       const list = () => page.locator("#everything tbody tr").evaluateAll(rows => rows.map(r => ({name: r.querySelector("th a").textContent, trades: Number(r.querySelector("[data-label=Trades]").textContent)})));
       const same = (a, b) => assert.deepEqual(a.map(r => r.name), b.map(r => r.name)), refreshed = await list();
       assert.equal(refreshed.length, 57);
+      // The headings a phone hides are not keyboard stops there.
+      assert.equal(await page.locator("#everything thead a:visible").count(), kind === "phone" ? 0 : 9);
       if (kind === "phone") { await page.selectOption("#sort", "trades"); await page.waitForURL(/sort=trades/); }
       else { await page.click("#everything thead a[href*='sort=trades']"); await page.waitForURL(/sort=trades/); assert.match(await page.locator("th[aria-sort=descending]").innerText(), /^Trades\s+↓$/); }
       const most = await list();

@@ -209,7 +209,7 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
         if sort not in everything.SORTS:
             sort, back = "return", False
         return render_template("everything.html", tab="compare", section="everything", address="/compare/everything", sort=sort, back=back,
-                               columns=everything.COLUMNS, sorts=everything.SORTS, **everything.listing(files, sort, back))
+                               columns=everything.COLUMNS, sorts=everything.SORTS, always=len(everything.ALL), **everything.listing(files, sort, back))
 
     @app.get("/compare/recipes/<key>")
     def recipe(key):

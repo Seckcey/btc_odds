@@ -10,6 +10,7 @@ import re
 
 from ..favorites.recipes import KEYS as FAVORITES
 from ..lab_plan import ALL, STRESS, boundary
+from ..quiet import RECIPES as FIRST_FIVE
 from ..time_utils import parse_utc, utc_now
 from . import words
 from .data import FIRST
@@ -23,29 +24,49 @@ DAMAGED = (KeyError, ValueError, TypeError, AttributeError, ArithmeticError)
 SHORT_OF_MONEY = {"bankrupt": "Out of money", "budget_too_small": "Too little money left to buy"}
 
 
-def row(key, link, raw, since, *, trades, drop, note, recent):
+def number(value):
+    """A damaged number leaves its account out. Sorting could not place it."""
+    found = D(value)
+    if not found.is_finite():
+        raise ValueError("Not a number")
+    return found
+
+
+def row(key, link, raw, since, *, trades, bought, drop, note, recent):
     """One account. What it cannot know yet, such as the share of trades won before the first trade, is None."""
-    start, net, done = D(raw["start"]), D(raw["net"]), int(raw[trades])
+    start, net, done, paid = number(raw["start"]), number(raw["net"]), int(raw[trades]), int(raw[bought])
+    if start <= 0 or not 0 <= int(raw["wins"]) <= done <= paid:
+        raise ValueError("Not a possible account")
     return dict({"return": 100 * net / start}, key=key, link=link, name=words.name(key), five=key in FAVORITES, note=note, start=start, since=since, net=net, trades=done,
-                won=D(100 * int(raw["wins"])) / done if done else None, drop=100 * D(raw[drop]) / start if done else None,
-                fee=D(raw["fees"]) / done if done else None, **recent)
+                won=D(100 * int(raw["wins"])) / done if done else None, drop=100 * number(raw[drop]) / start if done else None,
+                fee=number(raw["fees"]) / paid if done else None, **recent)
 
 
 def account_recent(report, key):
     """The Fair test worker adds these up from the accounts' own records every minute."""
-    windows = ((report or {}).get("rows") or {}).get(key) or {}
-    found = {name: windows.get(str(hours)) or {} for name, hours in HOURS.items()}
-    return {name: D(w["net"]) if w.get("known") else None for name, w in found.items()}
+    found = dict.fromkeys(HOURS)
+    for name, hours in HOURS.items():
+        try:
+            window = report["rows"][key][str(hours)]
+            found[name] = number(window["net"]) if window["known"] is True else None
+        except DAMAGED:
+            continue
+    return found
 
 
-def favorite_recent(detail, now):
-    """Added up from the account's newest games. A window those games don't reach back to is unknown."""
+def favorite_recent(detail, raw, now):
+    """Added up from the account's newest games. A window those games don't reach back to is unknown.
+
+    The worker writes this file just before the totals, so for a moment the two can disagree. Then it is unknown too.
+    """
     end, found = boundary(now), dict.fromkeys(HOURS)
     try:
-        games = [(parse_utc(g["closed"]), D(g["net"]) if g["state"] == "settled" else D(0)) for g in detail["rows"]]
+        if (detail["mode"], detail["key"], detail["total"]) != ("forward", raw["key"], raw["qualified"]) or not int(raw["settled"]):
+            return found
+        games = [(parse_utc(g["closed"]), number(g["net"]) if g["state"] == "settled" else D(0)) for g in detail["rows"]]
         for name, hours in HOURS.items():
             start = end - timedelta(hours=hours)
-            if detail["total"] <= len(games) or games[-1][0] <= start:
+            if detail["total"] <= len(games) or games and games[-1][0] <= start:
                 found[name] = sum((net for closed, net in games if start < closed <= end), D(0))
     except DAMAGED:
         return dict.fromkeys(HOURS)
@@ -67,41 +88,40 @@ def order(rows, sort, back):
 
 
 def listing(files, sort="return", back=False):
-    now, rows, trouble = utc_now(), [], []
+    now, rows, trouble, missing, first = utc_now(), [], [], [], [r.key for r in FIRST_FIVE]
     recent = files.read("lab/recent.json")
     recent = recent if files.fresh(recent, 300) else None
 
-    def collect(title, report, stamp, seconds, lists, build):
-        """Add one group. A damaged row is left out, and a silent or missing group is named on the page."""
-        found, parts = [], [(report or {}).get(name) for name in lists]
+    def collect(title, report, stamp, seconds, lists, expected, build):
+        """Add one group. The page names a group that is silent or missing, and any account it had to leave out."""
+        found, parts = {}, [(report or {}).get(name) for name in lists]
         for raw in (r for part in parts if isinstance(part, list) for r in part):
             try:
-                found.append(build(raw))
+                if raw["key"] in expected and raw["key"] not in found:
+                    found[raw["key"]] = build(raw["key"], raw)
             except DAMAGED:
                 continue
         if not found:
             trouble.append(dict(title=title, at=None))
-        elif not files.fresh(report, seconds, stamp):
+            return
+        if not files.fresh(report, seconds, stamp):
             trouble.append(dict(title=title, at=report.get(stamp)))
-        rows.extend(found)
+        missing.extend(words.name(key) for key in expected if key not in found)
+        rows.extend(found.values())
 
-    def account(raw):
-        key = raw["key"]
-        ALL[key]
-        return row(key, f"/compare/recipes/{key}", raw, raw.get("since"), trades="trades", drop="drawdown",
+    def account(key, raw):
+        return row(key, f"/compare/recipes/{key}", raw, raw.get("since"), trades="trades", bought="trades", drop="drawdown",
                    note="A what-if, not a recipe you can run" if key in STRESS else None, recent=account_recent(recent, key))
 
     favorites = files.read("favorites/forward.json")
     live = files.fresh(favorites, 100)
 
-    def favorite(raw):
-        key = raw["key"]
-        FAVORITES[key]
+    def favorite(key, raw):
         detail = files.read("favorites/forward", key + ".json") if live else None
-        return row(key, f"/compare/favorites/forward/{key}", raw, favorites.get("boundary"), trades="settled", drop="max_drawdown",
-                   note=SHORT_OF_MONEY.get(raw.get("status")), recent=favorite_recent(detail, now))
+        return row(key, f"/compare/favorites/forward/{key}", raw, favorites.get("boundary"), trades="settled", bought="entered", drop="max_drawdown",
+                   note=SHORT_OF_MONEY.get(raw.get("status")), recent=favorite_recent(detail, raw, now))
 
-    collect("The first practice accounts", files.read(FIRST), "as_of", 45, ("accounts",), account)
-    collect("The other practice accounts", files.read("comparisons/results.json"), "as_of", 45, ("accounts", "execution"), account)
-    collect("Five-minute favorites", favorites, "at", 100, ("recipes",), favorite)
-    return dict(rows=order(rows, sort, back), trouble=trouble)
+    collect("The first practice accounts", files.read(FIRST), "as_of", 45, ("accounts",), first, account)
+    collect("The other practice accounts", files.read("comparisons/results.json"), "as_of", 45, ("accounts", "execution"), [k for k in ALL if k not in first], account)
+    collect("Five-minute favorites", favorites, "at", 100, ("recipes",), list(FAVORITES), favorite)
+    return dict(rows=order(rows, sort, back), trouble=trouble, missing=missing)

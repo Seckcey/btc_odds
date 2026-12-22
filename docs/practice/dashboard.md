@@ -74,7 +74,7 @@ One list with every recipe: the 37 always-on practice accounts and the 20 five-m
 
 - **Return** and **Biggest drop** are shares of the starting money, so a $100 account and a $2,000 account can sit side by side.
 - **Last 24 hours** and **Last 7 days** add up finished trades only.
-- A dash means there is nothing to measure yet. Dashes stay at the end whichever way you sort.
+- A dash means there is not enough to measure yet. Dashes stay at the end whichever way you sort.
 - Five-minute favorites count new games only.
 
 The accounts started on different days with different money, so this list never picks a winner. Use **Ranking** or a **Fair test** for that.

@@ -1,6 +1,7 @@
 """One list with every practice account, sorted the way the owner asks."""
 from datetime import timedelta
 from decimal import Decimal as D
+import json
 import re
 
 import pytest
@@ -32,7 +33,11 @@ def account(key, net="0", trades=0, start="2000", **more):
 
 
 def favorite(key="gap150_pct5", net="0", settled=0, **more):
-    return dict(dict(key=key, start="100.0000", net=net, settled=settled, wins=settled, fees="0", max_drawdown="0", status="active"), **more)
+    return dict(dict(key=key, start="100.0000", net=net, settled=settled, wins=settled, entered=settled, qualified=settled, fees="0", max_drawdown="0", status="active"), **more)
+
+
+def detail(rows, key="gap150_pct5", total=None):
+    return dict(mode="forward", key=key, total=len(rows) if total is None else total, rows=rows)
 
 
 def publish(folder, first=(), rest=(), timing=(), favorites=(), recent=None, at=None, boundary_at="2026-12-21T19:00:00Z"):
@@ -118,15 +123,61 @@ def test_returns_compare_accounts_that_started_with_different_money(tmp_path):
 def test_recent_favorites_come_from_their_own_finished_games(tmp_path):
     end = boundary(utc_now())
     game = lambda back, net, state="settled": dict(ticker=str(back), closed=utc_iso(end - back * PERIOD), state=state, net=net)
-    publish(tmp_path, favorites=[favorite("gap150_pct5", "6", 3), favorite("gap150_pct10", "6", 3)], boundary_at=utc_iso(end - timedelta(days=30)))
+    publish(tmp_path, favorites=[favorite("gap150_pct5", "6", 3, qualified=5, entered=4), favorite("gap150_pct10", "6", 3, qualified=900)], boundary_at=utc_iso(end - timedelta(days=30)))
     (tmp_path / "favorites/forward").mkdir()
     # The first of 96 games in a day closed 95 games ago. One that closed exactly a day ago belongs to the day before.
-    atomic(tmp_path / "favorites/forward/gap150_pct5.json", dict(total=5, rows=[game(0, "1"), game(3, None, "missed"), game(4, None, "open"), game(95, "2"), game(96, "3")]))
+    atomic(tmp_path / "favorites/forward/gap150_pct5.json", detail([game(0, "1"), game(3, None, "missed"), game(4, None, "open"), game(95, "2"), game(96, "3")]))
     # The file keeps only the newest games. When they don't reach back a week, the week is unknown.
-    atomic(tmp_path / "favorites/forward/gap150_pct10.json", dict(total=900, rows=[game(0, "1"), game(200, "2")]))
+    atomic(tmp_path / "favorites/forward/gap150_pct10.json", detail([game(0, "1"), game(200, "2")], "gap150_pct10", 900))
     rows = {r["key"]: r for r in listed(tmp_path)["rows"]}
     assert (rows["gap150_pct5"]["day"], rows["gap150_pct5"]["week"]) == (D(3), D(6))
     assert (rows["gap150_pct10"]["day"], rows["gap150_pct10"]["week"]) == (D(1), None)
+    # A games file that does not belong to these totals, or that is damaged, says nothing. The account stays.
+    good = detail([game(0, "1")] * 5)
+    for wrong in (dict(good, key="gap150_pct10"), dict(good, mode="history"), dict(good, total=6), dict(good, rows=[]), dict(good, rows=[game(0, "NaN")] * 5), dict(good, rows=7), 5):
+        atomic(tmp_path / "favorites/forward/gap150_pct5.json", wrong)
+        row = next(r for r in listed(tmp_path)["rows"] if r["key"] == "gap150_pct5")
+        assert (row["day"], row["week"], row["net"]) == (None, None, D(6)), wrong
+
+
+def test_a_favorite_without_a_finished_trade_has_no_recent_result(tmp_path):
+    publish(tmp_path, favorites=[favorite()])
+    (tmp_path / "favorites/forward").mkdir()
+    atomic(tmp_path / "favorites/forward/gap150_pct5.json", detail([]))
+    row, = listed(tmp_path)["rows"]
+    assert row["day"] is row["week"] is row["won"] is row["fee"] is None and row["net"] == 0
+
+
+def test_fees_per_trade_count_every_trade_that_paid_one(tmp_path):
+    # A favorite's fees include the trade it still holds. An always-on account's fees cover finished trades only.
+    publish(tmp_path, first=[account("original", "5", 2, fees="1", open=1)], favorites=[favorite(net="1", settled=1, entered=2, qualified=2, fees="2")])
+    rows = {r["key"]: r for r in listed(tmp_path)["rows"]}
+    assert (rows["original"]["fee"], rows["gap150_pct5"]["fee"]) == (D("0.5"), D(1))
+
+
+@pytest.mark.parametrize("damage", [dict(net="NaN"), dict(net="Infinity"), dict(start="0"), dict(start="-5"), dict(trades=-1), dict(wins=9), dict(fees=None), dict(drawdown="x")])
+def test_one_damaged_account_never_takes_the_others_with_it(tmp_path, damage):
+    publish(tmp_path, first=[dict(account("original", "5", 2), **damage), account("later", "5", 2), account("later", "99", 2)], favorites=[favorite(r.key) for r in FAVORITES[1:]],
+            recent={"later": {"24": dict(count=1, net="NaN", known=True), "168": dict(count=1, net="4", known=True)}})
+    for sort in everything.SORTS:
+        found = listed(tmp_path, sort)
+        assert len(found["rows"]) == 20
+    assert {words.name("original"), words.name("gap150_pct5")} <= set(found["missing"]) and words.name("later") not in found["missing"]
+    later = next(r for r in found["rows"] if r["key"] == "later")
+    assert (later["net"], later["day"], later["week"]) == (D(5), None, D(4))
+
+
+def test_a_missing_account_is_named_on_the_page(sample):
+    client, folder = sample
+    path = folder / "favorites/forward.json"
+    whole = path.read_text()
+    try:
+        data = json.loads(whole)
+        atomic(path, dict(data, recipes=data["recipes"][1:]))
+        text = client.get(HOME).get_data(as_text=True)
+        assert "56 recipes. " in text and "1 recipe could not be read and is not in the list: $150 gap, 5% of money." in text
+    finally:
+        path.write_text(whole)
 
 
 def test_a_group_that_stopped_or_never_reported_is_named(tmp_path):
@@ -160,4 +211,5 @@ def test_headings_say_how_the_list_is_sorted(sample):
     # An address someone typed by hand shows the normal list.
     assert shown(client.get(HOME + "?sort=nonsense&back=7")) == shown(client.get(HOME))
     # A phone hides the headings, so the same choices are in a list there.
+    assert text.count('<span class="plain">') == 9
     assert re.search(r'<select id="sort"[^>]*data-go', text)
