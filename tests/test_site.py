@@ -499,6 +499,12 @@ def test_todays_games_follow_the_owners_day(empty, monkeypatch):
     assert [f"/games/{ticker_for(e)}" in page for e in ends] == [True, True, False]
 
 
+def test_an_order_to_sell_never_reads_like_another_buy():
+    e = dict(state="pending", side="yes", limit=".92", tried="5", qty="0", price=None)
+    assert words.event("goal_3", 5, e, live=True) == "Order sent for Up at up to 92¢. Waiting to hear back."
+    assert words.event("goal_3", 5, dict(e, qty="5", price=".92"), live=True) == "Bought 5 Up at 92¢. Trying to sell. Waiting to hear back."
+
+
 def test_recipes_with_the_same_rules_say_how_they_differ():
     assert words.alike("size_5", "goal_3") == "Same rules as Aim for 3%, but it buys 5 contracts"
     assert "different order timing" in words.alike("exec_fast", "exec_check")

@@ -222,6 +222,8 @@ def event(key, size, e, *, live=False, cap=None):
                    else "The result never arrived, so the cost stays spent.") if e.get("reason") == "unconfirmed_result" else "The record is incomplete, so the result is unknown."
             return f"{bought}. {why}"
         return f"{bought}. {ending(e)} {result(e.get('net'))} after fees."
+    if state == "pending" and qty > 0:
+        return f"Bought {count(qty, want_side(e), want_side(e))} at {cents(e['price'])}. Trying to sell. Waiting to hear back."
     if state == "pending":
         return f"Order sent for {want_side(e)} at up to {cents(e.get('limit'))}. Waiting to hear back."
     if state == "miss":
