@@ -5,7 +5,9 @@ from decimal import Decimal as D
 
 from kalshi_btc_lab.time_utils import resolve_timezone
 from .astra_watch import seconds, valid_quote
-from .recipes import RECIPES
+from kalshi_btc_lab.site import words
+
+from .recipes import FAVORITES
 
 ZONE = resolve_timezone("America/Los_Angeles")
 DESK = "desk"
@@ -81,8 +83,8 @@ def metrics(initial, current, settled, key, quote, history):
     elif live:
         s = live[0]
         pos = s["position"]
-        put("Recipe",RECIPES[s["recipe"]].name,"text")
-        put("Size per buy",s["quantity"],"count")
+        put("Recipe",words.name(s["recipe"]),"text")
+        put("Most per buy" if s["recipe"] in FAVORITES else "Size per buy",s["quantity"],"count")
         put("Pick",{"yes":"Up","no":"Down"}.get(pos["side"]) if pos else "None","text")
         trade = next((h for h in history if h.get("slot",1)==s["slot"] and h.get("ticker")==quote["ticker"]
                       and h.get("action")=="Bought"), None)

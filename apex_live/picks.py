@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from kalshi_btc_lab.site import words
 from kalshi_btc_lab.time_utils import parse_utc, resolve_timezone
 
 from .recipes import RECIPES
@@ -19,7 +20,11 @@ WAIT_MESSAGES = {
     "This round is done. Waiting for the next one.": "Waiting for the next round.",
     "Connection interrupted. Waiting for Kalshi.": "Connection interrupted. Waiting for Kalshi.",
     "Waiting for a fresh price.": "Waiting for a fresh price.",
+    "Not enough slot cash for one contract.": "This slot doesn’t have enough cash for one contract.",
 }
+# The five-minute recipes already say what they are waiting for.
+PLAIN = ("Waiting until five minutes", "Started after five", "No fresh Bitcoin", "The price to beat was", "Bitcoin was too close",
+         "The five-minute moment", "Checking Bitcoin", "Nothing was for sale")
 
 
 def clock(value, *, date=False):
@@ -65,7 +70,7 @@ def describe_pick(slot, history):
         h for h in history
         if h.get("slot", 1) == slot["slot"] and h.get("recipe", "original") == recipe.key
     ]
-    pick = dict(slot=slot["slot"], name=recipe.name, running=slot["running"])
+    pick = dict(slot=slot["slot"], name=words.name(recipe.key), running=slot["running"])
     if not slot["running"]:
         pick["notice"] = (
             "Stopped for review. Check the activity log and Kalshi."
@@ -97,7 +102,8 @@ def describe_pick(slot, history):
                 pick["receipt_error"] = True
     elif not slot["pending"]:
         if slot["running"]:
-            pick["waiting"] = WAIT_MESSAGES.get(slot["status"], "No purchase in progress.")
+            status = slot["status"]
+            pick["waiting"] = status if status.startswith(PLAIN) else WAIT_MESSAGES.get(status, "No purchase in progress.")
         last = next((h for h in recent if h.get("net") is not None and h.get("ticker")), None)
         if last:
             buy = next((h for h in recent if h.get("ticker") == last["ticker"] and h["action"] == "Bought"), None)
@@ -120,5 +126,5 @@ def recipe_picks(view):
             picks[s["slot"]] = describe_pick(s, view["history"])
         except (ArithmeticError, KeyError, TypeError, ValueError):
             # A damaged or legacy receipt must not take the stop controls off the page.
-            picks[s["slot"]] = dict(slot=s["slot"], name=RECIPES[s["recipe"]].name, unavailable=True)
+            picks[s["slot"]] = dict(slot=s["slot"], name=words.name(s["recipe"]), unavailable=True)
     return picks

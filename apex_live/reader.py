@@ -9,9 +9,11 @@ import math
 from pathlib import Path
 import time
 
+from kalshi_btc_lab.favorites.recipes import BEFORE_CLOSE, VISIBLE, YES_ABOVE
+from kalshi_btc_lab.favorites.source import choose, recent_ticks, strike_value
 from kalshi_btc_lab.quiet import Quotes
 from kalshi_btc_lab.quiet_worker import INPUT, Round, Tape, current_market, open_reader, publish
-from kalshi_btc_lab.time_utils import parse_utc, utc_now
+from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 
 OUT = Path("/market")
 
@@ -34,6 +36,42 @@ class LiveRound(Round):
         # Treat opening as a gap until the first usable boundary arrives.
         # If opening peaks are unknown, this round can price exits but not entries.
         self.interrupted = True
+        self.cutoff = self.close - BEFORE_CLOSE
+        self.strike = self.five = None
+
+    def learn(self, db, clock=utc_now):
+        """Keep the price to beat while it still counts. One first seen after the cutoff never does, as on Paper."""
+        row = db.execute(
+            "SELECT floor_strike_text, strike_type FROM markets WHERE ticker=?", (self.book.ticker,)
+        ).fetchone()
+        if row and clock() <= self.cutoff:
+            self.strike = strike_value(row[0]), row[1]
+
+    def decide(self, db, root, now):
+        """Which side was ahead with five minutes left, from what had arrived by then. It is decided once."""
+        if self.five or now <= self.cutoff:
+            return
+        try:
+            newest = db.execute(
+                "SELECT received_at_utc FROM brti_observations ORDER BY received_at_utc DESC LIMIT 1"
+            ).fetchone()
+            # Prices are saved in order. One from after the cutoff proves that no earlier one is still on its way.
+            if now < self.cutoff + VISIBLE and not (newest and parse_utc(newest[0]) > self.cutoff):
+                return
+            tick = choose(recent_ticks(root, self.cutoff), self.cutoff)
+        except sqlite3.OperationalError:
+            return
+        found = dict(cutoff=utc_iso(self.cutoff))
+        strike, kind = self.strike or (None, None)
+        if not tick:
+            found["reason"] = "brti"
+        elif strike is None or kind not in YES_ABOVE:
+            found["reason"] = "strike"
+        else:
+            gap = tick.price - strike
+            found.update(side="yes" if gap > 0 else "no" if gap < 0 else None, gap=str(abs(gap)),
+                         price=str(tick.price), strike=str(strike))
+        self.five = found
 
     def consume(self, rec, now):
         # A boundary following a long interruption can skip entry_row entirely.
@@ -43,6 +81,7 @@ class LiveRound(Round):
             quote.update(
                 features=self.quotes.features if self.complete else None,
                 price_ranges=self.market["price_ranges"],
+                five=self.five,
             )
         return quote
 
@@ -118,6 +157,20 @@ def scores(root):
                 )
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
             logging.warning("Practice results temporarily unavailable")
+    try:
+        report = json.loads((root / "favorites/forward.json").read_bytes())
+        if report["mode"] == "forward":
+            for row in report["recipes"]:
+                out[row["key"]] = dict(
+                    as_of=report["at"],
+                    start=str(Decimal(row["start"])),
+                    net=str(Decimal(row["net"])),
+                    wins=int(row["wins"]),
+                    trades=int(row["settled"]),
+                    days=(parse_utc(report["at"]) - parse_utc(report["boundary"])).days + 1,
+                )
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+        logging.warning("Five-minute practice results temporarily unavailable")
     return out
 
 
@@ -147,7 +200,13 @@ def run():
                 tape.close()
                 publish(feed, {"gap": True})
                 current = LiveRound(market, started) if market else None
+            if current:
+                try:
+                    current.learn(db)
+                except sqlite3.OperationalError:
+                    logging.warning("Price to beat temporarily unavailable")
         if current:
+            current.decide(db, INPUT, utc_now())
             tape.drain(current, INPUT / "raw", feed)
         if reporting:
             try:

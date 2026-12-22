@@ -1,6 +1,6 @@
 # Apex Live · Real money
 
-Run one to four Bitcoin 15-minute recipes on a single primary Kalshi account. Each slot has its own cash, size, profit, fees, controls and history. Practice results are simulations and never activate a slot. The practice dashboard and its 37 accounts have no access to this app's key or orders.
+Run one to four Bitcoin 15-minute recipes on a single primary Kalshi account. Each slot has its own cash, size, profit, fees, controls and history. Practice results are simulations and never activate a slot. The practice dashboard and its 57 accounts have no access to this app's key or orders.
 
 ## Open Apex Live through Cloudflare
 
@@ -32,8 +32,8 @@ Look under **Your recipes** in the Bitcoin tile or its pop-out. Each funded slot
 ## Set up slots
 
 - **Change round limit** optionally sets a combined dollar ceiling for all purchases in one market. It counts buys with fees, including purchases already sold. New buys allow a cent plus up to one more cent for per-fill rounding at the worst order price. A confirmed debit beyond the estimate stays with its slot, including any negative cash, so the desk can still track and sell the position. Lowering a limit cannot undo a purchase. Blank means no extra ceiling beyond available slot cash. The limit never restricts an exit.
-- Pick a recipe in a stopped slot. The selector shows practice names, net results, win rates and trading days. Check the simulated starting balance, date and number of trades. The live result for this recipe in this slot is separate from the slot totals, which include past recipes.
-- Choose a budget and **1–100 whole contracts per purchase**. Selecting a recipe suggests its practice size. For example, a $25 slot cannot buy 100 contracts at 92¢. The estimated purchase assumes the usual price band. Actual fills and fees vary. The original full-size signal is still required for a smaller order.
+- Pick a recipe in a stopped slot. The selector uses the same names and headings as Apex Odds Paper, with each practice account's net result, win rate and trading days. Check the simulated starting balance, date and number of trades. The live result for this recipe in this slot is separate from the slot totals, which include past recipes.
+- Choose a budget and **1–100 whole contracts per purchase**. Selecting a recipe suggests its practice size. For example, a $25 slot cannot buy 100 contracts at 92¢. The estimated purchase assumes the usual price band. Actual fills and fees vary. The original full-size signal is still required for a smaller order. [Five-minute recipes](#five-minute-recipes) are sized by a share of the slot's cash instead.
 - **Start real trading** activates that slot immediately. Repeat for up to four slots. Allocations are bookkeeping on the same account. They do not isolate exchange funds or restrict the key. Combined assigned cash must be available. Avoid other orders in these markets. Each slot reuses its proceeds and can lose its entire allocation. There are no automatic refills.
 - While stopped and flat, change recipe or size and **Resume** with the remaining cash. To change a budget, **Release remaining cash to reallocate**, then explicitly assign a new amount. This does not move money or erase past results. A switch never grants a second buy attempt for the same slot in a round.
 
@@ -41,7 +41,21 @@ Look under **Your recipes** in the Bitcoin tile or its pop-out. Each funded slot
 
 Every slot observes the same market. If two slots each buy ten Up contracts, Kalshi sees twenty. A sale by one slot can reduce only its own quantity. An opposing order could close another slot's trade, so the first filled purchase establishes the direction for that round. The desk displays conflicting signals and skips them. It never buys the opposite direction as a substitute for an exit. See [Kalshi's explanation](https://help.kalshi.com/en/articles/13823806-buying-yes-vs-selling-no).
 
-All 37 practice accounts are shown. The artificial slowdown and half-depth tests are simulation only. The other 35 choices include comparison copies. They share the exact practice entry definitions, including later starts, lower prices, profit feasibility and full-size eligibility. Execution comparisons use real account checks, actual exchange latency and [immediate-or-cancel orders](https://docs.kalshi.com/api-reference/orders/create-order-v2). No simulated queue, fill or delay is imposed. Some choices therefore trade identically. All strategies recheck the latest price before sending. A purchase can miss or fill partly. Loss and time exits may be retried at changed prices, and losses can exceed the configured trigger. Hold-to-result recipes do not sell early.
+All 57 practice accounts are shown. The artificial slowdown and half-depth tests are simulation only. The other 55 can trade: the 20 [five-minute recipes](#five-minute-recipes) and 35 others, which include comparison copies. Those 35 share the exact practice entry definitions, including later starts, lower prices, profit feasibility and full-size eligibility. Execution comparisons use real account checks, actual exchange latency and [immediate-or-cancel orders](https://docs.kalshi.com/api-reference/orders/create-order-v2). No simulated queue, fill or delay is imposed. Some choices therefore trade identically. All strategies recheck the latest price before sending. A purchase can miss or fill partly. Loss and time exits may be retried at changed prices, and losses can exceed the configured trigger. Hold-to-result recipes do not sell early.
+
+## Five-minute recipes
+
+**Five-minute favorites** follow Paper's rule. They look once per round, with five minutes left. If the newest Bitcoin price known at that moment is at least $150, $200, $250 or $300 away from the price to beat, they buy the side that is ahead and hold it to the result. There is no early sale and no loss limit, so a wrong pick loses the whole purchase.
+
+- **Size.** The recipe's 5, 10, 25, 50 or 100% is a share of the slot's free cash at that moment, fees included. **Most contracts per buy** is an extra limit, up to 100. The order uses the lowest price that buys the most whole contracts within that budget.
+- **Time.** The order must leave within five seconds of the five-minute mark. Otherwise the round is skipped, never bought late. The desk checks the account and places one order at a time, so with several five-minute slots a later one can run out of time.
+- **Reasons.** The slot says why it skipped: Bitcoin was too close to the price to beat, there was no fresh Bitcoin price, the price to beat was not known in time, the moment passed, or the cash was too little for one contract. A slot started after the five-minute mark waits for the next round.
+- **How this differs from Paper.** Paper fills from the recorded offers a quarter second after the mark, with no 100-contract limit. Live sends a real order after checking the account, usually later, against whatever is still for sale. It can fill at another price, partly or not at all. Paper starts every account at $100.
+- **Other slots.** The one-direction rule and the round limit apply here too. A 100% recipe can spend all of a slot's cash on one round.
+
+The reader decides the side from the collector's saved Bitcoin prices, with the same code as Paper's five-minute worker. It needs `data/favorites/report` mounted read-only at `/input/favorites` for the practice results in the selector.
+
+An older image does not know these recipes. Its desk refuses a ledger whose slot uses one, and its page cannot show their activity. Roll back only before the first five-minute recipe has been started. After that, fix forward.
 
 ## Stop and recovery
 

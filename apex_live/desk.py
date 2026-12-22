@@ -11,13 +11,12 @@ import time
 
 import httpx
 
-from kalshi_btc_lab.economics import net_buy_cost
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 
 from .exchange import Exchange, MARKET, Review, amount, check
 from .ledger import Ledger, SLOTS, finish, split
 from .orders import intent, exit_plan
-from .recipes import RECIPES, candidate
+from .recipes import FAVORITES, RECIPES, candidate, five_minute, most_it_can_cost
 
 
 class FeedUnavailable(Exception):
@@ -408,6 +407,11 @@ class Desk(Ledger):
             if self.slots[state["slot"]] is state:
                 self.statuses[state["slot"]] = message
 
+    @staticmethod
+    def five_minute(q, state, now, ranges=None):
+        return five_minute(q, RECIPES[state["recipe"]], now, parse_utc(state["since"]),
+                           amount(state["cash"], signed=True), state["quantity"], ranges)
+
     def _attempt(self, slot):
         with self.lock:
             state, version = self.slots[slot], self.version
@@ -464,18 +468,23 @@ class Desk(Ledger):
                 if state["last_market"] == ticker:
                     self.statuses[slot] = "This round is done. Waiting for the next one."
                     return False
-                signal = candidate(q, recipe, quantity)
-                if not signal:
-                    self.statuses[slot] = "Watching for an entry."
-                    return False
-                side, limit = signal
+                if recipe.key in FAVORITES:
+                    signal, reason = self.five_minute(q, state, now)
+                    if not signal:
+                        self.statuses[slot] = reason
+                        return False
+                    side, limit, quantity = signal
+                else:
+                    signal = candidate(q, recipe, quantity)
+                    if not signal:
+                        self.statuses[slot] = "Watching for an entry."
+                        return False
+                    side, limit = signal
                 rows = self.recorded(ticker)
                 if (held and held["side"] != side) or any(r["side"] != side for r in rows):
                     self.statuses[slot] = "Opposite signal. This round already traded the other side."
                     return False
-                # At most 100 sub-fills per whole contract at 0.01 quantity precision.
-                # Allow one microdollar each plus a cent of balance alignment.
-                needed = net_buy_cost(limit, quantity) + D(".01") + quantity * D(".0001")
+                needed = most_it_can_cost(limit, quantity)
                 if needed > amount(state["cash"], signed=True):
                     self.statuses[slot] = "Not enough slot cash for this size."
                     return False
@@ -514,6 +523,20 @@ class Desk(Ledger):
                 req = exit_plan(latest, pos, now, recipe.key)
                 if not req:
                     return False
+            elif recipe.key in FAVORITES:
+                # Prices move while the account is checked. Size the order again on the newest offers,
+                # inside the same five seconds. Another side is another signal, so it is not followed.
+                signal, reason = self.five_minute(latest, state, now, market["price_ranges"])
+                if not signal or signal[0] != side:
+                    self.statuses[slot] = reason or "Waiting for a fresh price."
+                    return False
+                side, limit, quantity = signal
+                needed = most_it_can_cost(limit, quantity)
+                if self.cap and self.spent(ticker) + needed > D(self.cap):
+                    self.statuses[slot] = "Combined round limit reached."
+                    return False
+                req = intent(ticker, side, quantity, limit, "buy", q["close"], now)
+                req["reserve"] = str(needed)
             else:
                 if (
                     parse_utc(latest["close"]) - now
