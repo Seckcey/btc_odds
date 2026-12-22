@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 
 import pytest
@@ -167,7 +168,7 @@ def test_collector_commands_use_it(tmp_path, monkeypatch, command):
 
 @pytest.mark.skipif(not Path("/proc/thread-self/io").exists(), reason="Counts this thread's reads through Linux")
 def test_live_trades_do_not_reread_every_receipt_from_the_file(tmp_path):
-    """Saving new trades recounts the receipts. This list is larger than SQLite's own 2 MB cache."""
+    """This list is larger than SQLite's own 2 MB cache, so counting it for each new trade would read it all again."""
     def reads():
         return int(re.search(r"syscr: (\d+)", Path("/proc/thread-self/io").read_text())[1])
 
@@ -187,3 +188,225 @@ def test_live_trades_do_not_reread_every_receipt_from_the_file(tmp_path):
         saved = store._conn.execute("SELECT value_json FROM system_kv_state WHERE state_key = ?",
                                     (storage.BACKFILL_STATE_KV_KEY,)).fetchone()[0]
         assert json.loads(saved)["hot_receipts_count"] == 200_006
+
+
+def receipt_counts(store):
+    """The saved total and a real count, both read through a separate connection."""
+    with closing(sqlite3.connect(store.db_path)) as db:
+        saved = db.execute("SELECT value_json FROM system_kv_state WHERE state_key = ?",
+                           (storage.BACKFILL_STATE_KV_KEY,)).fetchone()[0]
+        return json.loads(saved)["hot_receipts_count"], db.execute("SELECT COUNT(*) FROM seen_trade_receipts").fetchone()[0]
+
+
+def finish_backfill(store):
+    with store._lock:
+        store._conn.execute("INSERT INTO system_kv_state VALUES (?, '{\"complete\":true,\"hot_receipts_count\":0}', ?)",
+                            (storage.BACKFILL_STATE_KV_KEY, utc_iso(CLOSE)))
+        store._conn.commit()
+    store.insert_public_trades([trade("first", OTHER)])
+
+
+def archive_first_market(store):
+    finalize(store, VERIFIED + ["late-1", "late-2"])
+    file = store.db_path.parent.parent / "parquet" / KEY
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.touch()
+
+
+def drop_archived_receipts(store):
+    """The recorder does this 12 hours after a market closes."""
+    return store.prune_cold_trade_receipts(store.db_path.parent.parent / "parquet", now_override=CLOSE + timedelta(days=1))
+
+
+def clear_old_receipts(store):
+    archive_first_market(store)
+    return drop_archived_receipts(store)
+
+
+def fail_on(store, step, action):
+    store._conn.execute(f"CREATE TEMP TRIGGER fail BEFORE {step} BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="synthetic"):
+        action()
+    store._conn.rollback()
+    store._conn.execute("DROP TRIGGER fail")
+
+
+def new_trades(store):
+    assert store.insert_public_trades([trade("n1", OTHER), trade("n2", OTHER)]) == 2
+
+
+def repeats(store):
+    assert store.insert_public_trades([trade("b0", OTHER), trade("n1", OTHER), trade("n1", OTHER)]) == 1
+
+
+def earlier_receipt(store):
+    store.insert_public_trades([dict(trade("b1", OTHER), received_at_utc=utc_iso(OPEN - timedelta(seconds=9)))])
+
+
+def cleanup(store):
+    assert clear_old_receipts(store) == COUNT + 2
+
+
+def trade_from_the_archive_again(store):
+    clear_old_receipts(store)
+    store._cold_trade_receipt_cache[TICKER] = {"a0001": utc_iso(CLOSE)}
+    assert store.insert_public_trades([trade("a0001")]) == 0
+    assert store._conn.execute("SELECT is_override FROM seen_trade_receipts WHERE trade_id = 'a0001'").fetchone()[0] == 1
+
+
+def broken_batch(store):
+    with pytest.raises(KeyError):
+        store.insert_public_trades([trade("n1", OTHER), dict(trade_id="n2", ticker=OTHER)])
+
+
+def broken_batch_undone(store):
+    broken_batch(store)
+    store._conn.rollback()
+
+
+def failed_save(store):
+    fail_on(store, "UPDATE ON main.system_kv_state", lambda: new_trades(store))
+
+
+def failed_cleanup(store):
+    fail_on(store, "UPDATE ON main.system_kv_state", lambda: clear_old_receipts(store))
+
+
+def another_program_writes(store):
+    with closing(sqlite3.connect(store.db_path)) as db:
+        db.execute("DELETE FROM seen_trade_receipts WHERE trade_id IN ('a0005', 'a0006')")
+        db.commit()
+
+
+def same_trade_from_another_program_in_a_failed_save(store):
+    """The other program saves the receipt between this store's lookup and its own save, which is then undone."""
+    clear_old_receipts(store)
+
+    def lookup(ticker, trade_id):
+        with closing(sqlite3.connect(store.db_path)) as db:
+            db.execute("INSERT INTO seen_trade_receipts VALUES (?, ?, ?, 0)", (trade_id, ticker, utc_iso(CLOSE)))
+            db.commit()
+        return True, utc_iso(CLOSE)
+
+    store._lookup_cold_archived_trade_receipt = lookup
+    fail_on(store, "UPDATE ON main.system_kv_state", lambda: store.insert_public_trades([trade("a0001")]))
+    del store._lookup_cold_archived_trade_receipt
+
+
+def cleanup_in_the_middle_of_a_batch(store):
+    archive_first_market(store)
+
+    def batch():
+        yield trade("n1", OTHER)
+        assert drop_archived_receipts(store) == COUNT + 2
+        yield trade("n2", OTHER)
+    assert store.insert_public_trades(batch()) == 2
+
+
+@pytest.mark.parametrize("step", [
+    new_trades, repeats, earlier_receipt, cleanup, trade_from_the_archive_again, broken_batch, broken_batch_undone,
+    failed_save, failed_cleanup, another_program_writes, same_trade_from_another_program_in_a_failed_save,
+    cleanup_in_the_middle_of_a_batch,
+])
+def test_saved_receipt_total_is_always_a_real_count(open_store, step):
+    base, fast = open_store(OperationalStore), open_store(CollectorStore)
+    for store in (base, fast):
+        finish_backfill(store)
+        step(store)
+    # The next new trade corrects a wrong total, so look before it too.
+    assert receipt_counts(base) == receipt_counts(fast)
+    for i in range(3):
+        for store in (base, fast):
+            store.insert_public_trades([trade(f"after-{i}", OTHER)])
+            saved, real = receipt_counts(store)
+            assert saved == real
+    assert dump(base) == dump(fast)
+
+
+@pytest.mark.parametrize("kind", [OperationalStore, CollectorStore])
+@pytest.mark.parametrize("damaged", ["{", "[" * 200_000], ids=["cut short", "nested too deep"])
+def test_a_damaged_backfill_record_does_not_stop_trades(open_store, kind, damaged):
+    store = open_store(kind)
+    finish_backfill(store)
+    with store._lock:
+        store._conn.execute("UPDATE system_kv_state SET value_json = ? WHERE state_key = ?",
+                            (damaged, storage.BACKFILL_STATE_KV_KEY))
+        store._conn.commit()
+    new_trades(store)
+    assert not store._conn.in_transaction
+
+
+@pytest.mark.parametrize("kind", [OperationalStore, CollectorStore])
+def test_waiting_for_the_lock_does_not_move_the_receive_time(open_store, monkeypatch, kind):
+    """The REST poller sends no receive time, so the store must take the time before it waits."""
+    store = open_store(kind)
+    clock = [CLOSE]
+
+    class SlowLock:
+        real = store._lock
+
+        def __enter__(self):
+            clock[0] = CLOSE + timedelta(seconds=2)
+            return self.real.__enter__()
+
+        def __exit__(self, *error):
+            return self.real.__exit__(*error)
+
+    for module in (storage, archive_store):
+        monkeypatch.setattr(module, "utc_iso", lambda at=None: utc_iso(at or clock[0]))
+    store._lock = SlowLock()
+    unstamped = trade("slow", "KXBTC15M-26DEC190545-45")
+    del unstamped["received_at_utc"]
+    store.insert_public_trades([unstamped])
+    assert "received_at_utc" not in unstamped
+    for column, table in (("first_received_at_utc", "seen_trade_receipts"), ("received_at_utc", "public_trades"),
+                          ("first_seen_utc", "observed_markets")):
+        [row] = store._conn.execute(f"SELECT {column} FROM {table} WHERE ticker = ?", (unstamped["ticker"],))
+        assert row[0] == utc_iso(CLOSE)
+
+
+@pytest.mark.parametrize("kind", [OperationalStore, CollectorStore])
+def test_a_batch_may_reuse_one_dictionary(open_store, kind):
+    store = open_store(kind)
+
+    def batch():
+        reused = {}
+        for name in ("r1", "r2"):
+            reused.update(trade(name, OTHER))
+            yield reused
+    assert store.insert_public_trades(batch()) == 2
+
+
+def test_a_killed_recorder_leaves_the_right_total(open_store, tmp_path):
+    store = open_store(CollectorStore)
+    finish_backfill(store)
+    new_trades(store)
+    with pytest.raises(KeyError):
+        store.insert_public_trades([trade("m1", OTHER), dict(trade_id="m2", ticker=OTHER)])
+    assert store._conn.in_transaction
+    # Copying the open files in the middle of a save is what a sudden stop leaves behind.
+    copy = tmp_path / "copy" / "state" / "lab.sqlite3"
+    shutil.copytree(store.db_path.parent, copy.parent)
+    with closing(CollectorStore(copy)) as again:
+        saved, real = receipt_counts(again)
+        assert saved == real == COUNT + 8
+        again.insert_public_trades([trade("after", OTHER), trade("n1", OTHER)])
+        assert receipt_counts(again) == (real + 1, real + 1)
+
+
+def test_saving_trades_does_not_count_the_receipts_again(open_store):
+    store = open_store(CollectorStore)
+    finish_backfill(store)
+    ran = []
+    store._conn.set_trace_callback(ran.append)
+    for i in range(5):
+        store.insert_public_trades([trade(f"live-{i}", OTHER)])
+    store._conn.set_trace_callback(None)
+    assert ran and not [sql for sql in ran if re.search(r"COUNT\(.*seen_trade_receipts", sql)]
+    # A cleanup leaves gaps in the row numbers, so it is followed by one real count.
+    clear_old_receipts(store)
+    store._conn.set_trace_callback(ran.append)
+    for i in range(5):
+        store.insert_public_trades([trade(f"later-{i}", OTHER)])
+    store._conn.set_trace_callback(None)
+    assert len([sql for sql in ran if re.search(r"COUNT\(.*seen_trade_receipts", sql)]) == 1
