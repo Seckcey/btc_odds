@@ -464,13 +464,14 @@ class Desk(Ledger):
             return (deadline(q) - self.clock()).total_seconds()
 
         def leaving():
-            """The same for the order itself, which also needs prices that still hold."""
+            """The same for the order itself. The offers that set its price must still be fresh, and the feed still sound."""
             try:
                 newest = self.read_quote()
             except FeedUnavailable:
                 return 0
             now = self.clock()
-            return (deadline(q) - now).total_seconds() if newest.get("ticker") == ticker and fresh(newest, now) else 0
+            sound = fresh(latest, now) and fresh(newest, now) and newest["ticker"] == ticker and newest["five"] == q["five"]
+            return (deadline(q) - now).total_seconds() if sound else 0
 
         with self.lock:
             if self.version != version:

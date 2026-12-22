@@ -53,6 +53,12 @@ def time_left():
     return seconds
 
 
+def leaving(event, info):
+    """httpx calls this as it works. Connecting takes time too, so look once more just before the first byte goes out."""
+    if event.endswith("send_request_headers.started"):
+        time_left()
+
+
 def check(valid, message="Check your Kalshi order history before continuing."):
     if not valid:
         raise Review(message)
@@ -84,12 +90,13 @@ class Exchange:
             signature = self.key.sign(message)
         headers = {"KALSHI-ACCESS-KEY": self.key_id, "KALSHI-ACCESS-TIMESTAMP": stamp,
                    "KALSHI-ACCESS-SIGNATURE": b64encode(signature).decode()}
-        timeout, seconds = httpx.USE_CLIENT_DEFAULT, time_left()
+        timeout, extensions, seconds = httpx.USE_CLIENT_DEFAULT, None, time_left()
         if seconds is not None:
             # An order that has left keeps the full time for its answer. Only the way out is limited.
             seconds = min(3, seconds)
-            timeout = httpx.Timeout(3 if order is not None else seconds, connect=seconds)
-        res = self.http.request(verb, ORIGIN + BASE + path, params=params, headers=headers, json=order, timeout=timeout)
+            timeout, extensions = httpx.Timeout(3 if order is not None else seconds, connect=seconds), {"trace": leaving}
+        res = self.http.request(verb, ORIGIN + BASE + path, params=params, headers=headers, json=order,
+                                timeout=timeout, extensions=extensions)
         res.raise_for_status()
         return res.json()
 

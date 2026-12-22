@@ -2,8 +2,10 @@
 
 from datetime import timedelta
 from decimal import Decimal as D
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import sqlite3
+from threading import Thread
 from types import SimpleNamespace
 
 from cryptography.hazmat.primitives import serialization
@@ -262,7 +264,7 @@ def test_a_request_that_times_out_at_the_deadline_is_only_a_missed_round(desk):
     assert "passed" in desk.statuses[1] and desk.slots[1]["running"]
 
 
-@pytest.mark.parametrize("trouble", ("signing", "connecting", "prices"))
+@pytest.mark.parametrize("trouble", ("signing", "connecting", "prices", "old offers"))
 def test_an_order_that_did_not_leave_in_time_is_never_looked_up(desk, trouble):
     start(desk)
     at(desk, 4.5)
@@ -284,15 +286,51 @@ def test_an_order_that_did_not_leave_in_time_is_never_looked_up(desk, trouble):
         save(state, event)
         if event and event["action"] == "Sending order":
             desk.feed.write_text(json.dumps({"gap": True}))
+            if trouble == "old offers":
+                # New offers arrive while the order is saved. They must not vouch for the ones that set its price.
+                at(desk, 4.95)
     if trouble == "signing":
         desk.client.key = Slow()
-    if trouble == "prices":
+    if trouble in ("prices", "old offers"):
         desk.save = gap
+    if trouble == "old offers":
+        desk.feed.write_text(json.dumps(after(3.4)))
     desk.step()
     state = desk.slots[1]
     assert ("/portfolio/events/orders" in [path for path, _ in seen]) == (trouble == "connecting")
     assert state["running"] and not state["pending"] and state["last_market"] == TICKER
     assert desk.view()["history"][0]["action"] == "Ran out of time. Nothing was sent."
+
+
+@pytest.mark.parametrize("left,leaves", [((.1, .05), True), ((.1, 0), False)])
+def test_the_clock_is_read_again_after_connecting(desk, monkeypatch, left, leaves):
+    """A real connection on this machine. The time can run out between the first check and the first byte."""
+    got = []
+
+    class Server(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(201)
+            self.end_headers()
+            self.wfile.write(b'{"order_id": "A1"}')
+
+        def log_message(self, *args):
+            pass
+    kalshi(desk, lambda path: None)
+    desk.client.http = httpx.Client(timeout=3, trust_env=False)
+    times, order = iter(left), dict(ticker=TICKER, time_in_force="immediate_or_cancel")
+    with HTTPServer(("127.0.0.1", 0), Server) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr("apex_live.exchange.ORIGIN", f"http://127.0.0.1:{server.server_port}")
+        with within(lambda: next(times)):
+            if leaves:
+                assert desk.client.submit(order) == {"order_id": "A1"}
+            else:
+                with pytest.raises(Expired):
+                    desk.client.submit(order)
+        # Without a deadline nothing is checked, as for every other recipe.
+        assert desk.client.submit(order) and len(got) == 1 + leaves
+        server.shutdown()
 
 
 def test_an_order_that_left_in_time_keeps_the_full_time_for_its_answer(desk):
@@ -319,7 +357,6 @@ def test_an_order_without_an_answer_stays_pending_because_it_may_be_filled(desk)
 
 
 def test_other_recipes_and_other_threads_have_no_deadline(desk):
-    from threading import Thread
     seen = kalshi(desk, lambda path: None)
     with within(lambda: 0):
         with pytest.raises(Expired):
