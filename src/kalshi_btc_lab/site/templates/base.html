@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-look="{{ look }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="{{ look }}">
+<meta name="robots" content="noindex, nofollow">
+<title>{% block title %}Apex Odds Paper{% endblock %}</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="preload" href="{{ asset('archivo.woff2') }}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{ asset('site.css') }}">
+<script src="{{ asset('site.js') }}" defer></script>
+<script src="{{ asset('game.js') }}" defer></script>
+{% block head %}{% endblock %}
+</head>
+<body data-token="{{ csrf }}" data-refresh="{% block refresh %}0{% endblock %}" class="{% block shape %}{% endblock %}">
+{% block page %}
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <a class="brand" href="/"><img src="/static/apex-mark.webp" alt="" width="28" height="28"><span>Apex Odds <b>Paper</b></span></a>
+  <nav class="tabs" aria-label="Pages">
+    {% for key, address, label in nav %}<a href="{{ address }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  <form class="look" method="post" action="/look">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="back" value="{{ request.full_path.rstrip('?') }}">
+    <button class="quiet" name="look" value="{{ 'light' if look == 'dark' else 'dark' }}">{{ 'Light' if look == 'dark' else 'Dark' }}<span class="sr"> look</span></button>
+  </form>
+</header>
+<p id="problem" class="problem" role="status" hidden></p>
+<main id="main">
+{% block main %}{% endblock %}
+</main>
+{% endblock %}
+</body>
+</html>

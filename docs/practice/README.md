@@ -12,7 +12,7 @@ Practice records what the market showed and simulates what a rule could have don
 | Make a first measurement | [Depth study](first-study.md). Change one quote's size and reconcile both outcomes. |
 | Check an independent researcher's prediction | [Round-limit study](agent-study.md). Reproduce seven caps and a follow-up cent test. The original stress prediction failed. |
 | Record fresh observations over time | [Connected instance](launch.md#collecting-new-evidence). Use separate authorized data access and storage. REST and WebSocket coverage differ. |
-| Back the leader with five minutes left | [Five-Minute Favorites](dashboard.md#five-minute-favorites--favorites). Compare 20 paper wallets on recorded and new games. Read [the method](../../PAPER_RESEARCH.md#five-minute-favorites) first. |
+| Back the leader with five minutes left | [Five-Minute Favorites](dashboard.md#five-minute-favorites). Compare 20 paper wallets on recorded and new games. Read [the method](../../PAPER_RESEARCH.md#five-minute-favorites) first. |
 | Navigate all nine main views | [Dashboard](dashboard.md). See what runs continuously, what needs a plan and what each number means. |
 | Explain a five-second pause | [Quote coverage](quote-coverage.md). Follow a game change and read each reason a round missed the initial screen. |
 | Understand the rules under test | [Recipes](recipes.md). Look up 37 catalog keys, entry and exit rules, fill assumptions, timing, fees and accounting. |

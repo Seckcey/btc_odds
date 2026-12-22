@@ -136,6 +136,7 @@ def test_other_services_see_only_the_report_folder_read_only(name):
     everything = (ROOT / name).read_text(encoding="utf-8")
     assert "/favorites/report:/data/favorites:ro" in service(name, "collector")
     assert "/favorites/report:/input/favorites:ro" in service(name, "analysts")
-    assert len(re.findall(r"^      - .*/favorites", everything, re.M)) == 3
-    for other in ("discovery", "lab", "maker", "comparisons", "quiet"):
+    assert "/favorites/report:/data/favorites:ro" in service(name, "site")
+    assert len(re.findall(r"^      - .*/favorites", everything, re.M)) == 4
+    for other in ("recipe-tests", "discovery", "lab", "maker", "comparisons", "quiet"):
         assert "favorites" not in service(name, other)

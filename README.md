@@ -1,6 +1,8 @@
-# Apex Odds · Bitcoin in 15-minute rounds
+# Apex Odds · Bitcoin in 15-minute games
 
-The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules with pretend money. **Current round** shows how the main last-minute check is doing. **Practice recipes** tracks new tests as prices arrive. **Past results** shows what might have happened using recorded prices. **More details** shows prices, rules and connection checks.
+Apex Odds Paper collects Kalshi `KXBTC15M` prices and tries out rules with pretend money. It has five pages. **My tests** runs your own recipes. **Compare** shows which recipes did best. **Games** explains games with bad prices. **Research** looks for a better mix by itself. **Settings** holds the analyst switches and the system check. [How to use every page](docs/practice/dashboard.md).
+
+![My tests, with invented prices](docs/practice/images/my-tests.png)
 
 [Apex Live](apex_live/README.md) is a separate, optional app for real orders with a live round tile, up to four individually budgeted recipes and a shared round limit. It starts disconnected and stopped on first use. The practice dashboard has no access to its account key, funds or order controls. No practice result can automatically switch on real trading.
 
@@ -8,50 +10,52 @@ The practice dashboard collects Kalshi `KXBTC15M` prices and tries out rules wit
 
 **[Practice handbook for owners and research agents](docs/practice/README.md)** · [Practice to-do list](docs/practice/TODO.md)
 
-1. [Launch a private seven-service copy from GitHub](docs/practice/launch.md). The offline rehearsal uses generated credentials and synthetic data. Keep every project, image, container, port and data folder separate.
-2. [Learn each dashboard page](docs/practice/dashboard.md), [explain a round that failed the five-second check](docs/practice/quote-coverage.md), [look up the 37 recipes and contract sizes](docs/practice/recipes.md) and [check how a Fair test works](docs/practice/interfaces.md#fair-test-requests).
+1. [Launch a private nine-service copy from GitHub](docs/practice/launch.md). The offline rehearsal uses generated credentials and synthetic data. Keep every project, image, container, port and data folder separate.
+2. [Learn each page](docs/practice/dashboard.md), [explain a round that failed the five-second check](docs/practice/quote-coverage.md), [look up the 37 recipes and contract sizes](docs/practice/recipes.md) and [check how a Fair test works](docs/practice/interfaces.md#fair-test-requests).
 3. [Reproduce a depth experiment](docs/practice/first-study.md) and [a second researcher's round-limit study](docs/practice/agent-study.md). Then [plan a new study and prepare evidence for human review](docs/practice/research.md).
 4. [Configure an independent data source](docs/practice/launch.md#collecting-new-evidence) only when ready for ongoing collection. [Hosted analysts](docs/practice/analysts.md) are optional and can incur API charges. The statistical worker needs no AI account.
 
 The repository also contains a separate real-money application. The independent Practice procedure exports just the files needed for Practice. Never copy a running installation's credentials or private data.
 
-## Current Bitcoin round
+## The current game
 
-The **Kalshi · Bitcoin 15m** tile is at the top of **Current round** and below the account table on **Practice recipes**. **Pop out** opens the same tile in its own resizable, signed-in window. It can stay open when you leave the dashboard. The standalone page is `/round`.
+**My tests** opens with the game being played. The chart shows the Bitcoin index (BRTI) since the game opened, and a gold line marks the price to beat. Up and Down show what one contract costs right now. **Pop out** opens it in its own window at `/round`.
 
-The countdown follows the market close time. The chart shows the Bitcoin index (BRTI) since this round opened. The dashed gold line marks the price to beat. The dollar gap compares the latest index price with that line. The 60-second average is a separate rolling figure. Up and Down show the current asking prices in cents per contract. These are read-only quotes.
+While visible, the page asks for new prices once a second. If no good price arrives for 5 seconds, it says so and clears the old ones. It never places an order.
 
-While visible, the tile requests `GET /api/current-round` once a second. It reads the collector’s in-memory feed, using `since_ms` to include recent updates and late prices after the initial history. Missing seconds break the chart line. The tile clears old quotes and switches to the next market automatically. It never places an order.
+## Test a recipe
+
+**Test a recipe** plays one to four recipes with pretend money and the same buying rules as a Live slot. Up to three tests run at once, beside everything else. [How to start one](docs/practice/dashboard.md#test-a-recipe--testsnew).
 
 ## Automatic paper research
 
-Open **Research** on the signed-in practice dashboard (`/#research`). The networkless worker runs with the browser closed. It screens recording quality, searches portfolios, fixes a challenger and compares it with a fixed seven-contract settlement recipe and idle cash. No setup or manual Fair Test slot is required. The first briefing can show a backlog while the service reads old rounds. An em dash means unknown. A weak or incomplete study can end without any demonstrated advantage.
+Open **Research** (`/research`). The networkless worker runs with the browser closed. It screens recording quality, searches portfolios, fixes a challenger and compares it with a fixed seven-contract settlement recipe and idle cash. No setup or manual Fair Test slot is required. The first briefing can show a backlog while the service reads old rounds. An em dash means unknown. A weak or incomplete study can end without any demonstrated advantage.
 
 These are local statistical tests with no AI API charges. There is no real account connection or automatic promotion. See the [research protocol and operations guide](PAPER_RESEARCH.md) for execution assumptions, timing, cash scenarios, limits and recovery.
 
-Open **Settings** (`/#settings`) to turn each of the six hosted analysts on or off, or pause all calls while keeping those choices. **Research → Analysts** shares the same saved switches and includes morning briefings, comparisons and idea reviews. A new, unconfigured installation begins with no analysts selected. A returning installation reads its saved controls. The optional worker requires its own credentials, prices and budget. A switch shows the owner's choice. The latest result shows whether a provider actually answered. Analysts cannot change a figure, a verdict, a study or an order. See [controls and troubleshooting](docs/practice/analysts.md) and [the scheduling specification](PAPER_RESEARCH.md#optional-analysts).
+Open **Settings** (`/settings`) to turn each of the six hosted analysts on or off, or pause all calls while keeping those choices. **Research** shows their morning comments, comparisons and idea reviews. A new, unconfigured installation begins with no analysts selected. A returning installation reads its saved controls. The optional worker requires its own credentials, prices and budget. A switch shows the owner's choice. The latest result shows whether a provider actually answered. Analysts cannot change a figure, a verdict, a study or an order. See [controls and troubleshooting](docs/practice/analysts.md) and [the scheduling specification](PAPER_RESEARCH.md#optional-analysts).
 
 ## Five-Minute Favorites
 
-Open **Five-minute favorites** (`/#favorites`) to see whether it pays to back the leader five minutes before a game closes. Twenty separate $100 paper wallets combine a minimum gap between Bitcoin and the price to beat ($150, $200, $250 or $300) with a share of available cash per game (5, 10, 25, 50 or 100 percent). Winnings compound. No wallet is topped up.
+Open **Compare → Five-minute favorites** (`/compare/favorites`) to see whether it pays to back the leader five minutes before a game closes. Twenty separate $100 paper wallets combine a minimum gap between Bitcoin and the price to beat ($150, $200, $250 or $300) with a share of available cash per game (5, 10, 25, 50 or 100 percent). Winnings compound. No wallet is topped up.
 
-- **Forward test** starts by itself with the first full game after deployment. **History replay** works through every recorded game from before that point. Each has its own wallets and page view. Never add their results together.
+- **New games** starts by itself with the first full game after deployment. **Older recorded games** works through every recorded game from before that point. Each has its own wallets and page view. Never add their results together.
 - Sort all 20 combinations by any figure, compare returns by gap and share of cash, and open one to see its games. The page shows which combinations are ahead in both experiments after at least 30 settled games in each.
 - The coverage panel counts every quarter hour, including games without a reliable price, signal or market record. Lost games never count as a win, a loss or $0.
 - **Budget too small** means the wallet’s share could not buy one contract. **Bankrupt** means no cash and nothing left to settle. A balance under $1 can still buy a cheaper contract.
-- **Copy evidence pack** prepares the figures for any AI analyst. It sends nothing and costs nothing.
+- **Download the evidence** prepares the figures for any AI analyst. It sends nothing and costs nothing.
 
 The networkless `favorites` service never touches the 37 accounts, Fair tests or the automatic study. Paper fills can be better than real ones. See the [rules and limits](src/kalshi_btc_lab/favorites/README.md) and the [upgrade and rollback steps](deploy/proxmox-vm/README.md#add-five-minute-favorites).
 
 ## Fair tests and shared practice wallet
 
-Open **Practice recipes** to sort the existing accounts by recent dollars, total profit, drop, fees per completed trade, activity or name. The time filters use market closes through the last 15-minute boundary. The new column covers the selected period. The other columns still show lifetime results. A short history can look better than a longer one.
+Open **Compare** to rank the 37 always-on accounts by money made after fees over a day, a week or since they started. Only games that every ranked recipe could see count.
 
-1. Open **Fair tests → New test**. Type the practice amount you want to test once. Each of the 37 solo copies starts with that much. Each keeps its own gains, losses and remaining cash.
+1. Open **Compare → Fair test → Start a Fair test**. Type the pretend money once. Each of the 37 solo copies starts with that much. Each keeps its own gains, losses and remaining cash.
 2. Set a common order size, choose a duration and pick a current recipe and challenger. The question is whether the challenger earns more after fees across mutually observed new rounds. Matching rules may give identical results. A one-day test ranks recipes without a challenge verdict. For a verdict, complete the full planned test of at least 7 days with at least 50 purchases per recipe on shared clean rounds and known results for both recipes in at least 90% of rounds.
-3. Choose one to four slots. Type their allocations or use **Split budget evenly**. Pick a size per slot. These slots share one budget. Unassigned money stays unused. The optional round limit includes earlier purchases even if sold. Before buying, a slot checks that the order fits with fees and a rounding allowance of $0.01 plus $0.0001 per contract for split fills. Only actual purchase costs count against later orders.
-4. Select **Start a practice test**. The new tests begin at the next 15-minute boundary with at least ten seconds to prepare. They continue while the browser is closed. You can finish early after a round or cancel a scheduled run. Tests ended early keep their history and receive no challenge verdict. Wait for settlement before starting another run. An unconfirmed result after 24 hours is recorded as unknown. Previous runs remain in **Saved tests**.
-5. Check **All recipes**, **Shared wallet** and **Compare two**. Select a recipe name to see its round history. Known skips count as zero. Missing prices and pending results stay out of head-to-head comparisons. Actual simulated debits remain in the account, including debits on interrupted rounds. The time filter applies to the table. For saved tests, windows end at the last reported round. In the original recipe rankings, a no-trade zero requires clean observations for at least 90% of that window. Other panels use the full run.
+3. Choose one to four slots. The form splits the money evenly, and you can change each share. Pick a size per slot. These slots share one budget. Unassigned money stays unused. The optional round limit includes earlier purchases even if sold. Before buying, a slot checks that the order fits with fees and a rounding allowance of $0.01 plus $0.0001 per contract for split fills. Only actual purchase costs count against later orders.
+4. Select **Start the Fair test**. The new tests begin at the next 15-minute boundary with at least ten seconds to prepare. They continue while the browser is closed. You can finish early after a round or cancel a scheduled run. Tests ended early keep their history and receive no challenge verdict. Wait for settlement before starting another run. An unconfirmed result after 24 hours is recorded as unknown. Earlier runs stay under **Saved tests**.
+5. The answer is at the top, then your shared setup, then **How every recipe did in this test**. Select a recipe name to see its games. Known skips count as zero. Missing prices and pending results stay out of head-to-head comparisons. Actual simulated debits remain in the account, including debits on interrupted rounds. The time filter applies to the table. For saved tests, windows end at the last reported round. In the original recipe rankings, a no-trade zero requires clean observations for at least 90% of that window. Other panels use the full run.
 6. In **Check a real trade**, select a matching slot and round. Enter the real result after fees, or select no purchase. This calculation stays in the browser. Never enter account credentials. No settings or orders travel between the two apps.
 
 The networkless lab estimates a 1.25-second entry check and a quarter-second immediate-or-cancel order. It reuses the practice full-size eligibility screen, prices the configured size, accounts for partial fills and delays settlement. The slower and half-depth simulations are marked separately. Orders check in slot order and compete for the round limit. A confirmed purchase blocks the opposite side for the round. The model cannot know the actual exchange latency, placement in line, or effects of other participants.
@@ -60,7 +64,7 @@ The networkless lab estimates a 1.25-second entry check and a quarter-second imm
 
 ## Fee test
 
-Open **Fee test** from the practice dashboard (`/#maker-test`). It updates every five seconds while visible. The first full round after setup starts the test. Nothing needs to be switched on. A recipe can go several rounds without trying to buy.
+Open **Compare → Buy now or wait** (`/compare/wait`). It updates every five seconds while visible. The first full round after setup starts the test. Nothing needs to be switched on. A recipe can go several rounds without trying to buy.
 
 For each new buying signal, the test compares two ways to buy the same side and hold it until the official result. It uses seven contracts for **Wait for the result** and three for the lower-price version. It uses the first saved buy attempt from each of these practice recipes per round, including orders that failed to buy. The two recipes can both signal in the same round. The comparisons have no shared cash, no real orders and no effect on the existing 37 accounts.
 

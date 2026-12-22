@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Game ending {{ close|full }} · Apex Odds Paper{% endblock %}
+{% block main %}
+<p class="back"><a href="/games">Games</a></p>
+<h1>{{ close|day }}, {{ opened|time }} to {{ close|time }}</h1>
+{% if not over %}<p class="lead">This game is not over yet.</p>
+{% elif failed %}<p class="lead">This game failed.</p><p>{{ failed.why }} Studies leave it out.</p>
+<details><summary>What each price reader saw</summary><ul>{% for note in failed.notes %}<li>{{ note }}</li>{% endfor %}</ul></details>
+{% elif checked %}<p class="lead">This game had clean prices.</p>
+{% else %}<p>Price checks cover the last 96 games, so there is no check for this one.</p>{% endif %}
+<h2>What your tests did</h2>
+{% for t in played %}
+<section class="card"><h3><a href="/tests/{{ t.id }}">{{ t.title }}</a> <span class="soft">started {{ t.start|day }}</span></h3>
+{% for line in t.lines %}<p>{% if t.lines|length > 1 %}<b>{{ line.name }}.</b> {% endif %}{{ line.text }}</p>{% endfor %}{% if t.issue %}<p class="soft">{{ t.issue }}</p>{% endif %}</section>
+{% else %}<p>None of your recipe tests played this game.</p>{% endfor %}
+<p class="soft">Kalshi calls this game {{ ticker }}.</p>
+{% endblock %}

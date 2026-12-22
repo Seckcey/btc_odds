@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Test a recipe · Apex Odds Paper{% endblock %}
+{% block main %}
+<h1>Test a recipe</h1>
+<p class="intro">It plays with pretend money and follows the same buying rules as Live. A contract is a ticket that pays $1 if you're right.</p>
+{% if not online %}<p class="alert">Recipe tests are not reporting right now, so a new test cannot start yet. Try again in a minute.</p>{% elif full %}<p class="alert">Three tests are already running. Stop one, or wait for one to finish.</p>{% endif %}
+{% if copied %}<p class="note">These are the settings from that test. Change anything you like.</p>{% endif %}
+<form id="new-test" data-id="{{ key }}" novalidate>
+  {% for s in slots %}
+  <fieldset class="slot" data-slot="{{ loop.index }}"{% if loop.index > amount %} hidden disabled{% endif %}>
+    <legend>{{ 'Your recipe' if amount == 1 and loop.index == 1 else 'Slot ' ~ loop.index }}</legend>
+    <div class="fields">
+      <div class="wide"><label for="key{{ loop.index }}">Recipe</label>{{ bits.recipes(groups, s.key, 'key' ~ loop.index) }}</div>
+      <div><label for="cash{{ loop.index }}">Pretend money ($)</label><input id="cash{{ loop.index }}" name="cash" inputmode="decimal" autocomplete="off" value="{{ s.cash }}"></div>
+      <div><label for="size{{ loop.index }}">Contracts per buy</label><input id="size{{ loop.index }}" name="size" inputmode="numeric" autocomplete="off" value="{{ s.size }}"></div>
+    </div>
+    <p class="soft" data-rule="{{ loop.index }}">{{ s.key|rule }}</p>
+  </fieldset>
+  {% endfor %}
+  <p class="buttons"><button type="button" class="quiet" id="add-slot"{% if amount == 4 %} hidden{% endif %}>Add another recipe</button><button type="button" class="quiet" id="drop-slot"{% if amount == 1 %} hidden{% endif %}>Remove the last one</button></p>
+  <p class="soft" id="sharing"{% if amount == 1 %} hidden{% endif %}>Each slot has its own money. All slots share the game limit, and they only ever buy one side per game.</p>
+  <div class="fields">
+    <div><label for="cap">Spending limit per game ($)</label><input id="cap" name="cap" inputmode="decimal" autocomplete="off" value="{{ cap or '' }}" aria-describedby="cap-help"><small id="cap-help">Leave it empty for no limit.</small></div>
+    <div><label for="days">Run for</label><select id="days" name="days">{% for n in (1, 7, 30) %}<option value="{{ n }}"{% if n == days %} selected{% endif %}>{{ n|count('day') }}</option>{% endfor %}</select></div>
+  </div>
+  <div class="preview" id="preview" aria-live="polite">
+    {% for p in preview.slots %}<div><h2>{{ 'Slot ' ~ p.slot ~ '. ' if preview.slots|length > 1 }}{{ p.title }}</h2><p>{{ p.lead }} <b{% if p.skip %} class="lost"{% endif %}>{{ p.outcome }}</b></p><p class="soft">{{ p.cushion }}</p></div>{% endfor %}
+    {% if preview.together %}<p>{{ preview.together }}</p>{% endif %}
+  </div>
+  <p id="wrong" class="alert" role="alert" hidden></p>
+  <p class="buttons"><button class="act" id="start"{% if not online or full %} disabled{% endif %}>Start the test</button><a class="link" href="/">Cancel</a></p>
+</form>
+<details><summary>When does it skip a game?</summary>
+  <p>It sends one buy order per game at most. It skips when no price fits, when the cost and fees don't fit its money or the game limit, when prices start more than 5 seconds late or go missing, and when Kalshi's fee is unusual.</p>
+  {% if usable %}<p>{{ usable.counted }} of the last {{ usable.games }} games had clean prices from start to end.</p>{% endif %}
+</details>
+<details><summary>How are pretend buys different from real ones?</summary>{% include 'pretend.html' %}</details>
+{% endblock %}

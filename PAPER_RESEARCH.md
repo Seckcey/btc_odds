@@ -52,7 +52,7 @@ The [design, ledger and limits](src/kalshi_btc_lab/favorites/README.md) are docu
 
 ## Optional analysts
 
-The signed-in owner can select each analyst in **Settings** (`/#settings`) or **Research → Analysts**. The two views use the same saved choices. **Pause all calls** preserves the individual selections. A new, unconfigured installation has no individual analysts selected. Returning installations preserve the control log. The owner views require sign-in. The statistical worker runs independently and never consumes analyst output.
+The signed-in owner can select each analyst in **Settings** (`/settings`). **Pause all calls** preserves the individual selections. A new, unconfigured installation has no individual analysts selected. Returning installations preserve the control log. The owner views require sign-in. The statistical worker runs independently and never consumes analyst output.
 
 ### What leaves the machine
 

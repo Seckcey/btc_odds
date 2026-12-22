@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}My tests · Apex Odds Paper{% endblock %}
+{% block refresh %}3{% endblock %}
+{% block main %}
+<h1 class="sr">My tests</h1>
+{% call bits.board(game) %}<a class="link pop" href="/round" data-pop>Pop out</a>{% endcall %}
+<div class="head"><h2>Your tests</h2>{% if running or done %}<a class="act" href="/tests/new">Test a recipe</a>{% endif %}</div>
+<div id="tests" data-live>
+{% if not online %}<p class="alert">Recipe tests are not reporting right now. Your tests are saved, and they pick up where they left off.</p>{% endif %}
+{% for t in running %}
+<article class="test">
+  <div class="row"><h3><a href="/tests/{{ t.id }}">{{ t.title }}</a></h3>{{ bits.net(t.net) }}</div>
+  {% if t.slots|length == 1 %}
+  {% if t.slots[0].sentence %}<p>{{ t.slots[0].sentence }}</p>{% endif %}
+  {% else %}
+  <ul class="slots">{% for s in t.slots %}<li><b>Slot {{ loop.index }}, {{ s.name }}.</b> {{ s.sentence or '' }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p class="soft">{% if t.state != 'running' %}{{ t.label }}. {% endif %}{% if t.left is none %}Money left unknown until the wallet opens. It started with {{ t.start|money }}{% else %}{{ t.left|money }} left from {{ t.start|money }}{% endif %}{% if t.waiting %}, and {{ t.waiting|money }} is in a trade{% endif %}. {{ t.trades|count('finished trade') }} in {{ t.games|count('game') }}. {% if t.state in ('running', 'scheduled') %}Runs until {{ t.end|full }}.{% endif %}</p>
+</article>
+{% endfor %}
+{% if fair %}
+<article class="test">
+  <div class="row"><h3><a href="/compare/fair?run={{ fair.id }}">Fair test, {{ fair.plan.challenger|played }} against {{ fair.plan.baseline|played }}</a></h3>{{ bits.net(fair.net) }}</div>
+  <p>{% if not fair.online %}The Fair test stopped reporting. These are its last saved numbers.{% elif fair.stopping %}Stopping early. Open trades still finish.{% else %}Running until {{ fair.plan.end|full }}.{% endif %}</p>
+  <p class="soft">Your shared setup, {{ fair.rounds|count('game') }} so far.{% if fair.locked %} Another {{ fair.locked|money }} was spent on trades whose results never arrived.{% endif %}</p>
+</article>
+{% endif %}
+{% if not running and not fair %}
+<div class="empty big">
+  <p class="lead">{{ 'Nothing is running.' if done else 'Try a recipe with pretend money.' }}</p>
+  <p>A recipe is a set of rules for when to buy and sell. A contract is a ticket that pays $1 if you're right. Pick a recipe, and it plays every 15-minute Bitcoin game for you.</p>
+  <p><a class="act" href="/tests/new">Test a recipe</a></p>
+</div>
+{% endif %}
+{% if done %}
+<h2>Finished</h2>
+{% for t in done %}
+<article class="test">
+  <div class="row"><h3><a href="/tests/{{ t.id }}">{{ t.title }}</a></h3>{{ bits.net(t.net) }}</div>
+  <p class="soft">{{ t.label }} {{ t.end|day }} after {{ t.games|count('game') }} and {{ t.trades|count('trade') }}. <a href="/tests/new?from={{ t.id }}">Run again<span class="sr"> with {{ t.title }}</span></a></p>
+</article>
+{% endfor %}
+{% endif %}
+</div>
+{% endblock %}

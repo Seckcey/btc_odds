@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+# Looks after the Paper containers on the server. Apex Live reads prices from the recorder, and each study must stay on
+# the image it started with, so the commands here refuse to restart either by accident. Nothing here builds or downloads.
+set -euo pipefail
+
+BASE_DIR="${KALSHI_LAB_HOME:-/srv/kalshi-btc-lab}"
+APP_DIR="${BASE_DIR}/app"
+DATA_DIR="${BASE_DIR}/data"
+SECRETS_DIR="${BASE_DIR}/secrets"
+KEYS_DIR="${BASE_DIR}/keys"
+CADDY_DIR="${BASE_DIR}/caddy"
+SETUP_DIR="${APP_DIR}/deploy/proxmox-vm"
+# Optional. Pins exact image versions, such as the analysts', over the ones in the shared file.
+IMAGES_FILE="${BASE_DIR}/images.yaml"
+SITE_IMAGE="kalshi-btc-lab:site-1"
+
+fail() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+DOCKER=(docker)
+if [ "$(id -u)" -ne 0 ] && ! docker info >/dev/null 2>&1; then
+  DOCKER=(sudo docker)
+fi
+
+compose() {
+  local files=(-f "${SETUP_DIR}/compose.public.yaml")
+  if [ -f "${IMAGES_FILE}" ]; then
+    files+=(-f "${IMAGES_FILE}")
+  fi
+  "${DOCKER[@]}" compose -p kalshi-btc-lab-public --profile analysts "${files[@]}" "$@"
+}
+
+up() {
+  compose up -d --no-deps --no-build --pull never "$@"
+}
+
+LIVE_STOPPED="no"
+ARGS=()
+for arg in "$@"; do
+  if [ "${arg}" = "--live-is-stopped" ]; then
+    LIVE_STOPPED="yes"
+  else
+    ARGS+=("${arg}")
+  fi
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
+needs_live_stopped() {
+  if [ "${LIVE_STOPPED}" != "yes" ]; then
+    fail "This touches the price recorder, and Apex Live buys from its prices. Stop Live first, then add --live-is-stopped."
+  fi
+}
+
+# Asks Compose which image the analysts would really run, because a file that mentions them may not name one.
+check_analysts_image() {
+  local pinned="" shared=""
+  if [ -f "${IMAGES_FILE}" ]; then
+    pinned="$(compose config --images analysts)" || fail "Compose could not read ${IMAGES_FILE}. Nothing was started."
+    shared="$("${DOCKER[@]}" compose -p kalshi-btc-lab-public --profile analysts -f "${SETUP_DIR}/compose.public.yaml" config --images analysts)" \
+      || fail "Compose could not read the shared file. Nothing was started."
+  fi
+  if [ -z "${pinned}" ] || [ "${pinned}" = "${shared}" ]; then
+    fail "The analysts have no pinned image in ${IMAGES_FILE}, so this could bring back an old version."
+  fi
+  echo "Analysts image: ${pinned}"
+}
+
+# Every name is checked before anything starts or stops.
+check_services() {
+  local action="$1"
+  shift
+  if [ "$#" -eq 0 ]; then
+    fail "Name what to ${action}: site, recipe-tests, analysts, caddy or collector."
+  fi
+  local name
+  for name in "$@"; do
+    case "${name}" in
+      site|recipe-tests|caddy) ;;
+      analysts)
+        if [ "${action}" != "stop" ]; then
+          check_analysts_image
+        fi
+        ;;
+      collector) needs_live_stopped ;;
+      quiet|comparisons|maker|lab|favorites|discovery)
+        fail "${name} runs a study. Restarting it here could move it to another version and end that study. See docs/practice/operations.md."
+        ;;
+      *) fail "There is no service called '${name}'." ;;
+    esac
+  done
+}
+
+# Replace some settings in private files. All new files are complete before any takes an old one's place, and if one
+# cannot, the files already switched go back. Usage: save_settings FILE... with NAME=value lines on standard input, so no
+# value shows in the process list. A line that starts with "2:" is only for the second file, and so on.
+save_settings() {
+  local writer=(python3)
+  local file
+  for file in "$@"; do
+    if [ ! -w "${file}" ] || [ ! -w "$(dirname "${file}")" ]; then
+      writer=(sudo python3)
+    fi
+  done
+  "${writer[@]}" -c '
+import os, pathlib, re, sys
+given = [re.match(r"(?:(\d):)?(.*)", line).groups() for line in sys.stdin.read().splitlines()]
+def private(path, text, like):
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        out.write(text)
+        out.flush()
+        os.fsync(out.fileno())
+    if os.geteuid() == 0:
+        os.chown(path, like.st_uid, like.st_gid)
+paths = [pathlib.Path(name) for name in sys.argv[1:]]
+drafts, backups, switched = [], [], []
+try:
+    for i, path in enumerate(paths, 1):
+        new = [line for only, line in given if only in (None, str(i))]
+        names = tuple(line.split("=", 1)[0] + "=" for line in new)
+        old = path.read_text()
+        drafts.append(path.with_name(path.name + ".new"))
+        backups.append(path.with_name(path.name + ".old"))
+        private(drafts[-1], "\n".join([line for line in old.splitlines() if not line.startswith(names)] + new) + "\n", path.stat())
+        private(backups[-1], old, path.stat())
+    for draft, backup, path in zip(drafts, backups, paths):
+        os.replace(draft, path)
+        switched.append((backup, path))
+except OSError as problem:
+    for backup, path in switched:
+        os.replace(backup, path)
+    sys.exit(f"ERROR: The settings could not be saved, so the old ones are back. {problem}")
+finally:
+    for leftover in drafts + backups:
+        leftover.unlink(missing_ok=True)
+' "$@"
+}
+
+# Kalshi sends order books only after it accepts the key, and only the signed-in feed writes this file.
+prices_arrive() {
+  compose exec -T collector python -c '
+import pathlib, sys, time
+began = time.time()
+while time.time() - began < 90:
+    for day in sorted(pathlib.Path("/data/raw").glob("date=*"))[-2:]:
+        for book in day.glob("market=*/orderbook_ws.jsonl"):
+            if book.stat().st_mtime > began + 2:
+                sys.exit(0)
+    time.sleep(1)
+sys.exit(1)
+'
+}
+
+# Only the key and its ID go back. A password changed since then stays. Both use the names set_kalshi_key defines.
+restore_pair() {
+  local pair
+  pair="$(printf 'KALSHI_API_KEY_ID=\nKALSHI_PRIVATE_KEY_PATH=\n' | ${sudo_cmd} awk -F= '/^KALSHI_(API_KEY_ID|PRIVATE_KEY_PATH)=/ { last[$1] = $0 } END { print last["KALSHI_API_KEY_ID"]; print last["KALSHI_PRIVATE_KEY_PATH"] }' - "${before}")" \
+    && printf '%s\n' "${pair}" | save_settings "${settings}" \
+    && ${sudo_cmd} rm -f "${before}"
+}
+
+# Puts the last working key and ID back, and says plainly whether that worked.
+put_key_back() {
+  trap '' HUP INT TERM
+  restore_pair || fail "The old key could not be put back. Do not start Live. Its settings are in ${before}. Free some disk space and run this command again."
+  if ! up --force-recreate --wait --wait-timeout 120 collector; then
+    fail "The new key was not kept. The old settings were put back, but THE RECORDER DOES NOT START. Do not start Live. Look at: kalshi-lab logs collector"
+  fi
+  if ! ${sudo_cmd} grep -qE '^KALSHI_API_KEY_ID=.' "${settings}"; then
+    fail "The new key was not kept, because no signed-in prices came with it. There was no earlier key, so the recorder runs WITHOUT signed-in prices. Do not start Live. Check the key, its ID, and that a game is open."
+  fi
+  if prices_arrive; then
+    fail "The new key was not kept, because no signed-in prices came with it. The old settings were put back and the recorder works. Check the key, its ID, and that a game is open."
+  fi
+  fail "The new key was not kept. The old settings were put back, but THE RECORDER IS STILL NOT GETTING signed-in prices. Do not start Live. Look at: kalshi-lab logs collector"
+}
+
+set_kalshi_key() {
+  local api_key_id="${1:-}"
+  local key_src="${2:-}"
+  local sudo_cmd=""
+  if [ "$(id -u)" -ne 0 ]; then
+    sudo_cmd="sudo"
+  fi
+  if [ -z "${api_key_id}" ]; then
+    read -r -p "Kalshi Read-Only API Key ID: " api_key_id
+  fi
+  if [ -z "${api_key_id}" ]; then
+    fail "API Key ID is required."
+  fi
+
+  local tmp_key
+  tmp_key="$(mktemp)"
+  chmod 600 "${tmp_key}"
+  # shellcheck disable=SC2064
+  trap "rm -f '${tmp_key}'" EXIT
+
+  if [ -n "${key_src}" ]; then
+    if [ ! -r "${key_src}" ]; then
+      fail "Cannot read key file: ${key_src}"
+    fi
+    cp "${key_src}" "${tmp_key}"
+  else
+    echo "Paste your Kalshi Private Key PEM block now (starts with -----BEGIN ...----- and ends with -----END ...-----):"
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      printf '%s\n' "${line}" >> "${tmp_key}"
+      case "${line}" in
+        *"-----END "*) break ;;
+      esac
+    done
+  fi
+
+  "${DOCKER[@]}" run --rm -i --pull never --network none --user 1000:1000 "${SITE_IMAGE}" \
+    python -c "import sys; from kalshi_btc_lab.collectors.ws_adapter import sign_ws_handshake; pem=sys.stdin.buffer.read(); sign_ws_handshake(api_key_id=sys.argv[1], private_key_pem=pem, ws_url='wss://external-api-ws.kalshi.com/trade-api/ws/v2'); print('Verified Kalshi key signature format OK')" "${api_key_id}" < "${tmp_key}"
+
+  # The new key gets its own file, so the working key and its ID stay a pair until the settings switch both at once.
+  local settings="${SECRETS_DIR}/runtime.env"
+  local before="${settings}.before-key"
+  local key_name
+  key_name="kalshi_readonly_$(date -u +%Y%m%d%H%M%S)_$$.pem"
+  ${sudo_cmd} mkdir -p "${KEYS_DIR}"
+  ${sudo_cmd} install -o 1000 -g 1000 -m 600 "${tmp_key}" "${KEYS_DIR}/${key_name}"
+  ${sudo_cmd} chown 1000:1000 "${KEYS_DIR}"
+  ${sudo_cmd} chmod 700 "${KEYS_DIR}"
+  if ${sudo_cmd} test -e "${before}"; then
+    echo "An earlier key change never finished. Its saved key goes back first."
+    restore_pair || fail "The earlier key could not be put back. Its settings are in ${before}."
+  fi
+  ${sudo_cmd} cp -p "${settings}" "${before}.new"
+  ${sudo_cmd} mv -f "${before}.new" "${before}"
+  trap put_key_back HUP INT TERM
+  # Only the recorder gets the key. The website refuses to start with one.
+  printf 'KALSHI_API_KEY_ID=%s\nKALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/%s\n' "${api_key_id}" "${key_name}" \
+    | save_settings "${settings}" || put_key_back
+  echo "Restarting the recorder and waiting for signed-in prices. This can take three minutes."
+  if ! up --force-recreate --wait --wait-timeout 120 collector || ! prices_arrive; then
+    put_key_back
+  fi
+  trap - HUP INT TERM
+  ${sudo_cmd} rm -f "${before}"
+  echo "Saved the key. Signed-in prices are arriving."
+  echo "The new key is ${KEYS_DIR}/${key_name}. You can delete the older key files in that folder."
+}
+
+new_secret() {
+  "${DOCKER[@]}" run --rm --pull never --network none --user 1000:1000 "${SITE_IMAGE}" python -m kalshi_btc_lab.cli generate-secret
+}
+
+reset_password() {
+  local file
+  for file in runtime.env site.env; do
+    if [ ! -f "${SECRETS_DIR}/${file}" ]; then
+      fail "${SECRETS_DIR}/${file} is missing. Nothing was changed."
+    fi
+  done
+  local curr_user new_user p1 p2 new_hash
+  curr_user="$(grep -E '^DASHBOARD_USERNAME=' "${SECRETS_DIR}/site.env" 2>/dev/null | head -n 1 | cut -d= -f2- || true)"
+  curr_user="${curr_user:-admin}"
+  read -r -p "New dashboard username [${curr_user}]: " new_user
+  new_user="${new_user:-${curr_user}}"
+  if ! [[ "${new_user}" =~ ^[A-Za-z0-9._@-]{1,64}$ ]]; then
+    fail "Use letters, numbers, dots, dashes, @ or underscores for the username."
+  fi
+  read -r -s -p "New dashboard password (min 12 chars): " p1
+  echo ""
+  if [ "${#p1}" -lt 12 ]; then
+    fail "Password must be at least 12 characters."
+  fi
+  read -r -s -p "Confirm new password: " p2
+  echo ""
+  if [ "${p1}" != "${p2}" ]; then
+    fail "Passwords do not match."
+  fi
+  new_hash="$(printf '%s\n' "${p1}" | "${DOCKER[@]}" run --rm -i --pull never --network none --user 1000:1000 "${SITE_IMAGE}" python -m kalshi_btc_lab.cli hash-password --stdin)"
+  unset p1 p2
+  case "${new_hash}" in
+    scrypt:*) ;;
+    *) fail "The password could not be prepared. Nothing was changed." ;;
+  esac
+  # New session secrets sign everyone out. Each file gets its own, so one never opens the other.
+  local site_mark old_mark
+  site_mark="$(new_secret)"
+  old_mark="$(new_secret)"
+  if [ "${#site_mark}" -lt 32 ] || [ "${#old_mark}" -lt 32 ]; then
+    fail "New session secrets could not be made. Nothing was changed."
+  fi
+  printf "DASHBOARD_USERNAME=%s\nDASHBOARD_PASSWORD_HASH='%s'\n1:DASHBOARD_SESSION_%s=%s\n2:DASHBOARD_SESSION_%s=%s\n" \
+    "${new_user}" "${new_hash}" SECRET "${old_mark}" SECRET "${site_mark}" \
+    | save_settings "${SECRETS_DIR}/runtime.env" "${SECRETS_DIR}/site.env"
+  up --force-recreate site
+  echo "Changed the sign-in for '${new_user}', signed everyone out and restarted the website."
+  echo "The recorder keeps the old sign-in until it restarts. Before you ever go back to the old pages, stop Live and run:"
+  echo "  kalshi-lab restart collector --live-is-stopped"
+}
+
+set_domain() {
+  local new_domain="${1:-}"
+  if ! [[ "${new_domain}" =~ ^[A-Za-z0-9.-]+$ ]]; then
+    fail "Usage: kalshi-lab set-domain <your.domain.com>"
+  fi
+  # Written in place, because the container keeps the file it opened.
+  cat "${SETUP_DIR}/Caddyfile.example" > "${CADDY_DIR}/Caddyfile"
+  printf 'KALSHI_PUBLIC_DOMAIN=%s\n' "${new_domain}" > "${SETUP_DIR}/.env"
+  chmod 600 "${SETUP_DIR}/.env"
+  up --force-recreate caddy
+  echo "Updated HTTPS domain to https://${new_domain}"
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: kalshi-lab <command>
+  status                    Show the containers and disk use
+  logs <service>            Follow one service's log
+  start <service>...        Start site, recipe-tests, analysts or caddy
+  stop <service>...         Stop them
+  restart <service>...      Start them again from their own image
+  reset-password            Change the dashboard sign-in and restart only the website
+  set-domain <host>         Use a real domain with Let's Encrypt HTTPS
+
+These touch the price recorder. Stop Apex Live first, then add --live-is-stopped:
+  start|stop|restart collector
+  set-kalshi-key            Give the recorder a read-only Kalshi key
+  replay                    Run the saved-game replay inside the recorder
+
+Study workers and updates are not handled here. See docs/practice/operations.md.
+USAGE
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "${cmd}" in
+  start)
+    check_services start "$@"
+    up "$@"
+    ;;
+  stop)
+    check_services stop "$@"
+    compose stop --timeout 90 "$@"
+    ;;
+  restart)
+    check_services restart "$@"
+    up --force-recreate "$@"
+    ;;
+  status)
+    compose ps
+    echo ""
+    du -sh "${DATA_DIR}/raw" "${DATA_DIR}/state" "${DATA_DIR}/parquet" "${DATA_DIR}/recipe-tests" 2>/dev/null || true
+    ;;
+  logs)
+    if [ "$#" -eq 0 ]; then
+      set -- site
+    fi
+    compose logs -f --tail=100 "$@"
+    ;;
+  replay)
+    needs_live_stopped
+    compose exec collector python -m kalshi_btc_lab.cli run-replay
+    ;;
+  set-domain)
+    set_domain "$@"
+    ;;
+  set-kalshi-key)
+    needs_live_stopped
+    set_kalshi_key "$@"
+    ;;
+  reset-password)
+    reset_password
+    ;;
+  update)
+    fail "Updates are not done here. This used to restart the recorder and every study at once. Follow the release steps in docs/practice/operations.md."
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

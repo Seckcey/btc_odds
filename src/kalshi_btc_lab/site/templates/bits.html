@@ -1,0 +1,42 @@
+{% macro board(game, watch=None) %}
+{# The numbers are here before any script runs. The script then keeps them moving. #}
+<section class="board" id="board" aria-label="The game being played" data-zone="{{ zone }}"{% if watch %} data-watch="{{ watch }}"{% endif %}>
+  <div class="board-top">
+    <strong class="clock" id="clock">{{ 'Game on' if game.market else 'No game' }}</strong>
+    <span class="soft" id="ends">{% if game.market %}Game ends {{ game.ends }}{% elif game.online %}Waiting for the next game{% else %}Prices are not coming in{% endif %}</span>
+    {{ caller() if caller }}
+  </div>
+  <div class="chart" id="chart"></div>
+  <div class="costs">
+    <span>Up costs <b class="up" id="up">{{ words.cents(game.quote.yes / 100) if game.quote and game.quote.yes is not none else '–' }}</b></span>
+    <span>Down costs <b class="down" id="down">{{ words.cents(game.quote.no / 100) if game.quote and game.quote.no is not none else '–' }}</b></span>
+    <span class="soft" id="note">Each contract pays $1 if it's right.</span>
+  </div>
+</section>
+{% endmacro %}
+
+{% macro net(value) %}<b class="net {{ value|tone }}">{{ value|result }}</b>{% endmacro %}
+
+{% macro sections(on) %}
+<nav class="sections" aria-label="Comparisons">
+  {% for key, address, label in (('all', '/compare', 'All recipes'), ('fair', '/compare/fair', 'Fair test'), ('favorites', '/compare/favorites', 'Five-minute favorites'), ('wait', '/compare/wait', 'Buy now or wait')) %}
+  <a href="{{ address }}"{% if on == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endmacro %}
+
+{% macro choose(name, options, chosen, address, extra='', fragment='') %}
+<div class="choose" role="group" aria-label="{{ name }}">
+  {% for key, label in options %}<a href="{{ address }}{{ '&' if '?' in address else '?' }}{{ extra }}{{ key }}{{ fragment }}"{% if key == chosen %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+</div>
+{% endmacro %}
+
+{% macro recipes(groups, chosen, id, name='key') %}
+<select id="{{ id }}" name="{{ name }}">
+  {% for title, keys in groups %}<optgroup label="{{ title }}">{% for key in keys %}<option value="{{ key }}"{% if key == chosen %} selected{% endif %}>{{ key|recipe }}</option>{% endfor %}</optgroup>{% endfor %}
+</select>
+{% endmacro %}
+
+{% macro missing(what, until='It will show up here by itself once it reports.') %}
+<div class="empty"><p><b>{{ what }}</b></p><p>{{ until }}</p></div>
+{% endmacro %}

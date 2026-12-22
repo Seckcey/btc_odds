@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}{{ name }} · Apex Odds Paper{% endblock %}
+{% block refresh %}30{% endblock %}
+{% block main %}
+<p class="back"><a href="/compare">Compare</a></p>
+<h1>{{ name }}</h1>
+<p class="intro">{{ rule }}</p>
+{% if not stress %}<p><a class="act" href="/tests/new?recipe={{ key }}">Test this recipe</a></p>{% endif %}
+<div id="recipe" data-live>
+{% if standing %}<h2>In games every recipe could see</h2>
+<table class="stack"><thead><tr><th scope="col">Time</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Trades</th><th scope="col" class="n">Games counted</th></tr></thead><tbody>
+{% for r in standing %}<tr><th scope="row">{{ r.label }}</th><td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Trades">{{ r.trades }}</td><td class="n" data-label="Games counted">{{ r.counted }} of {{ r.games }}</td></tr>{% endfor %}
+</tbody></table>{% endif %}
+{% if account %}
+<h2>Its practice account</h2>
+<dl class="facts">
+  <div><dt>After fees</dt><dd>{{ bits.net(account.net) }}</dd></div><div><dt>Money now</dt><dd>{{ account.cash|money }} <span class="soft">of {{ account.start|money }}</span></dd></div>
+  <div><dt>Trades</dt><dd>{{ account.trades }}</dd></div><div><dt>Won money</dt><dd>{{ account.wins }}</dd></div>
+  <div><dt>Fees</dt><dd>{{ account.fees|money }}</dd></div><div><dt>Worst drop</dt><dd>{{ account.drawdown|money }}</dd></div>
+</dl>
+<p class="soft">This counts every game since the account started, clean or not. As of {{ account.as_of|full }}.</p>
+{% if account.recent %}<h3>Last trades</h3><ol class="games">{% for t in account.recent %}<li><span class="when">{{ t.closed|full }}</span><p>Bought {{ t.size }} {{ t.side|side }}. {{ t.net|result }} after fees.</p></li>{% endfor %}</ol>{% endif %}
+{% else %}{{ bits.missing('Its practice account has not reported yet.') }}{% endif %}
+</div>
+{% endblock %}

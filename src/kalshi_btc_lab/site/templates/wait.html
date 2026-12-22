@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Buy now or wait · Apex Odds Paper{% endblock %}
+{% block refresh %}15{% endblock %}
+{% block main %}
+<h1>Is it better to buy now or wait?</h1>
+{{ bits.sections(section) }}
+<div id="wait" data-live>
+{% if not data %}{{ bits.missing('No results yet.') }}
+{% else %}
+{% if old %}<p class="alert">This stopped updating {{ data.as_of|ago }}. These are its last saved numbers.</p>{% endif %}
+<p class="lead">{{ headline or 'Too early to say' }}.</p>
+<p>Both sides see the same moment to buy. One buys right away. The other names a lower price and waits up to 10 seconds for a seller. Both keep what they bought until the result.</p>
+{% if total.compared %}
+<p class="soft">Based on {{ total.compared|count('buying moment') }} in {{ total.rounds|count('game') }}, after fees. {{ total.pending|count('is', 'are') }} still waiting for a result and {{ total.excluded|count('was', 'were') }} left out. A small sample can fool you.</p>
+{% endif %}
+{% for r in data.rows %}
+<section class="card"><div class="row"><h2>{{ r.key|recipe }}</h2><b>{% if not r.compared %}No results yet{% elif r.delta|float == 0 %}Even{% else %}{{ 'Waiting' if r.delta|float > 0 else 'Buying now' }} is {{ r.delta|string|replace('-', '')|money }} ahead{% endif %}</b></div>
+<table><thead><tr><th scope="col">{{ r.quantity|count('contract') }} each time</th><th scope="col" class="n">Buy now</th><th scope="col" class="n">Wait</th></tr></thead><tbody>
+<tr><th scope="row">After fees</th><td class="n">{{ bits.net(r.now.net) }}</td><td class="n">{{ bits.net(r.wait.net) }}</td></tr>
+<tr><th scope="row">Fees</th><td class="n">{{ r.now.fees|money }}</td><td class="n">{{ r.wait.fees|money }}</td></tr>
+<tr><th scope="row">Bought something</th><td class="n">{{ r.now.filled }} of {{ r.compared }}</td><td class="n">{{ r.wait.filled }} of {{ r.compared }}</td></tr>
+</tbody></table>
+<p>By not buying, waiting missed {{ r.missed_wins|count('winner') }} and avoided {{ r.avoided_losses|count('loss', 'losses') }}.</p>
+{% set parts = (r.sensitivity or {}) %}
+{% if parts and parts['3_visible'] and parts['3_visible'].compared %}
+<details id="line{{ loop.index }}"><summary>What if the wait or the place in line were different?</summary>
+<p>We cannot see our real place in line, so this tries three guesses.</p>
+<table><thead><tr><th scope="col">Place in line</th><th scope="col" class="n">Wait 3 seconds</th><th scope="col" class="n">Wait 10 seconds</th></tr></thead><tbody>
+{% for code, label in (('front', 'First in line'), ('visible', 'Line gets shorter as people leave'), ('keep', 'Everyone ahead stays')) %}<tr><th scope="row">{{ label }}</th>{% for s in (3, 10) %}{% set cell = parts[s ~ '_' ~ code] %}<td class="n">{{ cell.delta|signed if cell and cell.wait else '–' }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table><p class="soft">Each number is waiting minus buying now, after fees, over {{ parts['3_visible'].compared|count('buying moment') }}.</p></details>{% endif %}
+</section>
+{% endfor %}
+{% if total.exclusions %}<details id="left-out"><summary>Why some were left out</summary><ul>{% for why, n in total.exclusions.items() %}<li>{{ why }}, {{ n|count('time') }}</li>{% endfor %}</ul></details>{% endif %}
+<details id="how"><summary>How this works</summary><p>Each recipe gets one try per game. An order takes a quarter of a second to arrive. The waiting offer never goes above the buy-now price, and it ends before the last minute. We guess who is ahead in line from the offers and trades we can see, so real orders may do better or worse. If prices go missing, that moment is left out.</p></details>
+<p class="soft">Started {{ data.started|full }}.</p>
+{% endif %}
+</div>
+{% endblock %}

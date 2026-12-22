@@ -6,7 +6,7 @@ The local statistics engine does its research without AI. The optional analyst w
 
 ## Change who participates
 
-Sign in to **Practice** as the owner. Open **Settings** (`/#settings`). Choose an analyst's **On** or **Off** button. It saves immediately. You can use the keyboard. There is no separate save step. Open **Research → Analysts** to see the same switches, score the briefings and review the ideas. The two views share the controls and the server's saved revision. A refresh or restart preserves saved choices when the same data directory is mounted.
+Sign in to **Practice** as the owner. Open **Settings** (`/settings`). Choose an analyst's **On** or **Off** button. It saves immediately. You can use the keyboard. There is no separate save step. Open **Research → Analysts** to see the same switches, score the briefings and review the ideas. The two views share the controls and the server's saved revision. A refresh or restart preserves saved choices when the same data directory is mounted.
 
 | Dashboard name | Exact model ID | Dedicated provider credential | What one key covers |
 |---|---|---|---|
@@ -101,7 +101,7 @@ Google's [billing documentation](https://ai.google.dev/gemini-api/docs/billing) 
 
 ## Evaluate Five-Minute Favorites
 
-The [Five-Minute Favorites](dashboard.md#five-minute-favorites--favorites) results are available to analysts as a **separate evidence pack**. The scheduled morning sheet is unchanged. Adding these figures to it would change the frozen prompt, restart every analyst's comparison history and use part of the monthly budget, so that needs its own review.
+The [Five-Minute Favorites](dashboard.md#five-minute-favorites) results are available to analysts as a **separate evidence pack**. The scheduled morning sheet is unchanged. Adding these figures to it would change the frozen prompt, restart every analyst's comparison history and use part of the monthly budget, so that needs its own review.
 
 1. Open **Five-minute favorites** and choose **Copy evidence pack** or **Download as text**. Both only prepare text. No provider is contacted and nothing is charged.
 2. Give the same pack to each analyst you want to compare, in a tool you already use. Whatever that tool costs is separate from this app and its budget.

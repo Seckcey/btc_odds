@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}{{ name|replace(' · ', ', ') }} · Apex Odds Paper{% endblock %}
+{% block main %}
+<p class="back"><a href="/compare/favorites?games={{ 'old' if mode == 'history' else 'new' }}">Five-minute favorites</a></p>
+<h1>{{ name|replace(' · ', ', ') }}</h1>
+<p class="intro">{{ 'Older recorded games' if mode == 'history' else 'New games' }}</p>
+{% if not row %}{{ bits.missing('No results for this account yet.') }}{% else %}
+<dl class="facts">
+  <div><dt>After fees</dt><dd>{{ bits.net(row.net) }}</dd></div><div><dt>Money now</dt><dd>{{ row.balance|money }} <span class="soft">of $100.00</span></dd></div>
+  <div><dt>Won</dt><dd>{{ row.wins }} of {{ row.settled }}</dd></div><div><dt>Average win</dt><dd>{{ row.average_win|money }}</dd></div>
+  <div><dt>Average loss</dt><dd>{{ row.average_loss|money }}</dd></div><div><dt>Biggest loss</dt><dd>{{ row.largest_loss|money }}</dd></div>
+  <div><dt>Worst drop</dt><dd>{{ row.max_drawdown|money }}</dd></div><div><dt>Fees</dt><dd>{{ row.fees|money }}</dd></div>
+</dl>
+{% if row.missed_reasons %}<p>Missed: {% for code, n in row.missed_reasons.items() %}{{ reasons.get(code, code)|lower }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+{% endif %}
+{% if line %}
+<figure class="line"><svg viewBox="0 0 600 160" preserveAspectRatio="none" role="img" aria-label="Money after each finished game. Lowest {{ line.low|money }}, highest {{ line.high|money }}, now {{ line.last|money }}."><line x1="0" x2="600" y1="{{ line.start }}" y2="{{ line.start }}"/><polyline points="{{ line.points }}"/></svg>
+<figcaption>Money after each finished game. The dashed line is the $100 start. Lowest {{ line.low|money }}, highest {{ line.high|money }}.</figcaption></figure>
+{% endif %}
+{% if detail and detail.rows %}
+<h2>Games</h2><p class="soft">The newest {{ detail.rows|length }} of {{ detail.total }} that qualified.</p>
+<ol class="games">{% for g in detail.rows %}<li><a class="when" href="/games/{{ g.ticker }}">{{ g.closed|full }}</a><p>
+{%- if g.state == 'missed' %}Picked {{ g.side|side }} but missed it. {{ reasons.get(g.reason, 'Unknown reason') }}.
+{%- else %}Bought {{ g.quantity }} {{ g.side|side }} for {{ g.cost|money }} with fees. {% if g.net is not none %}{{ g.net|result }}.{% else %}Waiting for the result.{% endif %}{% endif %}</p></li>{% endfor %}</ol>
+{% endif %}
+{% endblock %}

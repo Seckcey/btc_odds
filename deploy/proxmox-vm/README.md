@@ -18,7 +18,7 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
 
 - The public practice dashboard separates **Current round**, **Practice recipes**, **Past results** and **More details**. The optional [real-money app](../../apex_live/README.md) has a separate Compose project, SSH access, key, storage and explicit start button. No public route reaches it.
 - `collector` binds **only** inside an internal Docker bridge network (`expose: 8000`), never directly to the host NIC.
-- `caddy` terminates HTTPS on `80`/`443` (automatic Let's Encrypt when a domain is configured, or temporary `:443` `tls internal` until DNS is ready) and proxies to `collector:8000` with `TRUSTED_PROXY=caddy`, `TRUSTED_PROXY_COUNT=1`, and `COOKIE_SECURE=true`. `DynamicTrustedProxyMiddleware` resolves `caddy` lazily over Docker DNS (stripping untrusted `X-Forwarded-*` headers from any non-proxy peer; use `TRUSTED_PROXY_COUNT=0` for direct loopback).
+- `caddy` terminates HTTPS on `80`/`443` (automatic Let's Encrypt when a domain is configured, or temporary `:443` `tls internal` until DNS is ready) and proxies to `site:8000` with `TRUSTED_PROXY=caddy`, `TRUSTED_PROXY_COUNT=1`, and `COOKIE_SECURE=true`. `DynamicTrustedProxyMiddleware` resolves `caddy` lazily over Docker DNS (stripping untrusted `X-Forwarded-*` headers from any non-proxy peer; use `TRUSTED_PROXY_COUNT=0` for direct loopback).
 - Every dashboard and `/api/*` endpoint (except minimal `GET /healthz` returning `{"ok": true|false}`) requires a `scrypt`-verified login issuing a 256-bit HMAC-SHA256-hashed session cookie (`HttpOnly`, `SameSite=Lax`, `Secure`), per-session CSRF token on `POST` actions, strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), and rolling IP brute-force lockout (`8` failed attempts / 15 min -> HTTP `429`).
 
 ## One-Command Bootstrap (Fresh Ubuntu 24.04 VM)
@@ -29,18 +29,19 @@ Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB
    curl -fsSL https://raw.githubusercontent.com/Seckcey/btc_odds/main/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh -o bootstrap.sh && chmod +x bootstrap.sh && ./bootstrap.sh
    ```
    *(If you switch the GitHub repository to **Private**, clone via SSH/deploy key or PAT first: `git clone git@github.com:Seckcey/btc_odds.git /tmp/btc_odds && bash /tmp/btc_odds/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh`.)*
+   It refuses to run where the lab is already installed. Update that one with the [release steps](../../docs/practice/operations.md) instead.
 3. What the script installs and configures automatically:
    - Installs `chrony` time sync, `unattended-upgrades`, `qemu-guest-agent`, `fstrim.timer`, `ufw`, `rsync`, `jq`, `git`, and official **Docker Engine + Compose v2**.
    - Enables UFW (`22/tcp`, `80/tcp`, `443/tcp`, `443/udp` only).
    - Creates `/srv/kalshi-btc-lab/{app,data,secrets,caddy}` with UID `1000` permissions on `data/`.
-   - Prompts for domain (or blank for IP-only TLS), username, and hidden 12+ char password, builds `kalshi-btc-lab:0.2.0`, writes `/srv/kalshi-btc-lab/secrets/runtime.env` (`chmod 600`) with single-quoted `scrypt` hash and random session secret, runs unit tests inside the container, installs `/usr/local/bin/kalshi-lab`, and optionally starts the stack.
+   - Prompts for domain (or blank for IP-only TLS), username, and hidden 12+ char password, builds `kalshi-btc-lab:0.2.0`, writes `/srv/kalshi-btc-lab/secrets/runtime.env` (`chmod 600`) with single-quoted `scrypt` hash and random session secret, installs [`kalshi-lab`](kalshi-lab) in `/usr/local/bin`, and optionally starts the stack.
 4. Migrating existing staging data (answer `n` to "Start the stack now?" when running bootstrap):
    ```bash
    # On your staging server: stop collector first so SQLite WAL flushes cleanly
    # On the new Proxmox VM: rsync existing {raw,state,parquet,research}
    rsync -avz old-host:/path/to/old/data/{raw,state,parquet,research}/ /srv/kalshi-btc-lab/data/
    sudo chown -R 1000:1000 /srv/kalshi-btc-lab/data
-   kalshi-lab start
+   sudo docker compose -p kalshi-btc-lab-public -f /srv/kalshi-btc-lab/app/deploy/proxmox-vm/compose.public.yaml up -d --no-build
    ```
 
 ## Upgrading an existing practice installation
@@ -175,13 +176,29 @@ Every test in this one file must pass with zero skipped, including the wizard te
 
 The shared pause control on that page stops new requests. To roll back, stop only `analysts`. Keep `data/analysts` and the setup folder. Never copy key files into a release bundle, backup archive or message.
 
+### Add the Paper site and recipe tests
+
+This adds two services beside a running recorder. It restarts nothing that Live or a study depends on. Go one step at a time and watch four games after each. Stop the newest piece if the load stays at 3.0 for five minutes, or if two games in a row have far more late quotes than usual.
+
+1. Take the release lock. Check that CI passed and that the three study fingerprints match the running studies. Record every container's image and start time.
+2. Build the merged commit on another machine. Load the image here early in a game as `kalshi-btc-lab:site-1` and `kalshi-btc-lab:recipe-tests-1`. Don't move any existing tag. Bring the server's checkout to the same commit.
+3. Create `data/site`, `data/recipe-tests`, `data/recipe-tests/report` and `data/recipe-tests/inbox`, each owned by UID 1000. Check the owner of `data/recipe-tests` itself, because the wallets go there. Create `secrets/site.env` with mode 600. It holds the same username and password hash as `runtime.env`, the same cookie, session and proxy settings, and its **own** new session secret. It holds no Kalshi key. Don't print the values.
+4. Early in a game, run `up -d --no-build --no-deps recipe-tests` and watch. Then do the same for `site`. Neither is public yet.
+5. When no analyst work is due, stop the analyst worker. Save a copy of the Caddy file, then write `reverse_proxy site:8000` into the **same** file. Validate and reload it: `docker exec kalshi-btc-lab-caddy caddy validate --config /etc/caddy/Caddyfile`, then `caddy reload` the same way. Read the file inside the container to be sure it changed.
+6. Pin the analyst worker's exact image in `/srv/kalshi-btc-lab/images.yaml` and start it. Check its image, switches, spending limit and schedule.
+7. Install the new [`kalshi-lab`](kalshi-lab) in `/usr/local/bin`. Older copies can restart the recorder.
+8. Check sign-in, fresh prices, and that every other container still has its old start time.
+
+To undo it, see [going back to the old pages](../../docs/practice/operations.md#going-back-to-the-old-pages).
+
 ## Day-to-Day Management (`kalshi-lab`)
 
 - `kalshi-lab status` — container health & disk growth
 - `kalshi-lab logs collector` — follow live collector logs
 - `kalshi-lab set-domain btc-odds.example.com` — enable Let's Encrypt HTTPS once DNS points to the VM
-- `kalshi-lab set-kalshi-key` — install a read-only Kalshi API key (`/srv/kalshi-btc-lab/keys/kalshi_readonly.pem`) for WebSocket order-book deltas & BRTI
-- `kalshi-lab replay` — run Phase B L2 replay in CLI
-- `kalshi-lab reset-password` — change dashboard username and/or password
-- `kalshi-lab update` — pull latest code from GitHub, rebuild, and restart
-- `kalshi-lab stop` / `kalshi-lab start`
+- `kalshi-lab set-kalshi-key --live-is-stopped` — install a read-only Kalshi API key in its own file under `/srv/kalshi-btc-lab/keys` for WebSocket order-book deltas & BRTI. The old key stays until you delete it
+- `kalshi-lab replay --live-is-stopped` — run Phase B L2 replay in CLI
+- `kalshi-lab reset-password` — change the dashboard sign-in, sign everyone out and restart only the website
+- `kalshi-lab start|stop|restart site recipe-tests` — touch only the services you name
+
+It refuses anything that could restart the recorder while Apex Live runs, or move a study to another version. [All its rules](../../docs/practice/operations.md#the-server-helper).

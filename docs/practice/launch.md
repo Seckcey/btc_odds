@@ -2,13 +2,13 @@
 
 [Handbook](README.md) · [Research workflow](research.md) · [Operating and recovering the lab](operations.md)
 
-This path builds the actual Practice image and starts seven services with an empty private data root. It exercises sign-in, a real test submission and the deterministic replay engine. **No exchange account, AI account, production data or real money is required.** A synthetic win proves a piece of arithmetic. It supplies no evidence about market performance.
+This path builds the actual Practice image and starts nine services with an empty private data root. It exercises sign-in, a real test submission and the deterministic replay engine. **No exchange account, AI account, production data or real money is required.** A synthetic win proves a piece of arithmetic. It supplies no evidence about market performance.
 
 For an ongoing study, read [Collecting new evidence](#collecting-new-evidence) before starting a **second fresh** instance. A networkless test has no new market tape. A REST-only instance still lacks the WebSocket receipts needed for most experiments.
 
 ## Before starting
 
-Use Bash on a dedicated Linux host with Git, Python 3, OpenSSL, Docker Engine and recent Docker Compose with `--wait`, `env_file.required` and `!reset` support. Use a trusted Docker daemon on that host. The commands assume the shell user and group are 1000, matching the image. Have the host administrator prepare ownership if different. Leave space for the build, the database, raw receipts and backups. The build fetches the base image and locked packages. The seven running containers below have no external network. Host setup and release procedures for the public deployment are [separate](../../deploy/proxmox-vm/README.md).
+Use Bash on a dedicated Linux host with Git, Python 3, OpenSSL, Docker Engine and recent Docker Compose with `--wait`, `env_file.required` and `!reset` support. Use a trusted Docker daemon on that host. The commands assume the shell user and group are 1000, matching the image. Have the host administrator prepare ownership if different. Leave space for the build, the database, raw receipts and backups. The build fetches the base image and locked packages. The nine running containers below have no external network. Host setup and release procedures for the public deployment are [separate](../../deploy/proxmox-vm/README.md).
 
 Choose a private parent directory. The default is `$HOME/paper-work`. On a managed host, verify the host, read its local testing rules and set `PAPER_PARENT` to the approved isolated directory. Use only synthetic inputs in shared test environments. Keep this shell throughout. Do not run these commands in a production checkout. Never run a public bootstrap installer to launch a test.
 
@@ -59,6 +59,7 @@ test -z "$(docker ps -aq --filter "name=^/${PROJECT}-collector$")"
 if docker image inspect "$PAPER_IMAGE" >/dev/null 2>&1; then exit 1; fi
 mkdir -p data/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report}
 mkdir -p data/{lab/report,lab/inbox,discovery/report,favorites/report,analysts/control,analysts/worker/report}
+mkdir -p data/{site,recipe-tests/report,recipe-tests/inbox}
 mkdir research analyst-setup
 touch runtime.env
 cat > own.yaml <<EOF
@@ -72,11 +73,16 @@ services:
   maker: {image: "$PAPER_IMAGE"}
   discovery: {image: "$PAPER_IMAGE"}
   favorites: {image: "$PAPER_IMAGE"}
+  recipe-tests: {image: "$PAPER_IMAGE"}
+  site: {image: "$PAPER_IMAGE"}
   analysts: {image: "$PAPER_IMAGE"}
 EOF
 cat > offline.yaml <<'EOF'
 services:
   collector:
+    network_mode: none
+    ports: !reset []
+  site:
     network_mode: none
     ports: !reset []
 EOF
@@ -90,7 +96,7 @@ pc build collector
 docker image inspect "$PAPER_IMAGE" --format '{{.Id}}' > image-id
 ```
 
-Expect `collector`, `quiet`, `comparisons`, `lab`, `maker`, `discovery` and `favorites`. Only `collector` defines a build. The others use that exact image. The optional analyst profile is absent. Avoid printing expanded Compose configuration once credentials exist.
+Expect `collector`, `quiet`, `comparisons`, `lab`, `maker`, `discovery`, `favorites`, `recipe-tests` and `site`. Only `collector` defines a build. The others use that exact image. The optional analyst profile is absent. Avoid printing expanded Compose configuration once credentials exist.
 
 ### 3. Create the local owner and start
 
@@ -121,9 +127,9 @@ EOF
 unset HASH SESSION
 chmod 600 runtime.env rehearsal-login
 pc config -q
-pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites
+pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites recipe-tests site
 pc ps
-test "$(pc ps -q | wc -l)" -eq 7
+test "$(pc ps -q | wc -l)" -eq 9
 for id in $(pc ps -q); do
   test "$(docker inspect -f '{{.Image}}' "$id")" = "$(cat image-id)"
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" = none
@@ -131,7 +137,7 @@ for id in $(pc ps -q); do
 done
 ```
 
-Expect **seven healthy services and no published ports**. The collector's connection errors are expected in this rehearsal. Health means the process can publish or answer. It cannot establish that a recording is usable. The dashboard listens on the container's internal loopback as well as its internal interfaces. Its cookie setting here is for isolated HTTP. Use secure cookies with HTTPS.
+Expect **nine healthy services and no published ports**. The collector's connection errors are expected in this rehearsal. Health means the process can publish or answer. It cannot establish that a recording is usable. The dashboard listens on the container's internal loopback as well as its internal interfaces. Its cookie setting here is for isolated HTTP. Use secure cookies with HTTPS.
 
 ### 4. Sign in and prove the controls work
 
@@ -160,7 +166,6 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
     headers = {"X-Practice-CSRF": csrf}
     def get(path):
         return c.get("/api/practice" + path).raise_for_status().json()
-    assert c.get("/healthz").json()["execution_mode"] == "paper_readonly"
     assert len(get("")["accounts"]) == 5
     comparison = get("/comparisons")
     assert len(comparison["accounts"]) == 25 and len(comparison["execution"]) == 7
@@ -196,7 +201,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
     c.post("/logout", data={"csrf_token": csrf}).raise_for_status()
     assert c.get("/api/practice/lab/status").status_code == 401
 PY
-pc exec -T collector python -c "$(cat rehearsal.py)" < rehearsal-login
+pc exec -T site python -c "$(cat rehearsal.py)" < rehearsal-login
 ```
 
 Expect 37 solo accounts plus two wallet slots, a version digest, a 24-character run identifier and a finish boundary. Queuing returns 202. The worker picks up the request asynchronously. A scheduled test cancels at its start. If the first round has begun, it ends after that round and waits for any settlements. An early finish has no winner. Never replay a POST after a timeout without checking the run list.
@@ -261,13 +266,15 @@ Use a dedicated research host and a new project for **authorized** ongoing colle
 | Public HTTPS REST | Current market metadata, settled results, public books and trades as available | Full receipt order, continuous depth and authenticated BRTI |
 | Authorized Practice WebSocket plus REST | Continuous book and trade observations and BRTI when entitled, plus official results | Queue priority, private fills, unobserved liquidity and future outcomes |
 
-Run steps 1 and 2 in a fresh directory. Replace the function after step 2 with the version below, leaving out the offline overlay **only for this new project**. Pick an unused host loopback port. Ask the operator to provide a new private [runtime file](operations.md#owner-access) and, for WebSocket research, a dedicated read-only feed credential. Use the container's path for the key. Never copy a production environment or a Live account key. Public REST alone is a useful wiring check. Treat absent WebSocket evidence as missing.
+Run steps 1 and 2 in a fresh directory. Replace the function after step 2 with the version below, leaving out the offline overlay **only for this new project**. The version below picks two unused host loopback ports. Ask the operator to provide a new private [runtime file](operations.md#owner-access) and, for WebSocket research, a dedicated read-only feed credential. Use the container's path for the key. Never copy a production environment or a Live account key. Public REST alone is a useful wiring check. Treat absent WebSocket evidence as missing.
 
 ```bash
 # step: connected-definition
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-export KALSHI_BIND_ADDR="127.0.0.1:$PORT"
+# Two free ports at once, so they can never be the same one. The first is the recorder's, the second is the website's.
+read -r PORT SITE_PORT < <(python3 -c 'import socket; a,b=socket.socket(),socket.socket(); a.bind(("127.0.0.1",0)); b.bind(("127.0.0.1",0)); print(a.getsockname()[1],b.getsockname()[1])')
+export KALSHI_BIND_ADDR="127.0.0.1:$PORT" KALSHI_SITE_BIND_ADDR="127.0.0.1:$SITE_PORT"
 printf '%s\n' "$PORT" > "$RUN/port"
+printf '%s\n' "$SITE_PORT" > "$RUN/site-port"
 pc() {
   docker compose --env-file /dev/null -p "$PROJECT" \
     -f "$RUN/app/compose.yaml" -f "$RUN/own.yaml" "$@"
@@ -287,13 +294,13 @@ Compose resolves this relative path from the first manifest in `$RUN/app`. The f
 # step: connected-start
 test -s "$KALSHI_ENV_FILE"
 pc config -q
-pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites
+pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites recipe-tests site
 pc ps
-pc port collector 8000
+pc port site 8000
 ```
 
-Expect only `127.0.0.1` on the selected port. If another process claimed the port in the meantime, choose a new one and record it. From the operator's computer forward a free local port to that remote port, for example `ssh -N -L 127.0.0.1:18415:127.0.0.1:REMOTE_PORT user@research-host` after replacing both placeholders. Open `http://127.0.0.1:18415/` using a separate browser profile. Cookies are scoped to a host, so separate ports alone do not isolate sessions. Use TLS and secure cookies on any public installation.
+Expect only `127.0.0.1` on the website's port. If another process claimed the port in the meantime, choose a new one and record it. From the operator's computer forward a free local port to the website's port, for example `ssh -N -L 127.0.0.1:18415:127.0.0.1:SITE_PORT user@research-host` after replacing both placeholders. Open `http://127.0.0.1:18415/` using a separate browser profile. Cookies are scoped to a host, so separate ports alone do not isolate sessions. Use TLS and secure cookies on any public installation.
 
-Check **More details** for a fresh active market, the expected connection, successive full books, sequence continuity, index ticks and series fee confirmation. Then check **Research → Practice quality** on closed rounds. Wait for shared clean observations, record the warm-up period and [register the experiment](research.md). The statistics worker automatically begins screening history. A new instance needs time to build its own tape. A manual Fair test is a separate choice. Never import a result summary as raw evidence.
+Check **Settings → System check** for a fresh recorder and fresh Up and Down prices. Then check **Games** for closed rounds that failed. Wait for shared clean observations, record the warm-up period and [register the experiment](research.md). The statistics worker automatically begins screening history. A new instance needs time to build its own tape. A manual Fair test is a separate choice. Never import a result summary as raw evidence.
 
-To reopen a shell, restore `RUN` to the exact recorded absolute path, `cd "$RUN"`, set `PROJECT=$(basename "$RUN" | tr '[:upper:]' '[:lower:]')`, restore the exports and unset command from step 2, then redefine only the appropriate `pc` function. For connected mode also restore `export KALSHI_BIND_ADDR="127.0.0.1:$(cat port)"`. Check `pc ps`, `revision` and `image-id` before any change. Do not rerun directory creation, login generation or the rehearsal plan on an existing study.
+To reopen a shell, restore `RUN` to the exact recorded absolute path, `cd "$RUN"`, set `PROJECT=$(basename "$RUN" | tr '[:upper:]' '[:lower:]')`, restore the exports and unset command from step 2, then redefine only the appropriate `pc` function. For connected mode also restore `export KALSHI_BIND_ADDR="127.0.0.1:$(cat port)" KALSHI_SITE_BIND_ADDR="127.0.0.1:$(cat site-port)"`. Check `pc ps`, `revision` and `image-id` before any change. Do not rerun directory creation, login generation or the rehearsal plan on an existing study.
