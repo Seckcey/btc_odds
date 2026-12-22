@@ -9,5 +9,5 @@
 		max_size 1MB
 	}
 
-	reverse_proxy collector:8000
+	reverse_proxy site:8000
 }

@@ -1,0 +1,134 @@
+"""The server helper, with a pretend Docker that only writes down what it was asked to do."""
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from kalshi_btc_lab.auth import hash_password
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "deploy/proxmox-vm/kalshi-lab"
+MANIFESTS = ["compose.yaml", "deploy/proxmox-vm/compose.public.yaml"]
+STUDIES = ("quiet", "comparisons", "maker", "lab", "favorites", "discovery")
+pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name == "nt", reason="Runs on the Linux server")
+
+
+@pytest.fixture
+def server(tmp_path):
+    home, log = tmp_path / "srv", tmp_path / "docker.log"
+    for folder in (home / "secrets", home / "caddy", home / "app/deploy/proxmox-vm"):
+        folder.mkdir(parents=True)
+    (home / "app/deploy/proxmox-vm/Caddyfile.example").write_text("reverse_proxy site:8000\n")
+    (home / "caddy/Caddyfile").write_text("old\n")
+    saved = hash_password("a-brand-new-password")
+    # A shell function, because some test folders do not allow programs to run from them.
+    docker = f"() {{ echo \"$*\" >> '{log}'; case \"$*\" in *hash-password*) cat >/dev/null; echo '{saved}';; esac; }}"
+    for name in ("runtime.env", "site.env"):
+        (home / "secrets" / name).write_text(f"AUTH_ENABLED=true\nDASHBOARD_USERNAME=owner\nDASHBOARD_PASSWORD_HASH='old'\nWHO={name}\n")
+
+    def call(*args, typed=""):
+        log.unlink(missing_ok=True)
+        done = subprocess.run(["bash", str(HELPER), *args], input=typed, text=True, capture_output=True, timeout=30,
+                              env={**os.environ, "KALSHI_LAB_HOME": str(home), "BASH_FUNC_docker%%": docker})
+        asked = [line for line in (log.read_text().splitlines() if log.exists() else []) if line != "info"]
+        return done, asked
+    call.home, call.saved = home, saved
+    return call
+
+
+@pytest.mark.parametrize("name", ["site", "recipe-tests", "caddy"])
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_safe_services_start_alone_from_the_image_they_have(server, action, name):
+    done, asked = server(action, name)
+    assert done.returncode == 0, done.stderr
+    assert len(asked) == 1 and asked[0].endswith(name)
+    assert all(flag in asked[0] for flag in ("up -d", "--no-deps", "--no-build", "--pull never"))
+
+
+@pytest.mark.parametrize("args", [("start",), ("stop",), ("restart",), ("update",), ("start", "collector"), ("restart", "site", "collector"), ("stop", "collector"),
+                                  ("replay",), ("set-kalshi-key", "abc"), ("start", "nonsense"), ("start", "analysts"), ("update", "--live-is-stopped"),
+                                  *[(a, s) for a in ("start", "stop", "restart") for s in STUDIES], *[("restart", s, "--live-is-stopped") for s in STUDIES]])
+def test_anything_that_could_disturb_live_or_a_study_is_refused(server, args):
+    done, asked = server(*args)
+    assert done.returncode != 0 and "ERROR" in done.stderr
+    assert asked == []
+
+
+def test_the_recorder_moves_only_once_live_is_stopped(server):
+    done, asked = server("restart", "collector", "--live-is-stopped")
+    assert done.returncode == 0 and len(asked) == 1 and asked[0].endswith("--force-recreate collector") and "--no-deps" in asked[0]
+
+
+def test_analysts_need_their_pinned_image(server):
+    (server.home / "images.yaml").write_text("services:\n  analysts:\n    image: kalshi-btc-lab:analysts-2\n")
+    done, asked = server("start", "analysts")
+    assert done.returncode == 0 and f"-f {server.home}/images.yaml" in asked[0]
+
+
+def test_a_new_password_is_saved_twice_and_only_the_site_restarts(server):
+    done, asked = server("reset-password", typed="frank\na-brand-new-password\na-brand-new-password\n")
+    assert done.returncode == 0, done.stderr
+    for name in ("runtime.env", "site.env"):
+        path = server.home / "secrets" / name
+        assert path.read_text().splitlines() == ["AUTH_ENABLED=true", f"WHO={name}", "DASHBOARD_USERNAME=frank", f"DASHBOARD_PASSWORD_HASH='{server.saved}'"]
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert len(asked) == 2 and "--network none" in asked[0] and asked[1].endswith("--force-recreate site")
+    assert "a-brand-new-password" not in " ".join(asked) + done.stdout + done.stderr
+    assert server.saved not in " ".join(asked) + done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("typed", ["frank\nshort\nshort\n", "frank\nlong-enough-password\nsomething-else-here\n", "bad name\nlong-enough-password\nlong-enough-password\n"])
+def test_a_refused_password_changes_nothing(server, typed):
+    before = [(server.home / "secrets" / n).read_text() for n in ("runtime.env", "site.env")]
+    done, asked = server("reset-password", typed=typed)
+    assert done.returncode != 0 and asked == []
+    assert before == [(server.home / "secrets" / n).read_text() for n in ("runtime.env", "site.env")]
+
+
+def test_a_missing_sign_in_file_stops_the_reset_first(server):
+    (server.home / "secrets/site.env").unlink()
+    done, asked = server("reset-password", typed="frank\na-brand-new-password\na-brand-new-password\n")
+    assert done.returncode != 0 and "Nothing was changed" in done.stderr and asked == []
+
+
+def test_a_new_domain_keeps_the_open_file_and_restarts_only_caddy(server):
+    path = server.home / "caddy/Caddyfile"
+    same = path.stat().st_ino
+    done, asked = server("set-domain", "paper.example.com")
+    assert done.returncode == 0 and path.stat().st_ino == same and "site:8000" in path.read_text()
+    assert len(asked) == 1 and asked[0].endswith("--force-recreate caddy")
+
+
+def test_setup_installs_the_same_helper_and_gives_the_site_no_key():
+    text = (ROOT / "deploy/proxmox-vm/bootstrap-ubuntu-vm.sh").read_text(encoding="utf-8")
+    assert 'install -m 755 "${APP_DIR}/deploy/proxmox-vm/kalshi-lab" /usr/local/bin/kalshi-lab' in text and "HELPER" not in text
+    copied = text.split("grep -E '^(", 1)[1].split(")=", 1)[0]
+    assert "KALSHI" not in copied and "SECRET" not in copied
+
+
+def service(name, which):
+    return (ROOT / name).read_text(encoding="utf-8").split(f"\n  {which}:\n", 1)[1].split("\n\n", 1)[0]
+
+
+@pytest.mark.parametrize("name", MANIFESTS)
+def test_the_new_services_reach_only_what_they_need(name):
+    site, tests = service(name, "site"), service(name, "recipe-tests")
+    for text in (site, tests):
+        for line in ("read_only: true", "cap_drop: [ALL]", "security_opt: [no-new-privileges:true]", 'user: "1000:1000"', "cpu_shares: 128", "restart: unless-stopped"):
+            assert line in text
+        assert "keys" not in text and "depends_on" not in text and "container_name" not in text
+    writes = lambda text: [target for _, target in re.findall(r"^      - (\S+?):(/\S+)$", text, re.M) if not target.endswith(":ro")]
+    assert writes(site) == ["/data/site", "/data/recipe-tests/inbox", "/data/lab-inbox", "/data/analysts-control"]
+    assert writes(tests) == ["/recipe-tests"]
+    assert "/state" not in site and "/raw" not in site
+    assert "network_mode: none" in tests and "env_file" not in tests and "ports:" not in tests
+    images = re.findall(r"^    image: (\S+)$", (ROOT / name).read_text(encoding="utf-8"), re.M)
+    assert images.count("kalshi-btc-lab:site-1") == images.count("kalshi-btc-lab:recipe-tests-1") == 1
+
+
+def test_caddy_points_at_the_site():
+    text = (ROOT / "deploy/proxmox-vm/Caddyfile.example").read_text(encoding="utf-8")
+    assert "reverse_proxy site:8000" in text and "collector" not in text

@@ -239,6 +239,101 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # The five Paper pages. Reads published reports only: no Kalshi key and no way into the recorder's database.
+  site:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kalshi-btc-lab:site-1
+    command: ["python", "-m", "kalshi_btc_lab.cli", "site"]
+    ports:
+      - "${KALSHI_SITE_BIND_ADDR:-127.0.0.1:14416}:8000"
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    env_file:
+      - path: ${KALSHI_ENV_FILE:-./.env}
+        required: false
+    environment:
+      HOME: /tmp
+      DATA_DIR: /data
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: "8000"
+      # The recorder may keep a Kalshi key in the same file. The site must never see it.
+      KALSHI_API_KEY_ID: ""
+      KALSHI_PRIVATE_KEY_PATH: ""
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/site:/data/site
+      - ${KALSHI_DATA_ROOT:-./var/data}/recipe-tests/report:/data/recipe-tests/report:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/recipe-tests/inbox:/data/recipe-tests/inbox
+      - ${KALSHI_DATA_ROOT:-./var/data}/lab/report:/data/lab:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/lab/inbox:/data/lab-inbox
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet:/data/quiet:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet-comparisons/report:/data/comparisons:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/maker/report:/data/maker:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/favorites/report:/data/favorites:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker/report:/data/analysts:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/data/analysts-control
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    cpus: 0.50
+    cpu_shares: 128
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).read(1)"]
+      interval: 15s
+      timeout: 7s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # Your own recipe tests, and the current game shown on the pages. Reads the recorder's files and never writes to them.
+  recipe-tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kalshi-btc-lab:recipe-tests-1
+    command: ["python", "-m", "kalshi_btc_lab.recipe_tests.worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/raw:/input/raw:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/state:/input/state:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet:/input/quiet:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet-comparisons:/input/trials:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/recipe-tests:/recipe-tests
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 0.75
+    cpu_shares: 128
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/recipe-tests/report/status.json').st_mtime < 45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
   collector:
     build:
       context: .

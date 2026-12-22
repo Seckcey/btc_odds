@@ -239,6 +239,97 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # The five Paper pages. Reads published reports only: no Kalshi key and no way into the recorder's database.
+  site:
+    image: kalshi-btc-lab:site-1
+    command: ["python", "-m", "kalshi_btc_lab.cli", "site"]
+    pull_policy: never
+    networks:
+      - kalshi_internal
+    expose:
+      - "8000"
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    env_file:
+      - path: /srv/kalshi-btc-lab/secrets/site.env
+        required: false
+    environment:
+      HOME: /tmp
+      DATA_DIR: /data
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: "8000"
+      TRUSTED_PROXY: caddy
+    volumes:
+      - /srv/kalshi-btc-lab/data/site:/data/site
+      - /srv/kalshi-btc-lab/data/recipe-tests/report:/data/recipe-tests/report:ro
+      - /srv/kalshi-btc-lab/data/recipe-tests/inbox:/data/recipe-tests/inbox
+      - /srv/kalshi-btc-lab/data/lab/report:/data/lab:ro
+      - /srv/kalshi-btc-lab/data/lab/inbox:/data/lab-inbox
+      - /srv/kalshi-btc-lab/data/quiet:/data/quiet:ro
+      - /srv/kalshi-btc-lab/data/quiet-comparisons/report:/data/comparisons:ro
+      - /srv/kalshi-btc-lab/data/maker/report:/data/maker:ro
+      - /srv/kalshi-btc-lab/data/discovery/report:/data/discovery:ro
+      - /srv/kalshi-btc-lab/data/favorites/report:/data/favorites:ro
+      - /srv/kalshi-btc-lab/data/analysts/worker/report:/data/analysts:ro
+      - /srv/kalshi-btc-lab/data/analysts/control:/data/analysts-control
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    cpus: 0.50
+    cpu_shares: 128
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).read(1)"]
+      interval: 15s
+      timeout: 7s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # Your own recipe tests, and the current game shown on the pages. Reads the recorder's files and never writes to them.
+  recipe-tests:
+    image: kalshi-btc-lab:recipe-tests-1
+    pull_policy: never
+    command: ["python", "-m", "kalshi_btc_lab.recipe_tests.worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    volumes:
+      - /srv/kalshi-btc-lab/data/raw:/input/raw:ro
+      - /srv/kalshi-btc-lab/data/state:/input/state:ro
+      - /srv/kalshi-btc-lab/data/quiet:/input/quiet:ro
+      - /srv/kalshi-btc-lab/data/quiet-comparisons:/input/trials:ro
+      - /srv/kalshi-btc-lab/data/recipe-tests:/recipe-tests
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 0.75
+    cpu_shares: 128
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/recipe-tests/report/status.json').st_mtime < 45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
   collector:
     build:
       context: ../..

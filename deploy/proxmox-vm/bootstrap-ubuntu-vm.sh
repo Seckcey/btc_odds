@@ -116,7 +116,7 @@ ${SUDO} ufw allow 443/udp
 ${SUDO} ufw --force enable
 
 echo "==> Preparing /srv/kalshi-btc-lab directory layout..."
-${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research,quiet,quiet-comparisons/report,maker/report,lab/report,lab/inbox,favorites/report} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
+${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research,quiet,quiet-comparisons/report,maker/report,lab/report,lab/inbox,favorites/report,recipe-tests/report,recipe-tests/inbox,site} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R "${TARGET_USER}:${TARGET_GROUP}" "${BASE_DIR}" "${SECRETS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R 1000:1000 "${DATA_DIR}" "${KEYS_DIR}"
 ${SUDO} chmod 700 "${SECRETS_DIR}" "${KEYS_DIR}"
@@ -181,7 +181,7 @@ ${site_addrs} {
 		max_size 1MB
 	}
 
-	reverse_proxy collector:8000
+	reverse_proxy site:8000
 }
 EOF
     cat <<'EOF' > "${APP_DIR}/deploy/proxmox-vm/.env"
@@ -200,6 +200,10 @@ write_caddy_config "${PUBLIC_DOMAIN}"
 
 echo "==> Building application container image (${IMAGE_TAG})..."
 ${SUDO} docker build -t "${IMAGE_TAG}" "${APP_DIR}"
+# The website and recipe tests keep their own names, so they can be updated without touching the recorder or a study.
+for name in site-1 recipe-tests-1; do
+  ${SUDO} docker tag "${IMAGE_TAG}" "kalshi-btc-lab:${name}"
+done
 
 WRITE_RUNTIME_ENV="yes"
 if [ -f "${SECRETS_DIR}/runtime.env" ]; then
@@ -283,6 +287,18 @@ EOF
   chmod 600 "${SECRETS_DIR}/runtime.env"
 fi
 
+if [ "${WRITE_RUNTIME_ENV}" = "yes" ] || [ ! -f "${SECRETS_DIR}/site.env" ]; then
+  echo "==> Writing the website's own settings (same sign-in, its own session secret, no Kalshi key)..."
+  SITE_SECRET="$(${SUDO} docker run --rm --user 1000:1000 "${IMAGE_TAG}" python -m kalshi_btc_lab.cli generate-secret)"
+  (
+    umask 077
+    grep -E '^(AUTH_ENABLED|DASHBOARD_USERNAME|DASHBOARD_PASSWORD_HASH|COOKIE_SECURE|SESSION_TTL_SECONDS|TRUSTED_PROXY_COUNT|DISPLAY_TIMEZONE)=' \
+      "${SECRETS_DIR}/runtime.env" > "${SECRETS_DIR}/site.env"
+    printf 'DASHBOARD_SESSION_%s=%s\n' SECRET "${SITE_SECRET}" >> "${SECRETS_DIR}/site.env"
+  )
+  unset SITE_SECRET
+fi
+
 COMPOSE_FILE="${APP_DIR}/deploy/proxmox-vm/compose.public.yaml"
 
 echo "==> Validating Compose manifest and running container unit tests..."
@@ -290,195 +306,7 @@ ${SUDO} docker compose -f "${COMPOSE_FILE}" config -q
 ${SUDO} docker run --rm --user 1000:1000 "${IMAGE_TAG}" python -m pytest -q -o cache_dir=/tmp/pytest_cache
 
 echo "==> Installing /usr/local/bin/kalshi-lab helper command..."
-${SUDO} tee /usr/local/bin/kalshi-lab >/dev/null <<'HELPER'
-#!/usr/bin/env bash
-set -euo pipefail
-
-BASE_DIR="/srv/kalshi-btc-lab"
-APP_DIR="${BASE_DIR}/app"
-DATA_DIR="${BASE_DIR}/data"
-SECRETS_DIR="${BASE_DIR}/secrets"
-KEYS_DIR="${BASE_DIR}/keys"
-CADDY_DIR="${BASE_DIR}/caddy"
-COMPOSE_FILE="${APP_DIR}/deploy/proxmox-vm/compose.public.yaml"
-
-DOCKER=(docker)
-if [ "$(id -u)" -ne 0 ] && ! docker info >/dev/null 2>&1; then
-  DOCKER=(sudo docker)
-fi
-
-compose() {
-  "${DOCKER[@]}" compose -f "${COMPOSE_FILE}" "$@"
-}
-
-set_kalshi_key() {
-  local api_key_id="${1:-}"
-  local key_src="${2:-}"
-  local sudo_cmd=""
-  if [ "$(id -u)" -ne 0 ]; then
-    sudo_cmd="sudo"
-  fi
-  if [ -z "${api_key_id}" ]; then
-    read -r -p "Kalshi Read-Only API Key ID: " api_key_id
-  fi
-  if [ -z "${api_key_id}" ]; then
-    echo "ERROR: API Key ID is required." >&2
-    exit 1
-  fi
-
-  local tmp_key
-  tmp_key="$(mktemp)"
-  chmod 600 "${tmp_key}"
-  trap 'rm -f "${tmp_key}"' RETURN
-
-  if [ -n "${key_src}" ]; then
-    if [ ! -r "${key_src}" ]; then
-      echo "ERROR: Cannot read key file: ${key_src}" >&2
-      exit 1
-    fi
-    cp "${key_src}" "${tmp_key}"
-  else
-    echo "Paste your Kalshi Private Key PEM block now (starts with -----BEGIN ...----- and ends with -----END ...-----):"
-    while IFS= read -r line; do
-      line="${line%$'\r'}"
-      printf '%s\n' "${line}" >> "${tmp_key}"
-      case "${line}" in
-        *"-----END "*) break ;;
-      esac
-    done
-  fi
-
-  "${DOCKER[@]}" run --rm -i --user 1000:1000 kalshi-btc-lab:0.2.0 \
-    python -c "import sys; from kalshi_btc_lab.collectors.ws_adapter import sign_ws_handshake; pem=sys.stdin.buffer.read(); sign_ws_handshake(api_key_id=sys.argv[1], private_key_pem=pem, ws_url='wss://external-api-ws.kalshi.com/trade-api/ws/v2'); print('Verified Kalshi key signature format OK')" "${api_key_id}" < "${tmp_key}"
-
-  ${sudo_cmd} mkdir -p "${KEYS_DIR}"
-  ${sudo_cmd} install -o 1000 -g 1000 -m 600 "${tmp_key}" "${KEYS_DIR}/kalshi_readonly.pem"
-  ${sudo_cmd} chown 1000:1000 "${KEYS_DIR}"
-  ${sudo_cmd} chmod 700 "${KEYS_DIR}"
-
-  local env_write_cmd=(python3)
-  if [ ! -w "${SECRETS_DIR}/runtime.env" ] && [ -n "${sudo_cmd}" ]; then
-    env_write_cmd=(sudo python3)
-  fi
-  "${env_write_cmd[@]}" - "${SECRETS_DIR}/runtime.env" "${api_key_id}" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-key_id = sys.argv[2].strip()
-lines = [
-    ln for ln in p.read_text().splitlines()
-    if not ln.startswith("KALSHI_API_KEY_ID=") and not ln.startswith("KALSHI_PRIVATE_KEY_PATH=")
-]
-lines.append(f"KALSHI_API_KEY_ID={key_id}")
-lines.append("KALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/kalshi_readonly.pem")
-p.write_text("\n".join(lines) + "\n")
-PY
-  chmod 600 "${SECRETS_DIR}/runtime.env" 2>/dev/null || ${sudo_cmd} chmod 600 "${SECRETS_DIR}/runtime.env"
-  compose up -d --force-recreate collector
-  echo "Saved key to ${KEYS_DIR}/kalshi_readonly.pem and restarted collector with WebSocket/BRTI enabled."
-}
-
-cmd="${1:-help}"
-shift || true
-
-case "${cmd}" in
-  start)
-    compose up -d "$@"
-    ;;
-  stop)
-    compose down "$@"
-    ;;
-  restart)
-    compose up -d --force-recreate "$@"
-    ;;
-  status)
-    compose ps
-    echo ""
-    du -sh "${DATA_DIR}/raw" "${DATA_DIR}/state" "${DATA_DIR}/parquet" 2>/dev/null || true
-    ;;
-  logs)
-    compose logs -f --tail=100 "$@"
-    ;;
-  replay)
-    compose exec collector python -m kalshi_btc_lab.cli run-replay
-    ;;
-  set-domain)
-    new_domain="${1:-}"
-    if [ -z "${new_domain}" ]; then
-      echo "Usage: kalshi-lab set-domain <your.domain.com>" >&2
-      exit 1
-    fi
-    cp "${APP_DIR}/deploy/proxmox-vm/Caddyfile.example" "${CADDY_DIR}/Caddyfile"
-    printf 'KALSHI_PUBLIC_DOMAIN=%s\n' "${new_domain}" > "${APP_DIR}/deploy/proxmox-vm/.env"
-    chmod 600 "${APP_DIR}/deploy/proxmox-vm/.env"
-    compose up -d --force-recreate caddy
-    echo "Updated HTTPS domain to https://${new_domain}"
-    ;;
-  set-kalshi-key)
-    set_kalshi_key "$@"
-    ;;
-  reset-password)
-    curr_user="$(grep -E '^DASHBOARD_USERNAME=' "${SECRETS_DIR}/runtime.env" 2>/dev/null | head -n 1 | cut -d= -f2- || echo 'admin')"
-    curr_user="${curr_user:-admin}"
-    read -r -p "New dashboard username [${curr_user}]: " new_user
-    new_user="${new_user:-${curr_user}}"
-    read -r -s -p "New dashboard password (min 12 chars): " p1
-    echo ""
-    if [ "${#p1}" -lt 12 ]; then
-      echo "ERROR: Password must be at least 12 characters." >&2
-      exit 1
-    fi
-    read -r -s -p "Confirm new password: " p2
-    echo ""
-    if [ "${p1}" != "${p2}" ]; then
-      echo "ERROR: Passwords do not match." >&2
-      exit 1
-    fi
-    new_hash="$(printf '%s\n' "${p1}" | "${DOCKER[@]}" run --rm -i --user 1000:1000 kalshi-btc-lab:0.2.0 python -m kalshi_btc_lab.cli hash-password --stdin)"
-    unset p1 p2
-    case "${new_hash}" in
-      scrypt:*) ;;
-      *) echo "ERROR: Failed to generate scrypt hash." >&2; exit 1 ;;
-    esac
-    python3 - "${SECRETS_DIR}/runtime.env" "${new_user}" "${new_hash}" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-u = sys.argv[2].strip()
-h = sys.argv[3]
-lines = [
-    ln for ln in p.read_text().splitlines()
-    if not ln.startswith("DASHBOARD_USERNAME=") and not ln.startswith("DASHBOARD_PASSWORD_HASH=")
-]
-lines.append(f"DASHBOARD_USERNAME={u}")
-lines.append(f"DASHBOARD_PASSWORD_HASH='{h}'")
-p.write_text("\n".join(lines) + "\n")
-PY
-    chmod 600 "${SECRETS_DIR}/runtime.env"
-    compose up -d --force-recreate collector
-    echo "Updated dashboard login for user '${new_user}'."
-    ;;
-  update)
-    git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" pull --ff-only
-    compose build
-    compose up -d
-    ;;
-  *)
-    cat <<'USAGE'
-Usage: kalshi-lab <command>
-  start               Start collector + Caddy HTTPS proxy in background
-  stop                Stop stack cleanly (checkpoints SQLite WAL)
-  restart             Recreate containers
-  status              Show container status and disk growth
-  logs [service]      Follow container logs (collector or caddy)
-  replay              Run incremental L2 first-passage replay on collected windows
-  set-domain <host>   Switch from IP-only TLS to a real domain with Let's Encrypt HTTPS
-  set-kalshi-key      Install a read-only Kalshi API Key ID + PEM private key for WS/BRTI
-  reset-password      Change dashboard username and/or password in runtime.env
-  update              Pull latest main branch from GitHub, rebuild, and restart
-USAGE
-    ;;
-esac
-HELPER
-${SUDO} chmod 755 /usr/local/bin/kalshi-lab
+${SUDO} install -m 755 "${APP_DIR}/deploy/proxmox-vm/kalshi-lab" /usr/local/bin/kalshi-lab
 
 echo ""
 echo "==> Bootstrap configuration and preflight tests complete."
@@ -495,12 +323,12 @@ case "${START_NOW}" in
     echo "==> Stack not started yet so you can migrate existing data cleanly:"
     echo "    1) Copy raw/state/parquet/research into ${DATA_DIR} (with container stopped on source)"
     echo "    2) Fix data ownership:  sudo chown -R 1000:1000 ${DATA_DIR}"
-    echo "    3) Start the stack:     kalshi-lab start"
+    echo "    3) Start the stack:     sudo docker compose -p kalshi-btc-lab-public -f ${COMPOSE_FILE} up -d --no-build"
     echo "    4) Watch startup logs:  kalshi-lab logs collector"
     ;;
   *)
     echo "==> Starting Kalshi Research Lab + Caddy HTTPS reverse proxy..."
-    /usr/local/bin/kalshi-lab start
+    ${SUDO} docker compose -p kalshi-btc-lab-public -f "${COMPOSE_FILE}" up -d --no-build
     echo "==> Waiting for collector healthcheck..."
     for _ in $(seq 1 20); do
       HEALTH="$(${SUDO} docker inspect -f '{{.State.Health.Status}}' kalshi-btc-lab-collector 2>/dev/null || echo 'starting')"

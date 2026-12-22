@@ -63,7 +63,7 @@ IDEAS = {
 WRONG = {"higher_net": "it makes no more than the simple recipe by the end", "smaller_drop": "its worst drop is no smaller by the end",
          "stronger_stress": "it loses money with harder orders"}
 EXTRAS = {"time_of_day": "It wants to trade only at some hours, which the app cannot test.", "volatility_filter": "It wants a different calm check, which the app cannot test.",
-          "adaptive_size": "It wants to change its size after wins or losses, which the app cannot test.", "other_market": "It wants another market. This app only plays 15-minute Bitcoin games."}
+          "adaptive_size": "It wants to change its size after wins or losses, which the app cannot test.", "other_market": "It wants to bet on something else. This app only plays 15-minute Bitcoin games."}
 DECISIONS = {"approve": "Saved for a later version", "park": "Later", "reject": "No"}
 REASONS = {"distinct_and_testable": "It is new, and the app can test it", "needs_evidence": "It needs more proof first", "needs_protocol": "It needs a new kind of test",
            "already_covered": "Another recipe does this", "weak_mechanism": "The idea is not convincing", "too_similar": "Its slots are too much alike",
