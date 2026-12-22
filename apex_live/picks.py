@@ -23,8 +23,9 @@ WAIT_MESSAGES = {
     "Not enough slot cash for one contract.": "This slot doesn’t have enough cash for one contract.",
 }
 # The five-minute recipes already say what they are waiting for.
-PLAIN = ("Waiting until five minutes", "Started after five", "No fresh Bitcoin", "The price to beat was", "Bitcoin was too close",
-         "The five-minute moment", "Checking Bitcoin", "Nothing was for sale")
+PLAIN = ("Waiting until five minutes", "Not ready when five", "No fresh Bitcoin", "The price to beat was", "Bitcoin was too close",
+         "The five-minute moment", "Checking Bitcoin", "Waiting for enough", "No Bitcoin reading",
+         "Not a standard", "The price to beat changed")
 
 
 def clock(value, *, date=False):

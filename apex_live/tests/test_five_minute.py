@@ -9,9 +9,9 @@ import pytest
 
 from apex_live.desk import Desk
 from apex_live.reader import LiveRound, scores
-from apex_live.recipes import FAVORITES, QUIET, RECIPES, SIMULATED, ALL, describe, five_minute, most_it_can_cost
+from apex_live.recipes import FAVORITES, QUIET, RECIPES, SIMULATED, ALL, describe, five_minute, share_cost
 from apex_live.tests.test_desk import BASE, Fake, OPEN, TICKER, fill, quote
-from kalshi_btc_lab.economics import net_buy_cost
+from kalshi_btc_lab.economics import OrderFeeAccumulator, net_buy_cost
 from kalshi_btc_lab.favorites.execution import order_for
 from kalshi_btc_lab.favorites.recipes import KEYS
 from kalshi_btc_lab.orderbook import OrderBookState
@@ -22,8 +22,8 @@ CUTOFF = OPEN + timedelta(minutes=10)
 EARLY = CUTOFF - timedelta(hours=1)
 
 
-def signal(gap="210.5", side="yes", **more):
-    return dict(cutoff=utc_iso(CUTOFF), side=side, gap=gap, **more)
+def signal(gap="210.5", side="yes"):
+    return dict(cutoff=utc_iso(CUTOFF), price=str(97000 + D(gap) * (1 if side == "yes" else -1)), strike="97000", kind="greater_or_equal")
 
 
 def after(seconds=1, *, five=signal(), yes="0.90", no="0.08", size="500"):
@@ -76,8 +76,7 @@ def test_the_order_is_the_one_paper_would_send_up_to_a_hundred(percent, asks):
     wanted = min(paper[0], 100)
     assert why is None and order[0] == "yes" and wanted - 1 <= order[2] <= wanted
     assert order[1] == paper[1] or wanted < paper[0] and order[1] < paper[1]
-    assert most_it_can_cost(order[1], order[2]) <= D(90) * percent / 100
-    assert net_buy_cost(order[1], order[2]) < most_it_can_cost(order[1], order[2])
+    assert net_buy_cost(order[1], order[2]) < share_cost(order[1], order[2]) <= D(90) * percent / 100
     # The slot's own limit wins, at the lowest price that fills it.
     capped, _ = ask(q, f"gap200_pct{percent}", cash="90", most=2)
     assert capped[2] == min(2, order[2]) and capped[1] <= order[1]
@@ -99,7 +98,7 @@ def test_only_the_first_five_seconds_count():
 
 
 @pytest.mark.parametrize("five,words_", [(None, "Checking"), (signal("199.99"), "too close"), (dict(cutoff=utc_iso(CUTOFF), reason="brti"), "fresh Bitcoin price"),
-                                         (dict(cutoff=utc_iso(CUTOFF), reason="strike"), "price to beat"), (signal("0", None), "too close")])
+                                         (dict(cutoff=utc_iso(CUTOFF), reason="strike"), "price to beat"), (signal("0"), "too close")])
 def test_no_signal_never_buys_and_says_why(five, words_):
     order, why = ask(after(five=five))
     assert order is None and words_ in why
@@ -113,7 +112,7 @@ def test_exactly_at_the_gap_counts():
 
 def test_a_signal_from_another_round_or_a_broken_book_stops_for_review():
     from apex_live.exchange import Review
-    for q in (after(five=dict(signal(), cutoff=utc_iso(CUTOFF - timedelta(minutes=15)))), after(yes="0.95", no="0.08"), after(five=signal("NaN")), after(five=signal(side="up"))):
+    for q in (after(five=dict(signal(), cutoff=utc_iso(CUTOFF - timedelta(minutes=15)))), after(yes="0.95", no="0.08"), after(five=dict(signal(), price="NaN")), after(five=dict(signal(), kind="less"))):
         with pytest.raises(Review):
             ask(q)
 
@@ -121,7 +120,130 @@ def test_a_signal_from_another_round_or_a_broken_book_stops_for_review():
 def test_too_little_money_and_no_offers():
     assert "cash" in ask(after(), "gap200_pct5", cash="15")[1]
     assert ask(after(), "gap200_pct5", cash="0")[0] is None and ask(after(), cash="-3")[0] is None
-    assert "for sale" in ask(after(size="0.5"))[1]
+    # More can be offered within the five seconds, so this is not a skip yet.
+    assert ask(after(size="0.5"))[1] == "Waiting for enough contracts for sale."
+
+
+@pytest.mark.parametrize("price", ("0.991", "0.93", "0.6", "0.5", "0.013"))
+def test_even_a_fill_in_hundredths_stays_inside_the_share(price):
+    fees, spent = OrderFeeAccumulator(), D(0)
+    for _ in range(300):
+        spent -= fees.apply_fill(side_action="buy", price=D(price), contracts=D("0.01")).cash_delta
+    assert net_buy_cost(D(price), 3) <= spent <= share_cost(D(price), D(3)) <= net_buy_cost(D(price), 3) + D("0.0304")
+
+
+def test_the_side_and_the_distance_always_come_from_the_two_prices():
+    lying = dict(signal("20"), side="yes", gap="200")
+    assert "too close" in ask(after(five=lying))[1]
+
+
+def test_an_offer_between_the_allowed_prices_never_counts():
+    q = after()
+    q["bids"] = {"yes": [["0.01", "5"]], "no": [["0.405", "99"], ["0.40", "1"]]}
+    assert ask(q) == (None, "Waiting for a fresh price.")
+    # One the order would not reach does no harm.
+    q["bids"]["no"] = [["0.40", "500"], ["0.395", "5"]]
+    assert ask(q)[0][1] == D("0.60")
+
+
+def test_only_standard_rounds_are_traded():
+    q = after()
+    minute = timedelta(minutes=1)
+    q.update(open=utc_iso(OPEN + minute), close=utc_iso(OPEN + 16 * minute))
+    assert "standard" in ask(q, now=CUTOFF + minute + timedelta(seconds=1))[1]
+
+
+def test_a_restart_or_a_late_payout_after_the_mark_waits_for_the_next_round(desk):
+    start(desk, key="gap200_pct50")
+    at(desk, 1)
+    restored = Desk(desk.home, desk.feed, desk.client, desk.clock)
+    restored.step()
+    assert not desk.client.sent and "Not ready" in restored.statuses[1] and restored.slots[1]["running"]
+    restored.db.close()
+    # The last round pays out just after the mark. Its money must not enlarge this purchase.
+    before = OPEN - timedelta(minutes=15)
+    last = dict(ticker=TICKER.replace("-15", "-00"), side="yes", qty="100", cost="90", proceeds="0", at=utc_iso(before), close=utc_iso(OPEN))
+    desk.save(dict(desk.slots[1], cash="10", position=last), None)
+    desk.client.payout = D(100)
+    desk.step()
+    assert D(desk.slots[1]["cash"]) == 110 and not desk.slots[1]["position"]
+    at(desk, 2)
+    desk.step()
+    assert not desk.client.sent and "Not ready" in desk.statuses[1]
+
+
+def test_nothing_is_sent_when_saving_the_order_used_up_the_time(desk):
+    start(desk)
+    at(desk, 4.9)
+    save = desk.save
+
+    def slow(state, event):
+        save(state, event)
+        if event and event["action"] == "Sending order":
+            desk.clock = lambda: CUTOFF + timedelta(seconds=5.05)
+    desk.save = slow
+    desk.step()
+    state = desk.slots[1]
+    assert not desk.client.sent and state["running"] and not state["pending"] and "passed" in desk.statuses[1]
+    actions = [h["action"] for h in desk.view()["history"]]
+    assert actions[:2] == ["Ran out of time. Nothing was sent.", "Sending order"]
+
+
+@pytest.mark.parametrize("change", [dict(floor_strike=97050.5), dict(floor_strike=None), dict(strike_type="less")])
+def test_kalshis_own_record_must_show_the_same_price_to_beat(desk, change):
+    start(desk)
+    at(desk, 1)
+    market = desk.client.market
+    desk.client.market = lambda ticker: dict(market(ticker), **change)
+    desk.step()
+    assert not desk.client.sent and "changed" in desk.statuses[1] and desk.slots[1]["running"]
+
+
+def test_a_slow_account_check_ends_at_the_deadline_so_sales_can_go(desk):
+    start(desk)
+    at(desk, 4.5)
+    asked = []
+
+    def balance():
+        desk.clock = lambda: CUTOFF + timedelta(seconds=6)
+        return D(1000)
+    desk.client.balance = balance
+    desk.client.market = desk.client.check_position = lambda *a: asked.append(a)
+    desk.step()
+    assert not asked and not desk.client.sent and "passed" in desk.statuses[1]
+
+
+def test_four_slots_with_real_waiting_times(desk):
+    """Every request takes 80 ms and the worker looks every 150 ms, as measured on the server."""
+    for slot, key in enumerate(("gap150_pct5", "gap200_pct10", "gap200_pct25", "gap150_pct50"), 1):
+        start(desk, slot, key)
+    moment = [CUTOFF + timedelta(seconds=.6)]
+    desk.clock = lambda: moment[0]
+    times = []
+
+    def wait(requests=1):
+        moment[0] += timedelta(milliseconds=80 * requests)
+        desk.feed.write_text(json.dumps(after((moment[0] - CUTOFF).total_seconds() - .05)))
+    real, market, submit = desk.client.available, desk.client.market, desk.client.submit
+    desk.client.balance = lambda: (wait(2), real)[1]
+    desk.client.market = lambda ticker: (wait(), market(ticker))[1]
+    desk.client.check_position = lambda *a: wait(2)
+
+    def send(payload):
+        times.append((moment[0] - CUTOFF).total_seconds())
+        wait()
+        return submit(payload)
+
+    def resolve(pending):
+        wait(2)
+        n = D(pending["payload"]["count"])
+        return dict(qty=str(n), gross=str(n * D(".92")), fees="0.05", order_id="synthetic")
+    desk.client.submit, desk.client.resolve = send, resolve
+    while moment[0] < CUTOFF + timedelta(seconds=8):
+        moment[0] += timedelta(milliseconds=150)
+        desk.feed.write_text(json.dumps(after((moment[0] - CUTOFF).total_seconds() - .05)))
+        desk.step()
+    assert len(times) == 4 and times == sorted(times) and times[-1] < 5
 
 
 def test_one_order_per_round_held_to_the_result(desk):
@@ -205,7 +327,7 @@ def test_four_slots_buy_the_same_side_in_one_window(desk):
     for slot, key in enumerate(("gap150_pct5", "gap200_pct10", "gap200_pct25", "gap150_pct50"), 1):
         start(desk, slot, key)
     at(desk, 1)
-    for n in (5, 10, 27, 54):
+    for n in (5, 10, 26, 53):
         desk.step()
         assert D(desk.client.sent[-1]["count"]) == n
         desk.step() if desk.client.result else None
@@ -260,21 +382,33 @@ def test_the_reader_uses_the_newest_price_known_at_the_cutoff(live):
     current.decide(db, root, CUTOFF)
     current.decide(db, root, CUTOFF + timedelta(seconds=.2))
     assert current.five is None, "a price that arrived in time may still be on its way to the disk"
+    current.decide(db, root, CUTOFF + timedelta(seconds=1.6))
+    assert current.five is None, "however long that takes"
     tick(db, 0, 96000)  # Received after the cutoff. It proves the earlier ones are saved, and never counts itself.
-    current.decide(db, root, CUTOFF + timedelta(seconds=.4))
-    assert current.five == dict(cutoff=utc_iso(CUTOFF), side="yes", gap="210.5", price="97210.5", strike="97000")
+    assert current.decide(db, root, CUTOFF + timedelta(seconds=1.7)) is True
+    assert current.five == dict(cutoff=utc_iso(CUTOFF), price="97210.5", strike="97000", kind="greater_or_equal")
     tick(db, -1, 99999, .2)
-    current.decide(db, root, CUTOFF + timedelta(seconds=2))
+    assert current.decide(db, root, CUTOFF + timedelta(seconds=2)) is False
     assert current.five["price"] == "97210.5"
 
 
-def test_the_reader_decides_without_a_later_price_after_a_moment(live):
+def test_the_reader_never_decides_without_proof_or_after_the_deadline(live):
     current, db, root = live
     tick(db, -1, 96700)
-    current.decide(db, root, CUTOFF + timedelta(seconds=1.4))
+    current.decide(db, root, CUTOFF + timedelta(seconds=4.9))
     assert current.five is None
-    current.decide(db, root, CUTOFF + timedelta(seconds=1.6))
-    assert current.five["side"] == "no" and current.five["gap"] == "300"
+    tick(db, 1, 96700)
+    current.decide(db, root, CUTOFF + timedelta(seconds=5.1))
+    assert current.five is None
+    assert ask(after(5.2, five=None)) == (None, "No Bitcoin reading was ready with five minutes left. Skipped this round.")
+
+
+@pytest.mark.parametrize("stamp", ("yesterday", "9999", "", 7))
+def test_a_damaged_time_never_stops_the_reader(live, stamp):
+    current, db, root = live
+    tick(db, -1, 97500)
+    db.execute("insert into brti_observations(index_id,channel,source_ts_ms,received_at_utc,value,raw_json) values('BRTI','cfbenchmarks_value',1,?,'x','{')", (stamp,))
+    assert current.decide(db, root, CUTOFF + timedelta(seconds=1)) is False and current.five is None
 
 
 @pytest.mark.parametrize("setup,reason", [(lambda c, db: None, "brti"), (lambda c, db: tick(db, -3.5, 97500, .1), "brti"),
@@ -283,6 +417,7 @@ def test_the_reader_decides_without_a_later_price_after_a_moment(live):
 def test_a_price_nobody_can_trust_gives_a_reason_and_no_side(live, setup, reason):
     current, db, root = live
     setup(current, db)
+    tick(db, 1, 90000)
     current.decide(db, root, CUTOFF + timedelta(seconds=2))
     assert current.five == dict(cutoff=utc_iso(CUTOFF), reason=reason)
 
@@ -292,6 +427,7 @@ def test_a_price_to_beat_learned_after_the_cutoff_never_counts(live):
     late = LiveRound(dict(Fake().market(TICKER), ticker=TICKER), CUTOFF)
     late.learn(db, lambda: CUTOFF + timedelta(seconds=.1))
     tick(db, -1, 97500)
+    tick(db, 1, 97500)
     late.decide(db, root, CUTOFF + timedelta(seconds=2))
     assert late.five["reason"] == "strike"
 
@@ -299,27 +435,34 @@ def test_a_price_to_beat_learned_after_the_cutoff_never_counts(live):
 def test_a_busy_database_is_tried_again(live):
     current, db, root = live
     tick(db, -1, 97500)
+    tick(db, 1, 90000)
     (root / "state/kalshi_lab.sqlite3").rename(root / "state/away")
     current.decide(db, root, CUTOFF + timedelta(seconds=2))
     assert current.five is None
     (root / "state/away").rename(root / "state/kalshi_lab.sqlite3")
     current.decide(db, root, CUTOFF + timedelta(seconds=2.1))
-    assert current.five["side"] == "yes"
+    assert current.five["price"] == "97500"
 
 
 def test_the_signal_travels_with_every_later_quote(live):
     current, db, root = live
     tick(db, -1, 97500)
+    tick(db, 1, 97500)
 
     def frame(seconds, seq):
         ts = CUTOFF + timedelta(seconds=seconds)
         return current.consume(dict(session_id="t", received_at_utc=utc_iso(ts), batch_eval_boundary=True, l2_clear_gen=1, ticker_active=True, eval_fee_confirmed=True,
                                     eval_fee_multiplier="1", ws_message=dict(type="orderbook_snapshot", sid=1, seq=seq, sending_ts_ms=int(ts.timestamp() * 1000),
                                                                              msg=dict(market_ticker=TICKER, yes_dollars_fp=[[".90", "500"]], no_dollars_fp=[[".08", "500"]]))), ts)
-    assert frame(-1, 1)["five"] is None
-    current.decide(db, root, CUTOFF + timedelta(seconds=2))
+    q = frame(.5, 1)
+    assert q["five"] is None
+    # The price arrives after the last change of the book. That same book is still for sale.
+    assert current.decide(db, root, CUTOFF + timedelta(seconds=1.4)) and current.quote == dict(q, five=current.five)
+    assert ask(current.quote, now=CUTOFF + timedelta(seconds=1.5))[0] == ("yes", D("0.92"), 10)
     q = frame(2.1, 2)
     assert q["features"] is None and ask(q)[0] == ("yes", D("0.92"), 10)
+    current.gap(CUTOFF + timedelta(seconds=2.2))
+    assert current.quote is None
 
 
 def test_practice_results_include_the_five_minute_recipes(tmp_path):

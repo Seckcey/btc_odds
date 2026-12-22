@@ -1,14 +1,15 @@
 """The practice rule definitions are shared. Live orders always use real IOC fills."""
 
 from dataclasses import replace
-from decimal import Decimal as D, ROUND_FLOOR
+from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
 import math
 
 from kalshi_btc_lab.economics import (
-    DEFAULT_TAPERED_PRICE_RANGES, minimum_exit_grid_bid, net_buy_cost, snap_price_to_grid,
+    DEFAULT_TAPERED_PRICE_RANGES, TAKER_COEFFICIENT, minimum_exit_grid_bid, net_buy_cost, snap_price_to_grid,
 )
 from kalshi_btc_lab.favorites.execution import affordable
-from kalshi_btc_lab.favorites.recipes import BEFORE_CLOSE, DEADLINE, RECIPES as FIVE_MINUTE, Recipe as FiveMinute
+from kalshi_btc_lab.favorites.recipes import BEFORE_CLOSE, DEADLINE, RECIPES as FIVE_MINUTE, YES_ABOVE, Recipe as FiveMinute
+from kalshi_btc_lab.favorites.source import is_game, strike_value
 from kalshi_btc_lab.orderbook import OrderBookState
 from kalshi_btc_lab.quiet import ORIGINAL, RECIPES as BASE
 from kalshi_btc_lab.quiet_trials import TRIALS, EXECUTION_TRIALS
@@ -78,47 +79,78 @@ def most_it_can_cost(limit, quantity):
     return net_buy_cost(limit, quantity) + D(".01") + quantity * D(".0001")
 
 
+def share_cost(limit, quantity):
+    """The most a five-minute purchase can cost, so its share of the cash is a real limit.
+
+    Every hundredth of a contract can be its own fill. Each can round up a microdollar of fee and a ten-thousandth of
+    a dollar of balance, and a fill this small gets none of it back.
+    """
+    each = limit + TAKER_COEFFICIENT * limit * (1 - limit) + 100 * (D(".000001") + D(".0001"))
+    return (quantity * each).quantize(D(".0001"), rounding=ROUND_CEILING)
+
+
 UNKNOWN = {
     "brti": "No fresh Bitcoin price at five minutes left. Skipped this round.",
     "strike": "The price to beat was not known at five minutes left. Skipped this round.",
 }
 
 
+LATE = "The five-minute moment passed. Waiting for the next round."
+
+
+def deadline(q):
+    """A later order would be a different experiment. Paper counts it as a miss too."""
+    return parse_utc(q["close"]) - BEFORE_CLOSE + DEADLINE
+
+
+def same_target(signal, market):
+    """Kalshi's own record must still show the price to beat that chose the side."""
+    return strike_value(market.get("floor_strike")) == amount(signal["strike"]) and market.get("strike_type") == signal["kind"]
+
+
 def five_minute(q, recipe, now, since, cash, most, ranges=None):
-    """Paper's rule on the latest real offers. Returns the order (side, limit, count), or None and the reason."""
+    """Paper's rule on the latest real offers. Returns the order (side, limit, count), or None and the reason.
+
+    `since` is when the slot was last ready to decide: started, back after a restart, or paid for its last trade.
+    """
+    if not is_game(dict(ticker=q["ticker"], open_time=q["open"], close_time=q["close"])):
+        return None, "Not a standard 15-minute round. Skipped this round."
     cutoff = parse_utc(q["close"]) - BEFORE_CLOSE
     if now <= cutoff:
         return None, "Waiting until five minutes are left."
     if since > cutoff:
-        return None, "Started after five minutes were left. Waiting for the next round."
+        return None, "Not ready when five minutes were left. Waiting for the next round."
     signal = q.get("five")
-    if signal:
-        check(parse_utc(signal["cutoff"]) == cutoff)
-        if signal.get("reason"):
-            return None, UNKNOWN[signal["reason"]]
-        if amount(signal["gap"]) < recipe.gap:
-            return None, "Bitcoin was too close to the price to beat. Skipped this round."
-    # A late order would be a different experiment. Paper counts it as a miss too.
-    if now > cutoff + DEADLINE:
-        return None, "The five-minute moment passed. Waiting for the next round."
     if not signal:
+        if now > deadline(q):
+            return None, "No Bitcoin reading was ready with five minutes left. Skipped this round."
         return None, "Checking Bitcoin with five minutes left."
-    side = signal["side"]
-    check(side in ("yes", "no"))
+    check(parse_utc(signal["cutoff"]) == cutoff)
+    if signal.get("reason"):
+        return None, UNKNOWN[signal["reason"]]
+    # The side and the distance always come from the two prices, so they cannot disagree.
+    check(signal["kind"] in YES_ABOVE)
+    ahead = amount(signal["price"]) - amount(signal["strike"])
+    if abs(ahead) < recipe.gap:
+        return None, "Bitcoin was too close to the price to beat. Skipped this round."
+    if now > deadline(q):
+        return None, LATE
+    side = "yes" if ahead > 0 else "no"
     budget = (max(D(0), cash) * recipe.percent / 100).quantize(D(".0001"), rounding=ROUND_FLOOR)
     asks = [(price, size) for price, size in ladder(q).asks_ascending(side) if 0 < price < 1]
     best, limit, depth = D(0), None, D(0)
     for price, size in asks:
         depth += size
         count = min(affordable(price, budget, D(1)), depth.to_integral_value(rounding=ROUND_FLOOR), D(most))
-        while count and most_it_can_cost(price, count) > budget:
+        while count and share_cost(price, count) > budget:
             count -= 1
         if count > best:
             best, limit = count, price
     if not best:
-        short = asks and not affordable(asks[0][0], budget, D(1))
-        return None, "Not enough slot cash for one contract." if short else "Nothing was for sale. Skipped this round."
-    if not snap_price_to_grid(limit, ranges or q.get("price_ranges") or DEFAULT_TAPERED_PRICE_RANGES):
+        short = asks and share_cost(asks[0][0], D(1)) > budget
+        return None, "Not enough slot cash for one contract." if short else "Waiting for enough contracts for sale."
+    grid = ranges or q.get("price_ranges") or DEFAULT_TAPERED_PRICE_RANGES
+    if not all(snap_price_to_grid(price, grid) for price, _ in asks if price <= limit):
         return None, "Waiting for a fresh price."
     return (side, limit, best), None
 

@@ -26,6 +26,13 @@ const assert = require("node:assert/strict");
     await five.locator("select").selectOption({label:/^\$200 gap, 25% of money/.exec(await five.locator("option[value=gap200_pct25]").innerText()).input});
     assert.equal(await five.locator("[name=quantity]").inputValue(),"100");
     assert.equal(await five.locator(".size-label").innerText(),"Most contracts per buy");
+    // A smaller limit stays when only the gap or the share changes. Another kind of recipe suggests its own size.
+    await five.locator("[name=quantity]").fill("7");
+    await five.locator("select").selectOption("gap150_pct25");
+    assert.equal(await five.locator("[name=quantity]").inputValue(),"7");
+    await five.locator("select").selectOption("no_stop");
+    await five.locator("select").selectOption("gap200_pct25");
+    assert.equal(await five.locator("[name=quantity]").inputValue(),"100");
     await five.locator("[name=budget]").fill("40");
     assert.match(await five.locator(".estimate").innerText(),/^Spends up to \$10\.00 with fees on the first purchase, and never more than 100 contracts\./);
     assert.match(await five.locator(".rule").innerText(),/5 minutes left.*at least \$200.*Up to 25%/);

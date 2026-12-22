@@ -43,7 +43,8 @@ class Fake:
         self.sent = []
 
     def market(self,ticker):
-        return {"open_time":quote()["open"], "close_time":quote()["close"],"price_ranges":DEFAULT_TAPERED_PRICE_RANGES}
+        return {"open_time":quote()["open"], "close_time":quote()["close"],"price_ranges":DEFAULT_TAPERED_PRICE_RANGES,
+                "floor_strike":97000, "strike_type":"greater_or_equal"}
 
     def balance(self):
         return self.available

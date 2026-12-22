@@ -4,9 +4,11 @@ function update(form, selected=false) {
   const option = form.elements.recipe.selectedOptions[0];
   if (!option) return;
   const quantity = form.elements.quantity;
-  if (selected) quantity.value = option.dataset.size;
-  const size = quantity.valueAsNumber;
   const share = Number(option.dataset.share);
+  // A limit set for one five-minute recipe stays when changing to another.
+  if (selected && !(share && form.dataset.share)) quantity.value = option.dataset.size;
+  form.dataset.share = share || "";
+  const size = quantity.valueAsNumber;
   form.querySelector(".size-label").textContent = share ? "Most contracts per buy" : "Contracts per buy";
   form.querySelector(".result").textContent = option.dataset.real;
   form.querySelector(".practice").textContent = option.dataset.score;

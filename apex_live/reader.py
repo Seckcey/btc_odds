@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import time
 
-from kalshi_btc_lab.favorites.recipes import BEFORE_CLOSE, VISIBLE, YES_ABOVE
+from kalshi_btc_lab.favorites.recipes import BEFORE_CLOSE, DEADLINE, YES_ABOVE
 from kalshi_btc_lab.favorites.source import choose, recent_ticks, strike_value
 from kalshi_btc_lab.quiet import Quotes
 from kalshi_btc_lab.quiet_worker import INPUT, Round, Tape, current_market, open_reader, publish
@@ -37,7 +37,7 @@ class LiveRound(Round):
         # If opening peaks are unknown, this round can price exits but not entries.
         self.interrupted = True
         self.cutoff = self.close - BEFORE_CLOSE
-        self.strike = self.five = None
+        self.strike = self.five = self.quote = None
 
     def learn(self, db, clock=utc_now):
         """Keep the price to beat while it still counts. One first seen after the cutoff never does, as on Paper."""
@@ -48,19 +48,23 @@ class LiveRound(Round):
             self.strike = strike_value(row[0]), row[1]
 
     def decide(self, db, root, now):
-        """Which side was ahead with five minutes left, from what had arrived by then. It is decided once."""
-        if self.five or now <= self.cutoff:
-            return
+        """Find Bitcoin's price with five minutes left, from what had arrived by then. True once, when it is known.
+
+        Nothing here may stop the reader. The other recipes need its prices to sell.
+        """
+        if self.five or not self.cutoff < now <= self.cutoff + DEADLINE:
+            return False
         try:
             newest = db.execute(
                 "SELECT received_at_utc FROM brti_observations ORDER BY received_at_utc DESC LIMIT 1"
             ).fetchone()
             # Prices are saved in order. One from after the cutoff proves that no earlier one is still on its way.
-            if now < self.cutoff + VISIBLE and not (newest and parse_utc(newest[0]) > self.cutoff):
-                return
+            # Without that proof the round is skipped. A later save could change the side.
+            if not newest or parse_utc(newest[0]) <= self.cutoff:
+                return False
             tick = choose(recent_ticks(root, self.cutoff), self.cutoff)
-        except sqlite3.OperationalError:
-            return
+        except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+            return False
         found = dict(cutoff=utc_iso(self.cutoff))
         strike, kind = self.strike or (None, None)
         if not tick:
@@ -68,10 +72,19 @@ class LiveRound(Round):
         elif strike is None or kind not in YES_ABOVE:
             found["reason"] = "strike"
         else:
-            gap = tick.price - strike
-            found.update(side="yes" if gap > 0 else "no" if gap < 0 else None, gap=str(abs(gap)),
-                         price=str(tick.price), strike=str(strike))
+            found.update(price=str(tick.price), strike=str(strike), kind=kind)
         self.five = found
+        if self.quote:
+            self.quote["five"] = found
+        return True
+
+    def gap(self, at=None):
+        self.quote = None
+        super().gap(at)
+
+    def invalidate(self, *args, **kwargs):
+        self.quote = None
+        super().invalidate(*args, **kwargs)
 
     def consume(self, rec, now):
         # A boundary following a long interruption can skip entry_row entirely.
@@ -83,6 +96,8 @@ class LiveRound(Round):
                 price_ranges=self.market["price_ranges"],
                 five=self.five,
             )
+            # The desk has this one until the book changes. The Bitcoin price can arrive in between.
+            self.quote = quote
         return quote
 
 
@@ -206,7 +221,8 @@ def run():
                 except sqlite3.OperationalError:
                     logging.warning("Price to beat temporarily unavailable")
         if current:
-            current.decide(db, INPUT, utc_now())
+            if current.decide(db, INPUT, utc_now()) and current.quote:
+                publish(feed, current.quote)
             tape.drain(current, INPUT / "raw", feed)
         if reporting:
             try:

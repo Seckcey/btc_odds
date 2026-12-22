@@ -93,7 +93,7 @@
 <p class="result">{{ stats(a,a.recipe) }}</p>
 <p><strong>Assigned {{ money(a.budget) }} · {% if a.recipe in favorites %}Up to {{ favorites[a.recipe].percent }}% of its cash, at most {{ a.quantity }} contracts{% else %}{{ a.quantity }} contracts per buy{% endif %}</strong></p><p> {{ describe(recipes[a.recipe]) }}</p>
 {% set score=scores.get(a.recipe) %}
-{% if score %}<p class="practice">Practice {{ money(score.net) }} · {{ rate(score) }} wins · {{ score.days }} days · {{ score.trades }} trades · {{ score.as_of[:16] }} UTC</p>{% endif %}
+{% if score %}<p class="practice">Practice {{ money(score.net) }} · {{ rate(score) }} wins · {{ "running " if a.recipe in favorites }}{{ score.days }} days · {{ score.trades }} trades · {{ score.as_of[:16] }} UTC</p>{% endif %}
 {% endif %}
 <p class="state">{{ a.status }}</p>
 {% if a.cash|float < 0 %}<p class="warn">Actual charges exceeded this slot’s cash. No new buys with a deficit. Check the balance.</p>{% endif %}
@@ -126,8 +126,8 @@
 {% for key in keys %}{% set r=recipes[key] %}{% set score=scores.get(key) %}
 <option value="{{ key }}" data-rule="{{ describe(r) }}"
  {% if key in favorites %}data-size="100" data-share="{{ r.percent }}"{% else %}data-size="{{ r.entry.contracts|int }}" data-band="{{ r.entry.min_ask }},{{ r.entry.max_ask }}"{% endif %}
- data-real="{{ stats(a,key) }}" data-score="{% if score %}Practice {{ money(score.net) }} from {{ money(score.start) }} · {{ rate(score) }} wins · {{ score.trades }} trades · {{ score.days }} days · {{ score.as_of[:16] }} UTC{% else %}Practice results unavailable{% endif %}"
- {% if key == a.recipe %}selected{% endif %} {% if key not in live %}disabled{% endif %}>{{ recipe_name(key) }}{% if score and key in live %} · {{ money(score.net) }} · {{ rate(score) }} · {{ score.days }}d{% endif %}</option>
+ data-real="{{ stats(a,key) }}" data-score="{% if score %}Practice {{ money(score.net) }} from {{ money(score.start) }} · {{ rate(score) }} wins · {{ score.trades }} trades · {{ "running " if key in favorites }}{{ score.days }} days · {{ score.as_of[:16] }} UTC{% else %}Practice results unavailable{% endif %}"
+ {% if key == a.recipe %}selected{% endif %} {% if key not in live %}disabled{% endif %}>{{ recipe_name(key) }}{% if score and key in live %} · {{ money(score.net) }} · {{ rate(score) }}{% if key not in favorites %} · {{ score.days }}d{% endif %}{% endif %}</option>
 {% endfor %}</optgroup>{% endfor %}</select></label>
 <p class="result"></p><p class="practice"></p><p class="rule"></p>
 {% if a.funded %}<input type="hidden" name="remaining" value="yes">{% endif %}

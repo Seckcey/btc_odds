@@ -16,7 +16,9 @@ from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 from .exchange import Exchange, MARKET, Review, amount, check
 from .ledger import Ledger, SLOTS, finish, split
 from .orders import intent, exit_plan
-from .recipes import FAVORITES, RECIPES, candidate, five_minute, most_it_can_cost
+from .recipes import (
+    FAVORITES, LATE, RECIPES, candidate, deadline, five_minute, most_it_can_cost, same_target, share_cost,
+)
 
 
 class FeedUnavailable(Exception):
@@ -55,6 +57,8 @@ class Desk(Ledger):
         self.heartbeat = None
         self.cursor = 0
         self.due = dict.fromkeys(SLOTS, 0)
+        # A five-minute recipe decides at one moment. It must have been running, with its cash known, by then.
+        self.ready = dict.fromkeys(SLOTS, clock())
 
     def worker_ok(self):
         return not hasattr(self, "worker") or (
@@ -401,15 +405,16 @@ class Desk(Ledger):
         self.balance = None
         for i in positions:
             self.statuses[i] = "Settlement verified."
+            self.ready[i] = self.clock()
 
     def notice(self, state, message):
         with self.lock:
             if self.slots[state["slot"]] is state:
                 self.statuses[state["slot"]] = message
 
-    @staticmethod
-    def five_minute(q, state, now, ranges=None):
-        return five_minute(q, RECIPES[state["recipe"]], now, parse_utc(state["since"]),
+    def five_minute(self, q, state, now, ranges=None):
+        since = max(parse_utc(state["since"]), self.ready[state["slot"]])
+        return five_minute(q, RECIPES[state["recipe"]], now, since,
                            amount(state["cash"], signed=True), state["quantity"], ranges)
 
     def _attempt(self, slot):
@@ -450,6 +455,15 @@ class Desk(Ledger):
         ticker = q["ticker"]
         recipe = RECIPES[state["recipe"]]
         quantity = D(state["quantity"])
+        favorite = recipe.key in FAVORITES
+        cost = share_cost if favorite else most_it_can_cost
+
+        def late():
+            """Stop checking the account as soon as the order could no longer leave. A sale may be waiting."""
+            if favorite and not pos and self.clock() > deadline(q):
+                self.notice(state, LATE)
+                return True
+
         with self.lock:
             if self.version != version:
                 return False
@@ -468,7 +482,7 @@ class Desk(Ledger):
                 if state["last_market"] == ticker:
                     self.statuses[slot] = "This round is done. Waiting for the next one."
                     return False
-                if recipe.key in FAVORITES:
+                if favorite:
                     signal, reason = self.five_minute(q, state, now)
                     if not signal:
                         self.statuses[slot] = reason
@@ -484,7 +498,7 @@ class Desk(Ledger):
                 if (held and held["side"] != side) or any(r["side"] != side for r in rows):
                     self.statuses[slot] = "Opposite signal. This round already traded the other side."
                     return False
-                needed = most_it_can_cost(limit, quantity)
+                needed = cost(limit, quantity)
                 if needed > amount(state["cash"], signed=True):
                     self.statuses[slot] = "Not enough slot cash for this size."
                     return False
@@ -497,11 +511,18 @@ class Desk(Ledger):
             if self.client.balance() < allocated:
                 self.notice(state, "Combined slot cash exceeds available funds. Check balance.")
                 return False
+            if late():
+                return False
             market = self.client.market(ticker)
             check(
                 parse_utc(market["close_time"]) == parse_utc(q["close"])
                 and parse_utc(market["open_time"]) == parse_utc(q["open"])
             )
+            if late():
+                return False
+            if favorite and not same_target(q["five"], market):
+                self.notice(state, "The price to beat changed. Skipped this round.")
+                return False
         if not pos and rows and not held:
             # A previous slot finished before this entry. Verify the entire flat round.
             check(not self.client._remaining_fills(dict(qty="0", ticker=ticker, side=side), rows))
@@ -523,15 +544,15 @@ class Desk(Ledger):
                 req = exit_plan(latest, pos, now, recipe.key)
                 if not req:
                     return False
-            elif recipe.key in FAVORITES:
+            elif favorite:
                 # Prices move while the account is checked. Size the order again on the newest offers,
-                # inside the same five seconds. Another side is another signal, so it is not followed.
+                # inside the same five seconds. The Bitcoin reading must still be the one that was checked.
                 signal, reason = self.five_minute(latest, state, now, market["price_ranges"])
-                if not signal or signal[0] != side:
+                if not signal or latest["five"] != q["five"]:
                     self.statuses[slot] = reason or "Waiting for a fresh price."
                     return False
                 side, limit, quantity = signal
-                needed = most_it_can_cost(limit, quantity)
+                needed = cost(limit, quantity)
                 if self.cap and self.spent(ticker) + needed > D(self.cap):
                     self.statuses[slot] = "Combined round limit reached."
                     return False
@@ -551,6 +572,14 @@ class Desk(Ledger):
                 dict(action="Sending order", ticker=ticker, request=req),
             )
             self.due[slot] = time.monotonic() + 0.25
+            if favorite and not pos and (self.clock() > deadline(q) or not fresh(latest, self.clock())):
+                # Saving the order took too long. It never left, so there is nothing to look up.
+                self.save(
+                    dict(self.slots[slot], pending=None),
+                    dict(action="Ran out of time. Nothing was sent.", ticker=ticker),
+                )
+                self.statuses[slot] = LATE
+                return False
             try:
                 result = self.client.submit(req["payload"])
             except (httpx.HTTPStatusError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
