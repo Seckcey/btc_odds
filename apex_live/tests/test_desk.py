@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from apex_live.desk import Desk, intent
-from apex_live.exchange import Exchange, Review
+from apex_live.exchange import Exchange, Review, time_left
 from apex_live.login import issue
 from apex_live.web import create_app
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES
@@ -53,6 +53,7 @@ class Fake:
         assert ticker == TICKER and self.expected == expected
 
     def submit(self,payload):
+        time_left()
         self.sent.append(payload)
         if self.fail:
             raise httpx.ReadTimeout("simulated response loss")

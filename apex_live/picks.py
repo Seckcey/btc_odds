@@ -25,7 +25,7 @@ WAIT_MESSAGES = {
 # The five-minute recipes already say what they are waiting for.
 PLAIN = ("Waiting until five minutes", "Not ready when five", "No fresh Bitcoin", "The price to beat was", "Bitcoin was too close",
          "The five-minute moment", "Checking Bitcoin", "Waiting for enough", "No Bitcoin reading",
-         "Not a standard", "The price to beat changed")
+         "Not a standard", "Kalshi shows another")
 
 
 def clock(value, *, date=False):

@@ -83,7 +83,8 @@ def share_cost(limit, quantity):
     """The most a five-minute purchase can cost, so its share of the cash is a real limit.
 
     Every hundredth of a contract can be its own fill. Each can round up a microdollar of fee and a ten-thousandth of
-    a dollar of balance, and a fill this small gets none of it back.
+    a dollar of balance, and a fill this small gets none of it back. That is how Kalshi rounds an account opened
+    directly with it, the only kind this app supports: https://docs.kalshi.com/getting_started/fee_rounding
     """
     each = limit + TAKER_COEFFICIENT * limit * (1 - limit) + 100 * (D(".000001") + D(".0001"))
     return (quantity * each).quantize(D(".0001"), rounding=ROUND_CEILING)
@@ -129,8 +130,9 @@ def five_minute(q, recipe, now, since, cash, most, ranges=None):
     if signal.get("reason"):
         return None, UNKNOWN[signal["reason"]]
     # The side and the distance always come from the two prices, so they cannot disagree.
-    check(signal["kind"] in YES_ABOVE)
-    ahead = amount(signal["price"]) - amount(signal["strike"])
+    price, strike = amount(signal["price"]), amount(signal["strike"])
+    check(signal["kind"] in YES_ABOVE and price > 0 and strike > 0)
+    ahead = price - strike
     if abs(ahead) < recipe.gap:
         return None, "Bitcoin was too close to the price to beat. Skipped this round."
     if now > deadline(q):

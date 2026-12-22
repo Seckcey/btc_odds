@@ -47,7 +47,7 @@ class LiveRound(Round):
         if row and clock() <= self.cutoff:
             self.strike = strike_value(row[0]), row[1]
 
-    def decide(self, db, root, now):
+    def decide(self, root, now):
         """Find Bitcoin's price with five minutes left, from what had arrived by then. True once, when it is known.
 
         Nothing here may stop the reader. The other recipes need its prices to sell.
@@ -55,12 +55,9 @@ class LiveRound(Round):
         if self.five or not self.cutoff < now <= self.cutoff + DEADLINE:
             return False
         try:
-            newest = db.execute(
-                "SELECT received_at_utc FROM brti_observations ORDER BY received_at_utc DESC LIMIT 1"
-            ).fetchone()
-            # Prices are saved in order. One from after the cutoff proves that no earlier one is still on its way.
-            # Without that proof the round is skipped. A later save could change the side.
-            if not newest or parse_utc(newest[0]) <= self.cutoff:
+            # Prices are saved in order. A sound one from after the cutoff proves that no earlier one is still on its
+            # way. Without that proof the round is skipped. A later save could change the side.
+            if not any(t.received > self.cutoff for t in recent_ticks(root, now)):
                 return False
             tick = choose(recent_ticks(root, self.cutoff), self.cutoff)
         except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
@@ -221,7 +218,7 @@ def run():
                 except sqlite3.OperationalError:
                     logging.warning("Price to beat temporarily unavailable")
         if current:
-            if current.decide(db, INPUT, utc_now()) and current.quote:
+            if current.decide(INPUT, utc_now()) and current.quote:
                 publish(feed, current.quote)
             tape.drain(current, INPUT / "raw", feed)
         if reporting:

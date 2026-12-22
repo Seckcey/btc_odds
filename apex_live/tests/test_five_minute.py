@@ -4,10 +4,15 @@ from datetime import timedelta
 from decimal import Decimal as D
 import json
 import sqlite3
+from types import SimpleNamespace
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+import httpx
 import pytest
 
 from apex_live.desk import Desk
+from apex_live.exchange import Exchange, Expired, within
 from apex_live.reader import LiveRound, scores
 from apex_live.recipes import FAVORITES, QUIET, RECIPES, SIMULATED, ALL, describe, five_minute, share_cost
 from apex_live.tests.test_desk import BASE, Fake, OPEN, TICKER, fill, quote
@@ -112,7 +117,7 @@ def test_exactly_at_the_gap_counts():
 
 def test_a_signal_from_another_round_or_a_broken_book_stops_for_review():
     from apex_live.exchange import Review
-    for q in (after(five=dict(signal(), cutoff=utc_iso(CUTOFF - timedelta(minutes=15)))), after(yes="0.95", no="0.08"), after(five=dict(signal(), price="NaN")), after(five=dict(signal(), kind="less"))):
+    for q in (after(five=dict(signal(), cutoff=utc_iso(CUTOFF - timedelta(minutes=15)))), after(yes="0.95", no="0.08"), after(five=dict(signal(), price="NaN")), after(five=dict(signal(), price="0")), after(five=dict(signal(), kind="less"))):
         with pytest.raises(Review):
             ask(q)
 
@@ -172,6 +177,20 @@ def test_a_restart_or_a_late_payout_after_the_mark_waits_for_the_next_round(desk
     assert not desk.client.sent and "Not ready" in desk.statuses[1]
 
 
+def test_money_released_after_the_mark_by_an_unfilled_order_waits_too(desk):
+    start(desk, key="gap200_pct100")
+    before = OPEN - timedelta(minutes=15)
+    old = dict(payload=dict(ticker=TICKER.replace("-15", "-00"), client_order_id="old", count="100.00", reduce_only=False), outcome="yes", limit=".92",
+               reason="buy", close=utc_iso(OPEN), at=utc_iso(before), order_id="old", reserve="93.5252")
+    desk.save(dict(desk.slots[1], pending=old, last_market=old["payload"]["ticker"]), None)
+    at(desk, 1)
+    fill(desk, 0, 0, 0)
+    assert not desk.slots[1]["pending"]
+    at(desk, 2)
+    desk.step()
+    assert not desk.client.sent and "Not ready" in desk.statuses[1]
+
+
 def test_nothing_is_sent_when_saving_the_order_used_up_the_time(desk):
     start(desk)
     at(desk, 4.9)
@@ -196,29 +215,128 @@ def test_kalshis_own_record_must_show_the_same_price_to_beat(desk, change):
     market = desk.client.market
     desk.client.market = lambda ticker: dict(market(ticker), **change)
     desk.step()
-    assert not desk.client.sent and "changed" in desk.statuses[1] and desk.slots[1]["running"]
+    assert not desk.client.sent and "another price to beat" in desk.statuses[1] and desk.slots[1]["running"]
 
 
-def test_a_slow_account_check_ends_at_the_deadline_so_sales_can_go(desk):
+def kalshi(desk, answer):
+    """The real exchange code on made-up answers. `answer(path)` can move the clock or fail first."""
+    raw = ed25519.Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    seen, market = [], desk.client.market(TICKER)
+
+    def handle(request):
+        path = request.url.path.replace("/trade-api/v2", "")
+        seen.append((path, request.extensions["timeout"]))
+        answer(path)
+        body = {"/series/KXBTC15M": dict(series=dict(ticker="KXBTC15M", exchange_index=0, fee_type="quadratic", fee_multiplier=1)),
+                "/portfolio/balance": dict(balance_dollars="1000"), "/markets/" + TICKER: dict(market=dict(market, ticker=TICKER, status="active")),
+                "/portfolio/positions": dict(market_positions=[]), "/portfolio/orders": dict(orders=[]),
+                "/portfolio/events/orders": dict(order_id="A1", remaining_count="0.00")}
+        return httpx.Response(200, json=json.loads(json.dumps(body[path], default=str)))
+    desk.client = Exchange("synthetic", raw, transport=httpx.MockTransport(handle))
+    return seen
+
+
+CHECKS = ["/series/KXBTC15M", "/portfolio/balance", "/markets/" + TICKER, "/portfolio/positions", "/portfolio/orders"]
+
+
+@pytest.mark.parametrize("slow", range(5))
+def test_a_slow_account_check_ends_at_the_deadline_so_sales_can_go(desk, slow):
     start(desk)
     at(desk, 4.5)
-    asked = []
-
-    def balance():
-        desk.clock = lambda: CUTOFF + timedelta(seconds=6)
-        return D(1000)
-    desk.client.balance = balance
-    desk.client.market = desk.client.check_position = lambda *a: asked.append(a)
+    seen = kalshi(desk, lambda path: path == CHECKS[slow] and at(desk, 5.2))
     desk.step()
-    assert not asked and not desk.client.sent and "passed" in desk.statuses[1]
+    assert [path for path, _ in seen] == CHECKS[:slow + 1] and "passed" in desk.statuses[1]
+    assert all(t["read"] <= .5 and t["connect"] <= .5 for _, t in seen)
+    assert desk.slots[1]["running"] and not desk.slots[1]["pending"] and not desk.slots[1]["last_market"]
 
 
-def test_four_slots_with_real_waiting_times(desk):
+def test_a_request_that_times_out_at_the_deadline_is_only_a_missed_round(desk):
+    start(desk)
+    at(desk, 4.5)
+
+    def answer(path):
+        at(desk, 5.1)
+        raise httpx.ReadTimeout("simulated")
+    kalshi(desk, answer)
+    desk.step()
+    assert "passed" in desk.statuses[1] and desk.slots[1]["running"]
+
+
+@pytest.mark.parametrize("trouble", ("signing", "connecting", "prices"))
+def test_an_order_that_did_not_leave_in_time_is_never_looked_up(desk, trouble):
+    start(desk)
+    at(desk, 4.5)
+
+    def answer(path):
+        if path == "/portfolio/events/orders":
+            at(desk, 5.01)
+            raise httpx.ConnectTimeout("simulated")
+    seen = kalshi(desk, answer)
+    save, key = desk.save, desk.client.key
+
+    class Slow:
+        def sign(self, message):
+            if b"POST" in message:
+                at(desk, 5.01)
+            return key.sign(message)
+
+    def gap(state, event):
+        save(state, event)
+        if event and event["action"] == "Sending order":
+            desk.feed.write_text(json.dumps({"gap": True}))
+    if trouble == "signing":
+        desk.client.key = Slow()
+    if trouble == "prices":
+        desk.save = gap
+    desk.step()
+    state = desk.slots[1]
+    assert ("/portfolio/events/orders" in [path for path, _ in seen]) == (trouble == "connecting")
+    assert state["running"] and not state["pending"] and state["last_market"] == TICKER
+    assert desk.view()["history"][0]["action"] == "Ran out of time. Nothing was sent."
+
+
+def test_an_order_that_left_in_time_keeps_the_full_time_for_its_answer(desk):
+    start(desk)
+    at(desk, 4.5)
+    seen = kalshi(desk, lambda path: None)
+    desk.step()
+    path, timeout = seen[-1]
+    assert path == "/portfolio/events/orders" and timeout["connect"] <= .5 and timeout["read"] == 3
+    assert desk.slots[1]["pending"]["order_id"] == "A1"
+
+
+def test_an_order_without_an_answer_stays_pending_because_it_may_be_filled(desk):
+    start(desk)
+    at(desk, 4.5)
+
+    def answer(path):
+        if path == "/portfolio/events/orders":
+            at(desk, 7.5)
+            raise httpx.ReadTimeout("simulated")
+    kalshi(desk, answer)
+    desk.tick()
+    assert desk.slots[1]["pending"] and desk.slots[1]["running"] and "No repeat order" in desk.statuses[1]
+
+
+def test_other_recipes_and_other_threads_have_no_deadline(desk):
+    from threading import Thread
+    seen = kalshi(desk, lambda path: None)
+    with within(lambda: 0):
+        with pytest.raises(Expired):
+            desk.client.balance()
+        other = Thread(target=desk.client.balance)
+        other.start()
+        other.join()
+    assert len(seen) == 2 and all(t["read"] == t["connect"] == 3 for _, t in seen)
+
+
+def test_four_slots_with_real_waiting_times(desk, monkeypatch):
     """Every request takes 80 ms and the worker looks every 150 ms, as measured on the server."""
     for slot, key in enumerate(("gap150_pct5", "gap200_pct10", "gap200_pct25", "gap150_pct50"), 1):
         start(desk, slot, key)
     moment = [CUTOFF + timedelta(seconds=.6)]
     desk.clock = lambda: moment[0]
+    monkeypatch.setattr("apex_live.desk.time", SimpleNamespace(monotonic=lambda: moment[0].timestamp()))
     times = []
 
     def wait(requests=1):
@@ -242,7 +360,8 @@ def test_four_slots_with_real_waiting_times(desk):
     while moment[0] < CUTOFF + timedelta(seconds=8):
         moment[0] += timedelta(milliseconds=150)
         desk.feed.write_text(json.dumps(after((moment[0] - CUTOFF).total_seconds() - .05)))
-        desk.step()
+        desk.tick()
+    print("Orders left after", times)
     assert len(times) == 4 and times == sorted(times) and times[-1] < 5
 
 
@@ -288,6 +407,7 @@ def test_the_next_round_uses_the_money_that_is_left(desk):
 
 def test_the_last_look_uses_the_newest_offers_and_the_clock(desk):
     start(desk)
+    start(desk, 2, "gap150_pct10")
     at(desk, 1)
 
     def moved(ticker, expected):
@@ -297,30 +417,32 @@ def test_the_last_look_uses_the_newest_offers_and_the_clock(desk):
     desk.step()
     assert desk.client.sent[0]["price"] == "0.9700" and D(desk.slots[1]["pending"]["reserve"]) <= 10
     # Too slow. Nothing leaves after the five seconds.
-    start(desk, 2, "gap150_pct10")
     fill(desk, 0, 0, 0)
     at(desk, 4.8)
+    looks = []
 
     def slow(ticker, expected):
+        looks.append(ticker)
         desk.feed.write_text(json.dumps(after(5.2)))
         desk.clock = lambda: CUTOFF + timedelta(seconds=5.2)
     desk.client.check_position = slow
     desk.step()
-    assert len(desk.client.sent) == 1
+    assert looks and len(desk.client.sent) == 1
 
 
 def test_the_last_look_checks_the_side_and_the_round_limit_again(desk):
     start(desk)
-    desk.control("cap", cap=D("9.40"))
+    looks = []
+    desk.control("cap", cap=D("9.60"))
     at(desk, 1, no="0.50", yes="0.40")
-    desk.client.check_position = lambda *a: desk.feed.write_text(json.dumps(after(1, no="0.02")))
+    desk.client.check_position = lambda *a: looks.append(a) or desk.feed.write_text(json.dumps(after(1, no="0.02")))
     desk.step()
-    assert not desk.client.sent and "limit" in desk.statuses[1]
+    assert len(looks) == 1 and not desk.client.sent and "limit" in desk.statuses[1]
     desk.control("cap", cap=None)
-    desk.client.check_position = lambda *a: desk.feed.write_text(json.dumps(after(1, five=signal(side="no"))))
+    desk.client.check_position = lambda *a: looks.append(a) or desk.feed.write_text(json.dumps(after(1, five=signal(side="no"))))
     at(desk, 1)
     desk.step()
-    assert not desk.client.sent
+    assert len(looks) == 2 and not desk.client.sent
 
 
 def test_four_slots_buy_the_same_side_in_one_window(desk):
@@ -379,26 +501,26 @@ def test_the_reader_uses_the_newest_price_known_at_the_cutoff(live):
     current, db, root = live
     tick(db, -2, 97100)
     tick(db, -1, 97210.5)
-    current.decide(db, root, CUTOFF)
-    current.decide(db, root, CUTOFF + timedelta(seconds=.2))
+    current.decide(root, CUTOFF)
+    current.decide(root, CUTOFF + timedelta(seconds=.2))
     assert current.five is None, "a price that arrived in time may still be on its way to the disk"
-    current.decide(db, root, CUTOFF + timedelta(seconds=1.6))
+    current.decide(root, CUTOFF + timedelta(seconds=1.6))
     assert current.five is None, "however long that takes"
     tick(db, 0, 96000)  # Received after the cutoff. It proves the earlier ones are saved, and never counts itself.
-    assert current.decide(db, root, CUTOFF + timedelta(seconds=1.7)) is True
+    assert current.decide(root, CUTOFF + timedelta(seconds=1.7)) is True
     assert current.five == dict(cutoff=utc_iso(CUTOFF), price="97210.5", strike="97000", kind="greater_or_equal")
     tick(db, -1, 99999, .2)
-    assert current.decide(db, root, CUTOFF + timedelta(seconds=2)) is False
+    assert current.decide(root, CUTOFF + timedelta(seconds=2)) is False
     assert current.five["price"] == "97210.5"
 
 
 def test_the_reader_never_decides_without_proof_or_after_the_deadline(live):
     current, db, root = live
     tick(db, -1, 96700)
-    current.decide(db, root, CUTOFF + timedelta(seconds=4.9))
+    current.decide(root, CUTOFF + timedelta(seconds=4.9))
     assert current.five is None
     tick(db, 1, 96700)
-    current.decide(db, root, CUTOFF + timedelta(seconds=5.1))
+    current.decide(root, CUTOFF + timedelta(seconds=5.1))
     assert current.five is None
     assert ask(after(5.2, five=None)) == (None, "No Bitcoin reading was ready with five minutes left. Skipped this round.")
 
@@ -407,8 +529,12 @@ def test_the_reader_never_decides_without_proof_or_after_the_deadline(live):
 def test_a_damaged_time_never_stops_the_reader(live, stamp):
     current, db, root = live
     tick(db, -1, 97500)
-    db.execute("insert into brti_observations(index_id,channel,source_ts_ms,received_at_utc,value,raw_json) values('BRTI','cfbenchmarks_value',1,?,'x','{')", (stamp,))
-    assert current.decide(db, root, CUTOFF + timedelta(seconds=1)) is False and current.five is None
+    damaged = "insert into brti_observations(index_id,channel,source_ts_ms,received_at_utc,value,raw_json) values('BRTI','cfbenchmarks_value',1,?,'x','{')"
+    db.execute(damaged, (stamp,))
+    # A sound price dated tomorrow, or damage just after the mark, proves nothing either.
+    tick(db, 86400, 97500)
+    db.execute(damaged, (utc_iso(CUTOFF + timedelta(seconds=.5)),))
+    assert current.decide(root, CUTOFF + timedelta(seconds=1)) is False and current.five is None
 
 
 @pytest.mark.parametrize("setup,reason", [(lambda c, db: None, "brti"), (lambda c, db: tick(db, -3.5, 97500, .1), "brti"),
@@ -418,7 +544,7 @@ def test_a_price_nobody_can_trust_gives_a_reason_and_no_side(live, setup, reason
     current, db, root = live
     setup(current, db)
     tick(db, 1, 90000)
-    current.decide(db, root, CUTOFF + timedelta(seconds=2))
+    current.decide(root, CUTOFF + timedelta(seconds=2))
     assert current.five == dict(cutoff=utc_iso(CUTOFF), reason=reason)
 
 
@@ -428,7 +554,7 @@ def test_a_price_to_beat_learned_after_the_cutoff_never_counts(live):
     late.learn(db, lambda: CUTOFF + timedelta(seconds=.1))
     tick(db, -1, 97500)
     tick(db, 1, 97500)
-    late.decide(db, root, CUTOFF + timedelta(seconds=2))
+    late.decide(root, CUTOFF + timedelta(seconds=2))
     assert late.five["reason"] == "strike"
 
 
@@ -437,10 +563,10 @@ def test_a_busy_database_is_tried_again(live):
     tick(db, -1, 97500)
     tick(db, 1, 90000)
     (root / "state/kalshi_lab.sqlite3").rename(root / "state/away")
-    current.decide(db, root, CUTOFF + timedelta(seconds=2))
+    current.decide(root, CUTOFF + timedelta(seconds=2))
     assert current.five is None
     (root / "state/away").rename(root / "state/kalshi_lab.sqlite3")
-    current.decide(db, root, CUTOFF + timedelta(seconds=2.1))
+    current.decide(root, CUTOFF + timedelta(seconds=2.1))
     assert current.five["price"] == "97500"
 
 
@@ -457,7 +583,7 @@ def test_the_signal_travels_with_every_later_quote(live):
     q = frame(.5, 1)
     assert q["five"] is None
     # The price arrives after the last change of the book. That same book is still for sale.
-    assert current.decide(db, root, CUTOFF + timedelta(seconds=1.4)) and current.quote == dict(q, five=current.five)
+    assert current.decide(root, CUTOFF + timedelta(seconds=1.4)) and current.quote == dict(q, five=current.five)
     assert ask(current.quote, now=CUTOFF + timedelta(seconds=1.5))[0] == ("yes", D("0.92"), 10)
     q = frame(2.1, 2)
     assert q["features"] is None and ask(q)[0] == ("yes", D("0.92"), 10)

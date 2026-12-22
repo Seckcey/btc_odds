@@ -13,7 +13,7 @@ import httpx
 
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 
-from .exchange import Exchange, MARKET, Review, amount, check
+from .exchange import Exchange, Expired, MARKET, Review, amount, check, within
 from .ledger import Ledger, SLOTS, finish, split
 from .orders import intent, exit_plan
 from .recipes import (
@@ -369,6 +369,7 @@ class Desk(Ledger):
         if changed["exits_only"] and not changed["position"]:
             changed.update(exits_only=False, running=False)
         self.save(changed, event)
+        self.ready[state["slot"]] = self.clock()
         self.statuses[state["slot"]] = event["action"] + "."
         self.balance = None
 
@@ -458,11 +459,18 @@ class Desk(Ledger):
         favorite = recipe.key in FAVORITES
         cost = share_cost if favorite else most_it_can_cost
 
-        def late():
-            """Stop checking the account as soon as the order could no longer leave. A sale may be waiting."""
-            if favorite and not pos and self.clock() > deadline(q):
-                self.notice(state, LATE)
-                return True
+        def left():
+            """Seconds until a five-minute purchase may no longer leave."""
+            return (deadline(q) - self.clock()).total_seconds()
+
+        def leaving():
+            """The same for the order itself, which also needs prices that still hold."""
+            try:
+                newest = self.read_quote()
+            except FeedUnavailable:
+                return 0
+            now = self.clock()
+            return (deadline(q) - now).total_seconds() if newest.get("ticker") == ticker and fresh(newest, now) else 0
 
         with self.lock:
             if self.version != version:
@@ -506,28 +514,33 @@ class Desk(Ledger):
                     self.statuses[slot] = "Combined round limit reached."
                     return False
                 allocated = sum(max(D(0), amount(s["cash"], signed=True)) for s in self.slots.values())
-        if not pos:
-            self.due[slot] = time.monotonic() + 1
-            if self.client.balance() < allocated:
-                self.notice(state, "Combined slot cash exceeds available funds. Check balance.")
-                return False
-            if late():
-                return False
-            market = self.client.market(ticker)
-            check(
-                parse_utc(market["close_time"]) == parse_utc(q["close"])
-                and parse_utc(market["open_time"]) == parse_utc(q["open"])
-            )
-            if late():
-                return False
-            if favorite and not same_target(q["five"], market):
-                self.notice(state, "The price to beat changed. Skipped this round.")
-                return False
-        if not pos and rows and not held:
-            # A previous slot finished before this entry. Verify the entire flat round.
-            check(not self.client._remaining_fills(dict(qty="0", ticker=ticker, side=side), rows))
-        else:
-            self.client.check_position(ticker, expected)
+        timed = favorite and not pos
+        try:
+            # Once the purchase can no longer leave, stop asking. Another slot may need to sell.
+            with within(left if timed else None):
+                if not pos:
+                    self.due[slot] = time.monotonic() + 1
+                    if self.client.balance() < allocated:
+                        self.notice(state, "Combined slot cash exceeds available funds. Check balance.")
+                        return False
+                    market = self.client.market(ticker)
+                    check(
+                        parse_utc(market["close_time"]) == parse_utc(q["close"])
+                        and parse_utc(market["open_time"]) == parse_utc(q["open"])
+                    )
+                    if favorite and not same_target(q["five"], market):
+                        self.notice(state, "Kalshi shows another price to beat. Not buying now.")
+                        return False
+                if not pos and rows and not held:
+                    # A previous slot finished before this entry. Verify the entire flat round.
+                    check(not self.client._remaining_fills(dict(qty="0", ticker=ticker, side=side), rows))
+                else:
+                    self.client.check_position(ticker, expected)
+        except (Expired, httpx.TimeoutException) as exc:
+            if not timed or isinstance(exc, httpx.TimeoutException) and left() > 0:
+                raise
+            self.notice(state, LATE)
+            return False
         with self.lock:
             if self.version != version or self.slots[slot] is not state:
                 return False
@@ -572,17 +585,18 @@ class Desk(Ledger):
                 dict(action="Sending order", ticker=ticker, request=req),
             )
             self.due[slot] = time.monotonic() + 0.25
-            if favorite and not pos and (self.clock() > deadline(q) or not fresh(latest, self.clock())):
-                # Saving the order took too long. It never left, so there is nothing to look up.
-                self.save(
-                    dict(self.slots[slot], pending=None),
-                    dict(action="Ran out of time. Nothing was sent.", ticker=ticker),
-                )
-                self.statuses[slot] = LATE
-                return False
             try:
-                result = self.client.submit(req["payload"])
-            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                with within(leaving if timed else None):
+                    result = self.client.submit(req["payload"])
+            except (Expired, httpx.HTTPStatusError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                if isinstance(exc, Expired) or timed and isinstance(exc, httpx.ConnectTimeout) and left() < 0.1:
+                    # Saving, signing or connecting took too long. The order never left, so there is nothing to look up.
+                    self.save(
+                        dict(self.slots[slot], pending=None),
+                        dict(action="Ran out of time. Nothing was sent.", ticker=ticker),
+                    )
+                    self.statuses[slot] = LATE
+                    return False
                 # Connection setup failed before any request, or the server explicitly rejected it.
                 code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "connection"
                 if code in ("connection", 400, 401, 403, 404, 422, 429):
