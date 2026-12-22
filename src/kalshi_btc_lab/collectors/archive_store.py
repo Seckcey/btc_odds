@@ -1,8 +1,9 @@
-"""The collector's store. It clears archived trades without holding up live trade receipts."""
+"""The collector's store. It saves and clears trades without holding up live prices."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from pathlib import Path
 
 from ..storage import OperationalStore
 from ..time_utils import utc_iso
@@ -11,9 +12,17 @@ from ..time_utils import utc_iso
 # would scan every trade left in the market again and again while holding the shared lock.
 PRUNE_TRADE = "DELETE FROM public_trades WHERE trade_id = ? AND +ticker = ?"
 
+# Every new trade recounts the receipts kept for the last 12 hours or more. SQLite's own 2 MB cache
+# cannot hold that list, so each count read it all again inside the live price loop.
+WRITE_CACHE_MB = 64
+
 
 class CollectorStore(OperationalStore):
-    """Same data, schema and guarantees as the base store. Only the delete works differently."""
+    """Same data, schema and guarantees as the base store. Only the delete and the memory used differ."""
+
+    def __init__(self, db_path: Path) -> None:
+        super().__init__(db_path)
+        self._conn.execute(f"PRAGMA cache_size=-{WRITE_CACHE_MB * 1024}")  # A negative size is in KiB.
 
     def finalize_market_trades_archive(
         self,

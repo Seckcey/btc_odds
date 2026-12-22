@@ -3,6 +3,9 @@
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import hashlib
+import json
+from pathlib import Path
+import re
 import sqlite3
 
 import pytest
@@ -160,3 +163,27 @@ def test_collector_commands_use_it(tmp_path, monkeypatch, command):
     [store] = built
     assert store.db_path == config.db_path
     store.close()
+
+
+@pytest.mark.skipif(not Path("/proc/thread-self/io").exists(), reason="Counts this thread's reads through Linux")
+def test_live_trades_do_not_reread_every_receipt_from_disk(tmp_path):
+    """Each new trade recounts the receipts. That list is larger than SQLite's own 2 MB cache."""
+    def reads():
+        return int(re.search(r"syscr: (\d+)", Path("/proc/thread-self/io").read_text())[1])
+
+    with closing(CollectorStore(tmp_path / "state" / "lab.sqlite3")) as store:
+        with store._lock:
+            store._conn.executemany(
+                "INSERT INTO seen_trade_receipts (trade_id, ticker, first_received_at_utc) VALUES (?, ?, ?)",
+                ((f"old-{i:07d}", OTHER, utc_iso(OPEN)) for i in range(200_000)))
+            store._conn.execute("INSERT INTO system_kv_state VALUES (?, ?, ?)", (
+                storage.BACKFILL_STATE_KV_KEY, '{"complete": true, "hot_receipts_count": 200000}', utc_iso(OPEN)))
+            store._conn.commit()
+        store.insert_public_trades([trade("first")])
+        before = reads()
+        for i in range(5):
+            store.insert_public_trades([trade(f"live-{i}")])
+        assert reads() - before < 500  # One full read of this list is well over 1,000 pages.
+        saved = store._conn.execute("SELECT value_json FROM system_kv_state WHERE state_key = ?",
+                                    (storage.BACKFILL_STATE_KV_KEY,)).fetchone()[0]
+        assert json.loads(saved)["hot_receipts_count"] == 200_006
