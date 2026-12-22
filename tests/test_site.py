@@ -28,7 +28,7 @@ HASH = hash_password(PASSWORD)
 TEST = "2a" * 12
 SETUPS = {TEST: (3, dict(slots=[dict(key="goal_3", cash="60", size=5), dict(key="lower_7", cash="40", size=4)], cap="9", days=7))}
 PAGES = ["/", "/tests/new", "/compare", "/compare?period=week&group=recipes-100", "/compare?group=stress-2000", "/compare/recipes/settle", "/compare/fair", "/compare/fair?period=all&detail=settle",
-         "/compare/favorites", "/compare/favorites?games=old", "/compare/favorites/forward/", "/compare/wait", "/games", "/research", "/settings", "/round"]
+         "/compare/everything", "/compare/favorites", "/compare/favorites?games=old", "/compare/favorites/forward/", "/compare/wait", "/games", "/research", "/settings", "/round"]
 
 
 def make(folder, **changes):

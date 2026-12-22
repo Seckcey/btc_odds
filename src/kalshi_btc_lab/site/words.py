@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal as D, InvalidOperation, ROUND_CEILING
 import re
 
+from ..favorites.recipes import KEYS as FAVORITES
 from ..lab_plan import ALL, catalog, family
 from ..time_utils import parse_utc, resolve_timezone, utc_now
 
@@ -28,6 +29,8 @@ def name(key):
         return f"Buy {key[5:]} contracts"
     if key.startswith("lower_"):
         return f"Lower price, aim for {key[6:]}%"
+    if key in FAVORITES:
+        return f"${FAVORITES[key].gap} gap, {FAVORITES[key].percent}% of money"
     if key in CATALOG:
         return CATALOG[key]["name"].replace(" · ", ", ")
     return str(key)
@@ -69,6 +72,15 @@ def money(value, sign=False):
     places = 4 if 0 < abs(n) < D(".005") else 2
     text = f"${abs(round(n, places)):,.{places}f}"
     return ("−" if n < 0 else "+" if sign and n > 0 else "") + text
+
+
+def percent(value, sign=False):
+    """One decimal. A dash says there is nothing to measure."""
+    n = number(value)
+    if n is None:
+        return "–"
+    n = round(n, 1)
+    return ("−" if n < 0 else "+" if sign and n > 0 else "") + f"{abs(n):,.1f}%"
 
 
 def result(value):

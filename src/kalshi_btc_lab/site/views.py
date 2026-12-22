@@ -379,7 +379,7 @@ class Views:
         kept = []
         if data["history"] and data["forward"]:
             past = {r["key"]: r for r in data["history"]["recipes"]}
-            kept = [r["name"] for r in data["forward"]["recipes"] if r["settled"] >= MINIMUM and D(r["net"]) > 0
+            kept = [r["key"] for r in data["forward"]["recipes"] if r["settled"] >= MINIMUM and D(r["net"]) > 0
                     and past.get(r["key"], {}).get("settled", 0) >= MINIMUM and D(past[r["key"]]["net"]) > 0]
         best = rows[0] if rows and rows[0]["ready"] else None
         return dict(mode=mode, report=report, rows=rows, best=best, kept=kept, both=bool(data["history"] and data["forward"]), minimum=MINIMUM, reasons=FAVORITE_REASONS,
@@ -398,7 +398,7 @@ class Views:
             room = (high - low) * .08 or 1
             line = dict(points=" ".join(f"{600 * i / (len(values) - 1):.1f},{160 - 160 * (v - low + room) / (high - low + 2 * room):.1f}" for i, v in enumerate(values)),
                         start=f"{160 - 160 * (values[0] - low + room) / (high - low + 2 * room):.1f}", low=low, high=high, last=values[-1])
-        return dict(mode=mode, key=key, name=FAVORITES[key].name, row=row, detail=detail, line=line, reasons=FAVORITE_REASONS)
+        return dict(mode=mode, key=key, name=words.name(key), row=row, detail=detail, line=line, reasons=FAVORITE_REASONS)
 
     def wait(self):
         data = self.files.read("maker/results.json")

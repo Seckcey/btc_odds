@@ -5,7 +5,7 @@
   const usd = n => "$" + Math.abs(n).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
   // Old bookmarks used the part after the # to pick a tab. The server never sees it, so it moves here.
-  const MOVED = {today: "/", recipes: "/compare", history: "/compare", lab: "/compare/fair", research: "/research", favorites: "/compare/favorites",
+  const MOVED = {today: "/", recipes: "/compare/everything", history: "/compare", lab: "/compare/fair", research: "/research", favorites: "/compare/favorites",
     "maker-test": "/compare/wait", details: "/settings#system", settings: "/settings"};
   const old = MOVED[location.hash.slice(1)];
   const door = $("sign-in");

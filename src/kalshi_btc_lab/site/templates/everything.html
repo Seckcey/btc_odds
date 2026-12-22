@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Everything · Apex Odds Paper{% endblock %}
+{% block refresh %}30{% endblock %}
+{% macro heading(key, label, number=True) %}
+{# The heading that sorts the list flips it next time. Any other starts with its best first. #}
+<th scope="col"{% if number %} class="n"{% endif %}{% if sort == key %} aria-sort="{{ 'descending' if sorts[key] != back else 'ascending' }}"{% endif %}><a href="{{ address }}?sort={{ key }}{% if sort == key and not back %}&amp;back=1{% endif %}">{{ label }}{% if sort == key %} <span aria-hidden="true">{{ '↓' if sorts[key] != back else '↑' }}</span>{% endif %}</a><span class="plain">{{ label }}</span></th>
+{% endmacro %}
+{% macro gain(value) %}{% if value is none %}–{% else %}<b class="{{ value|tone }}">{{ value|signed }}</b>{% endif %}{% endmacro %}
+{% block main %}
+<h1>Every recipe in one list</h1>
+{{ bits.sections(section) }}
+<p class="only-wide">Choose a heading to sort by it. Choose it again to flip the order.</p>
+<form class="pick only-narrow" method="get" action="{{ address }}"><label for="sort">Sort by</label><select id="sort" name="sort" data-go><option value="name"{% if sort == 'name' %} selected{% endif %}>Recipe name</option>{% for key, label, _ in columns %}<option value="{{ key }}"{% if sort == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select><noscript><button class="quiet">Sort</button></noscript><a class="quiet" href="{{ address }}?sort={{ sort }}{% if not back %}&amp;back=1{% endif %}">Flip the order</a></form>
+<div id="everything" data-live>
+{% if not rows %}{{ bits.missing('No accounts have reported yet.') }}
+{% else %}
+{% for t in trouble %}<p class="alert">{% if t.at %}{{ t.title }} stopped updating {{ t.at|ago }}. These are their last saved numbers.{% else %}{{ t.title }} have not reported yet, so they are not in the list.{% endif %}</p>{% endfor %}
+{% if missing %}<p class="alert">{{ missing|length|count('recipe') }} could not be read and {{ 'is' if missing|length == 1 else 'are' }} not in the list{% if missing|length <= 5 %}: {{ missing|join('; ') }}{% endif %}.</p>{% if missing|length > 5 %}<details id="missing-recipes"><summary>Show which</summary><p>{{ missing|join('; ') }}.</p></details>{% endif %}{% endif %}
+<p class="soft">{{ rows|length|count('recipe') }}. They started on different days with different money, so this list never picks a winner. <a href="/compare">Ranking</a> compares the {{ always }} always-on recipes fairly. Return and biggest drop are shares of the starting money. Five-minute favorites count new games only.</p>
+<table class="stack sort">
+  <caption class="sr">Every recipe</caption>
+  <thead><tr>{{ heading('name', 'Recipe', False) }}{% for key, label, _ in columns %}{{ heading(key, label) }}{% endfor %}</tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr><th scope="row"><a href="{{ r.link }}">{{ r.name }}</a><small>{% if r.five %}Five-minute favorite, {% endif %}{{ r.start|money|replace('.00', '') }} since {{ r.since|day }}{% if r.note %}. {{ r.note }}{% endif %}</small></th>
+    <td class="n" data-label="Return"><b class="{{ r.net|tone }}">{{ r.return|percent(True) }}</b></td><td class="n" data-label="After fees">{{ gain(r.net) }}</td>
+    <td class="n" data-label="Last 24 hours">{{ gain(r.day) }}</td><td class="n" data-label="Last 7 days">{{ gain(r.week) }}</td>
+    <td class="n" data-label="Trades">{{ r.trades }}</td><td class="n" data-label="Won">{{ r.won|percent }}</td>
+    <td class="n" data-label="Biggest drop">{{ r.drop|percent }}</td><td class="n" data-label="Fees per trade">{{ r.fee|money if r.fee is not none else '–' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="soft">A dash means there is not enough to measure yet.</p>
+{% endif %}
+</div>
+{% endblock %}

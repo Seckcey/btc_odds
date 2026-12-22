@@ -6,7 +6,7 @@ const pw = require("playwright");
 const assert = require("node:assert/strict");
 const [, , engine = "chromium", part = "pages", kind = "desktop", look = "light"] = process.argv;
 const site = "http://127.0.0.1:8110", DONE = "d0".repeat(12), SOLO = "50".repeat(12), PAIR = "2a".repeat(12), phone = kind === "phone";
-const PAGES = [["my-tests", "/"], ["new-test", "/tests/new"], ["test", "/tests/" + PAIR], ["finished-test", "/tests/" + DONE], ["compare", "/compare"], ["recipe", "/compare/recipes/settle"],
+const PAGES = [["my-tests", "/"], ["new-test", "/tests/new"], ["test", "/tests/" + PAIR], ["finished-test", "/tests/" + DONE], ["compare", "/compare"], ["everything", "/compare/everything"], ["recipe", "/compare/recipes/settle"],
   ["fair", "/compare/fair"], ["favorites", "/compare/favorites"], ["favorite", "/compare/favorites/forward/gap200_pct10"], ["wait", "/compare/wait"], ["games", "/games"], ["game", null],
   ["research", "/research"], ["settings", "/settings"], ["round", "/round"]];
 
@@ -46,7 +46,9 @@ function measure() {
     const context = await browser.newContext({viewport: phone ? {width: 390, height: 844} : {width: 1280, height: 860}, timezoneId: "America/Los_Angeles"});
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(15000);
-    page.on("pageerror", e => errors.push(e.message));
+    // WebKit reports a page's own request as this error when the test leaves the page before the answer arrives.
+    const left = e => engine === "webkit" && e.message.startsWith("/" + new URL(site).host + "/api/") && e.message.endsWith("due to access control checks.");
+    page.on("pageerror", e => { if (!left(e)) errors.push(e.message); });
     // The task check sends one wrong size on purpose, and the browser notes that answer as an error.
     const meant = m => part === "tasks" && /status of 400/.test(m.text()) && /\/api\/tests(\/preview)?$/.test(m.location().url);
     page.on("console", m => m.type() === "error" && !meant(m) && !(taking && /^Refused to apply a stylesheet/.test(m.text())) && errors.push(m.text()));
@@ -82,7 +84,7 @@ function measure() {
       const notes = [];
       // An old bookmark, before signing in and after.
       await page.goto(site + "/#lab"); await page.waitForURL(/\/login/); await signIn(); await page.waitForURL(/\/compare\/fair/);
-      for (const [old, now] of [["today", "/"], ["recipes", "/compare"], ["history", "/compare"], ["research", "/research"], ["favorites", "/compare/favorites"], ["maker-test", "/compare/wait"], ["details", "/settings"], ["settings", "/settings"]]) {
+      for (const [old, now] of [["today", "/"], ["recipes", "/compare/everything"], ["history", "/compare"], ["research", "/research"], ["favorites", "/compare/favorites"], ["maker-test", "/compare/wait"], ["details", "/settings"], ["settings", "/settings"]]) {
         await page.goto("about:blank"); await page.goto(site + "/#" + old); await page.waitForURL(url => url.pathname === now);
       }
       notes.push("old bookmarks");
@@ -139,6 +141,24 @@ function measure() {
       if (await page.locator("#run option").count() > 1) { await page.selectOption("#run", {index: 1}); await page.waitForURL(/run=/); }
       assert.match(await page.locator("#fair .lead").innerText(), /\w/);
       notes.push("saved Fair test: " + await page.locator("#fair .lead").innerText());
+      // The whole list: sort it, flip it, and keep that order while the page refreshes.
+      await page.goto(site + "/compare/everything");
+      const list = () => page.locator("#everything tbody tr").evaluateAll(rows => rows.map(r => ({name: r.querySelector("th a").textContent, trades: Number(r.querySelector("[data-label=Trades]").textContent)})));
+      const same = (a, b) => assert.deepEqual(a.map(r => r.name), b.map(r => r.name)), refreshed = await list();
+      assert.equal(refreshed.length, 57);
+      // The headings a phone hides are not keyboard stops there.
+      assert.equal(await page.locator("#everything thead a:visible").count(), kind === "phone" ? 0 : 9);
+      if (kind === "phone") { await page.selectOption("#sort", "trades"); await page.waitForURL(/sort=trades/); }
+      else { await page.click("#everything thead a[href*='sort=trades']"); await page.waitForURL(/sort=trades/); assert.match(await page.locator("th[aria-sort=descending]").innerText(), /^Trades\s+↓$/); }
+      const most = await list();
+      assert(most.every((r, i) => !i || most[i - 1].trades >= r.trades) && most[0].trades > most.at(-1).trades, "most trades first");
+      await page.click(kind === "phone" ? ".only-narrow a" : "th[aria-sort] a"); await page.waitForURL(/back=1/);
+      const fewest = await list();
+      assert(fewest.every((r, i) => !i || fewest[i - 1].trades <= r.trades), "fewest trades first");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await page.waitForTimeout(600);
+      same(await list(), fewest);
+      notes.push("sort all 57 recipes: " + most[0].name + " traded most, " + fewest[0].name + " least");
+      await page.goto(site + "/compare/fair");
       // When the page moves on to another test, the parts below it come along.
       await page.evaluate(() => { document.querySelector("[data-whole]").dataset.whole = "another"; window.before = true; document.dispatchEvent(new Event("visibilitychange")); });
       await page.waitForFunction(() => !window.before && document.querySelector("[data-whole]").dataset.whole === document.getElementById("real").dataset.run);

@@ -88,7 +88,7 @@ preview_check maker chromium
 
 ### Check the Paper site
 
-This opens every page in both browsers, sizes and looks. Then it does what a first-time visitor would: follow an old bookmark, start and cancel a test by keyboard, read a result, find a failed game, flip an analyst switch and open a saved Fair test. Pictures land in the output folder.
+This opens every page in both browsers, sizes and looks. Then it does what a first-time visitor would: follow an old bookmark, start and cancel a test by keyboard, read a result, find a failed game, flip an analyst switch, open a saved Fair test and sort the whole list. Pictures land in the output folder.
 
 ```bash
 # step: site

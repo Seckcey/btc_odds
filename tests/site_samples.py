@@ -60,6 +60,9 @@ def practice(data, now, dice):
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         atomic(data / name, dict(base, accounts=first))
     atomic(data / "comparisons/results.json", dict(base, execution_version=2, accounts=rest[:len(TRIALS)], execution=rest[len(TRIALS):]))
+    windows = {"6": 2, "24": 8, "168": 10}
+    recent = {row["key"]: {h: dict(count=n, net=two(sum(D(t["net"]) for t in row["recent"][:n])), known=True) for h, n in windows.items()} for row in (*first, *rest)}
+    return dict(at=utc_iso(now), through=utc_iso(boundary(now)), rows=recent)
 
 
 def fair_run(home, now, *, finished, days, slots, created):
@@ -128,7 +131,7 @@ def favorites(data, now):
                          state="missed" if i == 2 else "settled", reason="no_fill" if i == 2 else None, side="yes" if i % 3 else "no", budget="25.0000",
                          limit_price=None if i == 2 else "0.93", requested="20", quantity=None if i == 2 else "20", cost=None if i == 2 else "18.6912", fees=None if i == 2 else ".0912",
                          payout=None if i == 2 else "20", settled=utc_iso(boundary(now) - i * PERIOD + timedelta(seconds=5)), net=None if i == 2 else "1.3088",
-                         price="87200.10", strike="87000.00", gap="200.10", fills=[]) for i in range(12)]
+                         price="87200.10", strike="87000.00", gap="200.10", fills=[]) for i in range(n + 4)]
             atomic(folder / f"{r.key}.json", dict(mode=mode, key=r.key, name=r.name, start="100.0000", total=n + 4, rows=last,
                                                   curve=[[utc_iso(now - timedelta(hours=20 - k)), two(100 + net * k / 20)] for k in range(21)]))
         atomic(folder.with_suffix(".json"), dict(
@@ -179,8 +182,9 @@ def legacy(data, now):
     """Everything the current services publish, except the research briefing and analysts."""
     dice = Random(1221)
     data.mkdir(parents=True, exist_ok=True)
-    practice(data, now, dice)
+    recent = practice(data, now, dice)
     fair(data, now)
+    atomic(data / "lab/recent.json", recent)
     favorites(data, now)
     maker(data, now)
     failures(data, now)

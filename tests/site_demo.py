@@ -143,7 +143,7 @@ def record(data):
 
 def keep_fresh(data, stop):
     kept = [("quiet/results.json", "as_of"), ("comparisons/results.json", "as_of"), ("lab/status.json", "at"), ("favorites/forward.json", "at"),
-            ("favorites/history.json", "at"), ("maker/results.json", "as_of"), ("discovery/rounds.json", "at"), ("recipe-tests/report/compare.json", "at")]
+            ("favorites/history.json", "at"), ("maker/results.json", "as_of"), ("discovery/rounds.json", "at"), ("recipe-tests/report/compare.json", "at"), ("lab/recent.json", "at")]
     while not stop.wait(8):
         for name, key in kept:
             atomic(data / name, dict(read(data / name), **{key: utc_iso(utc_now())}))

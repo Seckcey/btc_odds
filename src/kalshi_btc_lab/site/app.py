@@ -16,7 +16,7 @@ from ..practice_api import owner_token, register as register_practice
 from ..recipe_tests import plan as rules
 from ..storage import OperationalStore
 from ..time_utils import utc_now
-from . import views, words
+from . import everything, views, words
 from .data import FIRST, RUN, Files
 from .plain import plain
 
@@ -55,7 +55,7 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
 
     app.jinja_env.filters.update(
         money=words.money, result=words.result, tone=words.tone, cents=words.cents, count=words.count, side=words.side,
-        time=clock.time, day=clock.day, full=clock.full, ago=clock.ago, recipe=words.name, played=words.played, rule=words.rule,
+        time=clock.time, day=clock.day, full=clock.full, ago=clock.ago, recipe=words.name, played=words.played, rule=words.rule, percent=words.percent,
         signed=lambda n: words.money(n, True), plain=plain)
     app.jinja_env.globals.update(asset=lambda name: f"/static/{version}/{name}", nav=NAV, words=words, zone=config.display_timezone)
 
@@ -202,6 +202,14 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
     def compare():
         return render_template("compare.html", tab="compare", section="all", **view.compare(
             request.args.get("period", "day"), request.args.get("group", "recipes-2000")))
+
+    @app.get("/compare/everything")
+    def every_recipe():
+        sort, back = request.args.get("sort"), request.args.get("back") == "1"
+        if sort not in everything.SORTS:
+            sort, back = "return", False
+        return render_template("everything.html", tab="compare", section="everything", address="/compare/everything", sort=sort, back=back,
+                               columns=everything.COLUMNS, sorts=everything.SORTS, always=len(everything.ALL), **everything.listing(files, sort, back))
 
     @app.get("/compare/recipes/<key>")
     def recipe(key):

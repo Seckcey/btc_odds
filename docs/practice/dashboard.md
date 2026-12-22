@@ -58,14 +58,26 @@ A test sees the same offers Live sees, but it doesn't take them away from anyone
 
 | Section | Question | Address |
 |---|---|---|
-| All recipes | Which recipe made the most? | `/compare` |
+| Ranking | Which recipe made the most? | `/compare` |
+| Everything | How is each of the 57 recipes doing? | `/compare/everything` |
 | Fair test | Does one recipe beat another with the same money and games? | `/compare/fair` |
 | Five-minute favorites | Does backing the leader late pay? | `/compare/favorites` |
 | Buy now or wait | Is it better to buy now or name a lower price? | `/compare/wait` |
 
-### All recipes
+### Ranking
 
 This ranks the 37 always-on practice accounts. Recipes that started with different money are in separate lists. A game counts only when every ranked recipe in that list could see clean prices, so the list is fair. A recipe needs 10 trades for the last day, or 50 for longer, before it gets a rank, and two recipes must qualify before anyone gets one. **Worst trade** is the biggest single loss. Choose a recipe to see its rules and last trades.
+
+### Everything
+
+One list with every recipe: the 37 always-on practice accounts and the 20 five-minute favorites. Choose a heading to sort by it, and again to flip the order. On a phone, use **Sort by** and **Flip the order**. It opens with the best return first.
+
+- **Return** and **Biggest drop** are shares of the starting money, so a $100 account and a $2,000 account can sit side by side.
+- **Last 24 hours** and **Last 7 days** add up finished trades only.
+- A dash means there is not enough to measure yet. Dashes stay at the end whichever way you sort.
+- Five-minute favorites count new games only.
+
+The accounts started on different days with different money, so this list never picks a winner. Use **Ranking** or a **Fair test** for that.
 
 ### Fair test
 
@@ -112,7 +124,7 @@ Old bookmarks still work. The part after the `#` moves you to the new page.
 | Old tab | New place |
 |---|---|
 | Current round `#today` | My tests |
-| Practice recipes `#recipes` | Compare, All recipes |
+| Practice recipes `#recipes` | Compare, Everything |
 | Fair tests `#lab` | Compare, Fair test |
 | Research `#research` | Research |
 | Five-Minute Favorites `#favorites` | Compare, Five-minute favorites |

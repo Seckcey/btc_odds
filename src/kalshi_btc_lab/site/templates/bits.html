@@ -19,7 +19,7 @@
 
 {% macro sections(on) %}
 <nav class="sections" aria-label="Comparisons">
-  {% for key, address, label in (('all', '/compare', 'All recipes'), ('fair', '/compare/fair', 'Fair test'), ('favorites', '/compare/favorites', 'Five-minute favorites'), ('wait', '/compare/wait', 'Buy now or wait')) %}
+  {% for key, address, label in (('all', '/compare', 'Ranking'), ('everything', '/compare/everything', 'Everything'), ('fair', '/compare/fair', 'Fair test'), ('favorites', '/compare/favorites', 'Five-minute favorites'), ('wait', '/compare/wait', 'Buy now or wait')) %}
   <a href="{{ address }}"{% if on == key %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
