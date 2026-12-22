@@ -11,9 +11,9 @@
 {% if not report %}{{ bits.missing('No results for these games yet.') }}
 {% else %}
 {% if not report.online %}<p class="alert">This stopped updating {{ report.at|ago }}. These are its last saved numbers.</p>{% endif %}
-<p class="lead">{% if best and best.net > 0 %}{{ best.name|replace(' · ', ', ') }} is ahead. {{ best.net|result }}.{% elif best %}No ranked combination has made money. {{ best.name|replace(' · ', ', ') }} is closest.{% else %}Too early to compare.{% endif %}</p>
+<p class="lead">{% if best and best.net > 0 %}{{ best.key|recipe }} is ahead. {{ best.net|result }}.{% elif best %}No ranked combination has made money. {{ best.key|recipe }} is closest.{% else %}Too early to compare.{% endif %}</p>
 <p class="soft">{{ report.coverage.evaluated }} of {{ report.coverage.expected }} games counted. A row needs {{ minimum }} finished games to rank. All 20 accounts bet on the same games, so a good run is one clue and not twenty.</p>
-<p>{% if kept %}Ahead in both new and older games: {{ kept|join(', ')|replace(' · ', ', ') }}.{% elif both %}No ranked combination is ahead in both new and older games yet.{% else %}Waiting for results from both new and older games before comparing them.{% endif %}</p>
+<p>{% if kept %}Ahead in both new and older games: {{ kept|map('recipe')|join('; ') }}.{% elif both %}No ranked combination is ahead in both new and older games yet.{% else %}Waiting for results from both new and older games before comparing them.{% endif %}</p>
 <h2>Return for each combination</h2>
 <div class="scroll" tabindex="0" role="region" aria-label="Return for each combination"><table><thead><tr><th scope="col">Bitcoin is at least</th>{% for s in shares %}<th scope="col" class="n">{{ s }}% of money</th>{% endfor %}</tr></thead><tbody>
 {% for gap in gaps %}<tr><th scope="row">${{ gap }} away</th>{% for s in shares %}{% set r = grid[(gap, s)] %}<td class="n {{ r.net|tone if r and r.settled }}">{{ '%+.1f%%'|format(r.roi_percent)|replace('-', '−') if r and r.settled else '–' }}</td>{% endfor %}</tr>{% endfor %}
@@ -22,7 +22,7 @@
 <table class="stack"><thead><tr><th scope="col">Account</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Finished games</th><th scope="col" class="n">Won</th><th scope="col" class="n">Worst drop</th><th scope="col" class="n">Missed</th></tr></thead><tbody>
 {% for r in rows %}
 {% if not r.ready and (loop.first or rows[loop.index0 - 1].ready) %}<tr class="split"><th colspan="6" scope="rowgroup">Too few finished games to rank</th></tr>{% endif %}
-<tr><th scope="row"><a href="/compare/favorites/{{ mode }}/{{ r.key }}">${{ r.gap }} gap, {{ r.percent }}% of money</a>{% if r.status == 'bankrupt' %}<small>Out of money</small>{% elif r.status == 'budget_too_small' %}<small>Too little money left to buy</small>{% endif %}</th>
+<tr><th scope="row"><a href="/compare/favorites/{{ mode }}/{{ r.key }}">{{ r.key|recipe }}</a>{% if r.status == 'bankrupt' %}<small>Out of money</small>{% elif r.status == 'budget_too_small' %}<small>Too little money left to buy</small>{% endif %}</th>
 <td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Finished games">{{ r.settled }}</td><td class="n" data-label="Won">{{ r.wins }}</td><td class="n" data-label="Worst drop">{{ r.max_drawdown|money }}</td><td class="n" data-label="Missed">{{ r.missed }}</td></tr>{% endfor %}
 </tbody></table>
 {% set c = report.coverage %}

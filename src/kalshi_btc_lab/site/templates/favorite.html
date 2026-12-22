@@ -1,9 +1,9 @@
 {% extends 'base.html' %}
 {% import 'bits.html' as bits with context %}
-{% block title %}{{ name|replace(' · ', ', ') }} · Apex Odds Paper{% endblock %}
+{% block title %}{{ name }} · Apex Odds Paper{% endblock %}
 {% block main %}
 <p class="back"><a href="/compare/favorites?games={{ 'old' if mode == 'history' else 'new' }}">Five-minute favorites</a></p>
-<h1>{{ name|replace(' · ', ', ') }}</h1>
+<h1>{{ name }}</h1>
 <p class="intro">{{ 'Older recorded games' if mode == 'history' else 'New games' }}</p>
 {% if not row %}{{ bits.missing('No results for this account yet.') }}{% else %}
 <dl class="facts">

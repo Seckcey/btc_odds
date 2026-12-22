@@ -105,6 +105,7 @@ The [site](../../src/kalshi_btc_lab/site/app.py) has its own sign-in database an
 |---|---|
 | GET `/`, `/tests/new`, `/tests/<id>` | My tests, the new test form (`?from=<id>` copies a test, `?recipe=<key>` picks a recipe) and one test (`?page=2` for older games) |
 | GET `/compare`, `/compare/recipes/<key>` | Ranked recipes. `period` is `day`, `week` or `all`. `group` picks the list. |
+| GET `/compare/everything` | All 57 practice accounts in one list. `sort` is `name`, `return`, `net`, `day`, `week`, `trades`, `won`, `drop` or `fee`. `back=1` flips the order. |
 | GET `/compare/fair` | Fair tests. `run` picks a saved one, `period` the window and `detail` a recipe. |
 | GET `/compare/favorites`, `/compare/favorites/<forward\|history>/<key>` | Five-minute favorites. `games=old` shows the recorded games. |
 | GET `/compare/wait`, `/games`, `/games/<ticker>`, `/research`, `/settings`, `/round` | The other pages |

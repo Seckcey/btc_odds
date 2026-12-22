@@ -144,6 +144,12 @@ th small { display: block; font-weight: 400; }
 .place { display: inline-block; min-width: 26px; color: var(--soft); font-weight: 500; }
 .split th { padding-top: 26px; font-size: 14px; color: var(--soft); }
 .scroll { overflow-x: auto; }
+.sort thead a { display: inline-flex; align-items: flex-end; gap: 4px; min-height: 44px; text-decoration-color: transparent; }
+.sort thead a:hover { color: var(--ink); text-decoration-color: currentColor; }
+.sort thead .n { white-space: normal; }
+.sort thead .n a { justify-content: flex-end; text-align: right; }
+.sort [aria-sort] { color: var(--ink); }
+.pick.only-narrow { display: none; }
 
 details { border-top: 1px solid var(--line); margin-top: 18px; padding-bottom: 4px; }
 details + details { margin-top: 0; }
@@ -192,6 +198,11 @@ fieldset > .soft { margin-top: 10px; }
 .small .chart { height: max(180px, calc(100vh - 220px)); }
 .bought { list-style: none; padding: 0 20px 16px; }
 
+@media (min-width: 721px) {
+  .sort { font-size: 15px; }
+  .sort .n { padding-left: 6px; }
+  .sort th, .sort td { padding-right: 8px; }
+}
 @media (max-width: 720px) {
   body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
   body.door, body.small { padding-bottom: 0; }
@@ -220,6 +231,8 @@ fieldset > .soft { margin-top: 10px; }
   .choose a { flex: 1 1 auto; justify-content: center; }
   .games li { grid-template-columns: 1fr; }
   .pick select { width: 100%; }
+  .only-wide { display: none; }
+  .pick.only-narrow { display: flex; }
   .health li { grid-template-columns: 1fr auto; }
   .health p { grid-column: 1 / -1; }
   .stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
