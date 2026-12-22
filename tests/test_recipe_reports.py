@@ -5,6 +5,7 @@ from decimal import Decimal as D
 import json
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -129,7 +130,9 @@ def test_copy_never_locks_the_writer_and_never_returns_half_a_write(tmp_path):
     thread.start()
     good_reads = 0
     try:
-        for _ in range(150):
+        # Disks differ a lot in speed, so keep going until both sides have done real work.
+        deadline = time.monotonic() + 60
+        while (good_reads < 100 or writes[0] < 20) and not clashes and time.monotonic() < deadline:
             try:
                 data = totals.checked_copy(path)
             except totals.Unreadable:
@@ -142,7 +145,7 @@ def test_copy_never_locks_the_writer_and_never_returns_half_a_write(tmp_path):
     finally:
         stop.set()
         thread.join()
-    assert good_reads > 20 and writes[0] > 5 and not clashes
+    assert good_reads >= 100 and writes[0] >= 20 and not clashes
 
 
 def test_a_write_under_way_is_not_read(tmp_path):
