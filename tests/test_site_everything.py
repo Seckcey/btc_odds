@@ -128,15 +128,15 @@ def test_recent_favorites_come_from_their_own_finished_games(tmp_path):
     # The first of 96 games in a day closed 95 games ago. One that closed exactly a day ago belongs to the day before.
     atomic(tmp_path / "favorites/forward/gap150_pct5.json", detail([game(0, "1"), game(3, None, "missed"), game(4, None, "open"), game(95, "2"), game(96, "3")]))
     # The file keeps only the newest games. When they don't reach back a week, the week is unknown.
-    atomic(tmp_path / "favorites/forward/gap150_pct10.json", detail([game(0, "1"), game(200, "2")], "gap150_pct10", 900))
+    atomic(tmp_path / "favorites/forward/gap150_pct10.json", detail([game(n, "1") for n in range(200)], "gap150_pct10", 900))
     rows = {r["key"]: r for r in listed(tmp_path)["rows"]}
     assert (rows["gap150_pct5"]["day"], rows["gap150_pct5"]["week"]) == (D(3), D(6))
-    assert (rows["gap150_pct10"]["day"], rows["gap150_pct10"]["week"]) == (D(1), None)
+    assert (rows["gap150_pct10"]["day"], rows["gap150_pct10"]["week"]) == (D(96), None)
     # A games file that does not belong to these totals, or that is damaged, says nothing. The account stays.
     games = [game(n, "1") for n in range(5)]
     good = detail(games)
     for wrong in (dict(good, key="gap150_pct10"), dict(good, mode="history"), dict(good, total=6), dict(good, rows=[]), dict(good, rows=[*games[:4], game(9, "NaN")]), dict(good, rows=7), 5,
-                  dict(good, rows=[*games, game(9, "1")]), dict(good, rows=[*games[:4], games[0]]), dict(good, rows=[*games[:4], game(9, "1", "odd")])):
+                  dict(good, rows=[*games, game(9, "1")]), dict(good, rows=[games[0], game(700, "1")]), dict(good, rows=[*games[:4], games[0]]), dict(good, rows=[*games[:4], game(9, "1", "odd")])):
         atomic(tmp_path / "favorites/forward/gap150_pct5.json", wrong)
         row = next(r for r in listed(tmp_path)["rows"] if r["key"] == "gap150_pct5")
         assert (row["day"], row["week"], row["net"]) == (None, None, D(6)), wrong
@@ -180,6 +180,9 @@ def test_a_missing_account_is_named_on_the_page(sample):
         atomic(path, dict(data, recipes=data["recipes"][1:]))
         text = client.get(HOME).get_data(as_text=True)
         assert "56 recipes. " in text and "1 recipe could not be read and is not in the list: $150 gap, 5% of money." in text
+        atomic(path, dict(data, recipes=data["recipes"][7:]))
+        text = client.get(HOME).get_data(as_text=True)
+        assert "7 recipes could not be read and are not in the list." in text and "$200 gap, 10% of money.</p></details>" in text
     finally:
         path.write_text(whole)
 

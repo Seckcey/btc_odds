@@ -9,6 +9,7 @@ from decimal import Decimal as D
 import re
 
 from ..favorites.recipes import KEYS as FAVORITES
+from ..favorites.report import RECENT
 from ..lab_plan import ALL, STRESS, boundary
 from ..quiet import RECIPES as FIRST_FIVE
 from ..time_utils import parse_utc, utc_now
@@ -68,12 +69,13 @@ def favorite_recent(detail, raw, now):
     try:
         if (detail["mode"], detail["key"], detail["total"]) != ("forward", raw["key"], raw["qualified"]) or not raw["settled"]:
             return found
-        if len({g["ticker"] for g in detail["rows"]}) != len(detail["rows"]) or not {g["state"] for g in detail["rows"]} <= STATES:
+        # The file holds every game, or the newest ones when there are many.
+        if not len({g["ticker"] for g in detail["rows"]}) == len(detail["rows"]) == min(detail["total"], RECENT) or not {g["state"] for g in detail["rows"]} <= STATES:
             return found
         games = [(parse_utc(g["closed"]), number(g["net"]) if g["state"] == "settled" else D(0)) for g in detail["rows"]]
         for name, hours in HOURS.items():
             start = end - timedelta(hours=hours)
-            if detail["total"] == len(games) or detail["total"] > len(games) and games and games[-1][0] <= start:
+            if detail["total"] == len(games) or games[-1][0] <= start:
                 found[name] = sum((net for closed, net in games if start < closed <= end), D(0))
     except DAMAGED:
         return dict.fromkeys(HOURS)
