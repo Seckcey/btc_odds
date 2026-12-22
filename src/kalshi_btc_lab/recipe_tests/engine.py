@@ -182,10 +182,14 @@ class Test:
         self.through = self.trouble = None
         if self.finished:
             return
+        wallet = home / f"{plan['id']}.sqlite3"
+        if (self.path / "plan.json").exists() and not wallet.exists():
+            # A new wallet would hand back money this test already spent.
+            raise FileNotFoundError(f"{wallet.name} is missing, and this test has already used it")
         if plan["rules"] != RULES:
-            self.wind_up(home / f"{plan['id']}.sqlite3", now)
+            self.wind_up(wallet, now)
             return
-        self.store = OperationalStore(home / f"{plan['id']}.sqlite3")
+        self.store = OperationalStore(wallet)
         for i, slot in enumerate(plan["slots"], 1):
             self.slots.append(Slot(f"slot{i}", RECIPES[slot["key"]], slot["cash"], slot["size"], self.store, plan, now, self.slots))
         self.read_games()
@@ -212,13 +216,11 @@ class Test:
         """End a test whose rules changed. Its wallet is only read, never traded again, and money it spent stays spent."""
         self.read_games()
         self.salvage(wallet)
-        through = parse_utc(self.result["through"]) if self.result else self.start
-        if any(g["issue"] == "update" for g in self.games.values()):
-            self.write_games()
-            through = max(through, *(parse_utc(g["end"]) for g in self.games.values()))
-            self.result = self.summary(through)
+        self.write_games()
+        # Add everything up again. The last totals may be older than the saved games.
+        through = max([parse_utc(self.result["through"]) if self.result else self.start, *(parse_utc(g["end"]) for g in self.games.values())])
         self.finished = True
-        self.result = dict(self.result or self.summary(self.start), finished=True, interrupted=True, end=utc_iso(through), updated=utc_iso(now))
+        self.result = dict(self.summary(through), finished=True, interrupted=True, end=utc_iso(through), updated=utc_iso(now))
         atomic(self.output, self.result)
         self.close()
 
@@ -234,7 +236,7 @@ class Test:
         for ep in trades:
             i, ticker, order = int(OWNER.match(ep["experiment_id"]).group(1)) - 1, ep["ticker"], buys[ep["episode_id"]]
             saved = self.games.get(ticker)
-            if saved and saved["slots"][i]["state"] not in PENDING:
+            if saved and saved["slots"][i] and saved["slots"][i]["state"] not in PENDING:
                 continue
             more = json.loads(order["details_json"])
             end = saved["end"] if saved else utc_iso(parse_utc(more["market_close_utc"]))
@@ -247,10 +249,12 @@ class Test:
                          qty=str(qty), cost=str(cost), fee=ep["total_fees_usd"], reason="unconfirmed_result" if state == "unknown" else ep["exit_reason"],
                          unknown=state == "unknown" or ep["episode_id"] in lost, closed=ep["closed_at_utc"], received=str(back), left=ep["open_quantity"], won=None,
                          net=str(back - cost) if state == "closed" else None, end=end, gap=True)
-            saved = dict(saved or dict(end=end, gap=True, slots=[dict(state="skip", signal=None, end=end, gap=True) for _ in self.plan["slots"]]), issue="update")
+            saved = dict(saved or dict(end=end, gap=True, slots=[None] * len(self.plan["slots"])), issue="update")
             saved["slots"] = [event if j == i else e for j, e in enumerate(saved["slots"])]
             self.games[ticker] = saved
             self.dirty.add(end[:10])
+        for game in self.games.values():  # Only now is it certain which slots bought nothing.
+            game["slots"] = [e or dict(state="skip", signal=None, end=game["end"], gap=True) for e in game["slots"]]
 
     def close(self):
         if self.store:
@@ -335,11 +339,13 @@ class Test:
         for i, chosen in enumerate(self.plan["slots"]):
             events = [g["slots"][i] for g in games]
             stats = measure(events, expected)
+            # What an unknown result took or gave so far. An early sale can bring back more than the whole cost.
+            unknown = sum((D(e["received"]) - D(e["cost"]) for e in events if e.get("reason") == "unconfirmed_result"), D(0))
             bought = [e for e in events if D(e.get("qty") or 0) > 0]
             size = sum((D(e["qty"]) for e in bought), D(0))
             paid = sum((D(e["price"]) * D(e["qty"]) for e in bought), D(0))
             rows.append(dict(
-                chosen, net=str(D(stats["net"]) - D(stats["locked"])), locked=stats["locked"], fees=str(sum((D(e["fee"]) for e in bought), D(0))),
+                chosen, net=str(D(stats["net"]) + unknown), locked=stats["locked"], fees=str(sum((D(e["fee"]) for e in bought), D(0))),
                 buys=len(bought), wins=stats["wins"], losses=sum(e["state"] == "closed" and D(e["net"]) < 0 for e in events), finished=stats["trades"],
                 tried=str(sum((D(e["tried"]) for e in events if e.get("at")), D(0))), qty=str(size), price=str(paid / size) if size else None,
                 drop=stats["drop"], reasons=stats["states"], pending=stats["pending"]))

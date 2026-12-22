@@ -153,6 +153,17 @@ sys.exit(1)
 '
 }
 
+# Puts the last working key and ID back, and says plainly whether that worked. Uses the names set_kalshi_key defines.
+put_key_back() {
+  trap '' HUP INT TERM
+  ${sudo_cmd} mv -f "${before}" "${settings}"
+  if up --force-recreate --wait --wait-timeout 120 collector \
+    && { ! ${sudo_cmd} grep -qE '^KALSHI_API_KEY_ID=.' "${settings}" || prices_arrive; }; then
+    fail "The new key was not kept, because no signed-in prices came with it. The old settings were put back and the recorder works. Check the key, its ID, and that a game is open."
+  fi
+  fail "The new key was not kept. The old settings were put back, but THE RECORDER IS STILL NOT GETTING signed-in prices. Do not start Live. Look at: kalshi-lab logs collector"
+}
+
 set_kalshi_key() {
   local api_key_id="${1:-}"
   local key_src="${2:-}"
@@ -201,16 +212,21 @@ set_kalshi_key() {
   ${sudo_cmd} install -o 1000 -g 1000 -m 600 "${tmp_key}" "${KEYS_DIR}/${key_name}"
   ${sudo_cmd} chown 1000:1000 "${KEYS_DIR}"
   ${sudo_cmd} chmod 700 "${KEYS_DIR}"
-  ${sudo_cmd} cp -p "${settings}" "${before}"
+  if ${sudo_cmd} test -e "${before}"; then
+    echo "An earlier key change never finished. Its saved settings go back first."
+    ${sudo_cmd} mv -f "${before}" "${settings}"
+  fi
+  ${sudo_cmd} cp -p "${settings}" "${before}.new"
+  ${sudo_cmd} mv -f "${before}.new" "${before}"
+  trap put_key_back HUP INT TERM
   # Only the recorder gets the key. The website refuses to start with one.
   printf 'KALSHI_API_KEY_ID=%s\nKALSHI_PRIVATE_KEY_PATH=/run/kalshi-keys/%s\n' "${api_key_id}" "${key_name}" \
-    | save_settings "${settings}"
+    | save_settings "${settings}" || put_key_back
   echo "Restarting the recorder and waiting for signed-in prices. This can take three minutes."
   if ! up --force-recreate --wait --wait-timeout 120 collector || ! prices_arrive; then
-    ${sudo_cmd} mv -f "${before}" "${settings}"
-    up --force-recreate collector || true
-    fail "No signed-in prices came with the new key, so the old key and ID were put back. Check the key and its ID, that a game is open, and the recorder before you start Live."
+    put_key_back
   fi
+  trap - HUP INT TERM
   ${sudo_cmd} rm -f "${before}"
   echo "Saved the key. Signed-in prices are arriving."
   echo "The new key is ${KEYS_DIR}/${key_name}. You can delete the older key files in that folder."

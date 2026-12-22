@@ -2,4 +2,4 @@
 {% import 'bits.html' as bits with context %}
 {% block title %}This game · Apex Odds Paper{% endblock %}
 {% block shape %}small{% endblock %}
-{% block page %}<main id="main"><p id="problem" class="problem" role="status" hidden></p><h1 class="sr">This game</h1>{{ bits.board(game) }}<ul class="bought" id="bought"></ul></main>{% endblock %}
+{% block page %}<main id="main"><p id="problem" class="problem" role="status" hidden></p><h1 class="sr">This game</h1>{{ bits.board(game, watch) }}<ul class="bought" id="bought"></ul></main>{% endblock %}

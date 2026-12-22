@@ -55,7 +55,7 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
 
     app.jinja_env.filters.update(
         money=words.money, result=words.result, tone=words.tone, cents=words.cents, count=words.count, side=words.side,
-        time=clock.time, day=clock.day, full=clock.full, ago=clock.ago, recipe=words.name, rule=words.rule,
+        time=clock.time, day=clock.day, full=clock.full, ago=clock.ago, recipe=words.name, played=words.played, rule=words.rule,
         signed=lambda n: words.money(n, True), plain=plain)
     app.jinja_env.globals.update(asset=lambda name: f"/static/{version}/{name}", nav=NAV, words=words, zone=config.display_timezone)
 
@@ -245,7 +245,8 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
 
     @app.get("/round")
     def round_window():
-        return render_template("round.html", tab=None, **view.panel())
+        only = request.args.get("test", "")
+        return render_template("round.html", tab=None, **view.panel(only if RUN.fullmatch(only) else None))
 
     # Data
 

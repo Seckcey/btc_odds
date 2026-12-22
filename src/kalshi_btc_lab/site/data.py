@@ -8,6 +8,7 @@ import re
 import threading
 from zoneinfo import ZoneInfo
 
+from ..recipe_tests.plan import gone
 from ..time_utils import parse_utc, utc_now
 
 MOST = 60_000_000
@@ -84,6 +85,7 @@ class Files:
             test["stop"] = self.read("recipe-tests/inbox", test["id"] + ".stop")
             if test["stop"] and test["state"] == "running":
                 test["state"] = "stopping"
+            test["free"] = test["finished"] or test["state"] == "unopened" and gone(test["plan"], test["stop"], utc_now())
             rows.append(test)
         rows.sort(key=lambda t: (t["plan"]["created"], t["id"]), reverse=True)
         return rows, online

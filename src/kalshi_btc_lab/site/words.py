@@ -33,6 +33,11 @@ def name(key):
     return str(key)
 
 
+def played(key):
+    """A recipe's name inside a test. The test sets its own size, money and order timing, so names built from those would be wrong."""
+    return name("goal_3" if key.startswith(("size_", "exec_")) else "original" if key == "hundred" else key)
+
+
 def same_rules(a, b):
     return a in ALL and b in ALL and family(ALL[a]) == family(ALL[b])
 
@@ -212,7 +217,9 @@ def event(key, size, e, *, live=False, cap=None):
                 return f"{bought}.{sold} Waiting for the result."
             return f"{bought}.{sold} Waiting for the result. {outcome(left + back - cost)} if {want_side(e)} wins and {outcome(back - cost).lower().replace('it ', '')} if not."
         if state == "unknown":
-            why = "The result never arrived, so the cost stays spent." if e.get("reason") == "unconfirmed_result" else "The record is incomplete, so the result is unknown."
+            left = number(e.get("left"))
+            why = (f"Sold {(qty - left).normalize():f} early. The result for the rest never arrived, so no more money came back." if left is not None and left < qty
+                   else "The result never arrived, so the cost stays spent.") if e.get("reason") == "unconfirmed_result" else "The record is incomplete, so the result is unknown."
             return f"{bought}. {why}"
         return f"{bought}. {ending(e)} {result(e.get('net'))} after fees."
     if state == "pending":

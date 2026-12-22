@@ -436,7 +436,7 @@ def test_changed_rules_end_a_test_without_opening_its_wallet(make, tmp_path, mon
 
 @pytest.mark.parametrize("when", ["holding", "waiting", "sent", "settled"])
 def test_an_update_never_gives_spent_money_back(make, tmp_path, monkeypatch, when):
-    test = make(("settle", "100", 5), ("goal_3", "50", 5))
+    test = make(("settle", "100", 5), ("stop_only", "50", 5))
     test.publish(OPEN, False, OPEN)
     game = begin(test)
     if when == "sent":
@@ -445,6 +445,7 @@ def test_an_update_never_gives_spent_money_back(make, tmp_path, monkeypatch, whe
         assert test.slots[0].broker.has_active_orders
     else:
         buy(game)
+        buy(game, 184)  # Slots take turns, so the second one buys now.
     if when == "waiting":
         finish(test, game=game, result=None)
         test.publish(END, False, END + timedelta(minutes=2))
@@ -459,6 +460,8 @@ def test_an_update_never_gives_spent_money_back(make, tmp_path, monkeypatch, whe
     test.close()
     before = {p: p.read_bytes() for p in tmp_path.glob("*.sqlite3")}
     monkeypatch.setattr("kalshi_btc_lab.recipe_tests.engine.RULES", "new")
+    if when in ("holding", "waiting"):  # Both slots bought. Neither purchase may hide the other.
+        assert all(D(100 - 50 * i) - w > 4 for i, w in enumerate(wallets))
     for _ in range(2):  # A second restart changes nothing.
         with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as old:
             rows = old.result["slots"]
@@ -468,6 +471,71 @@ def test_an_update_never_gives_spent_money_back(make, tmp_path, monkeypatch, whe
             assert game_saved["slots"][0]["state"] == ("closed" if when == "settled" else "unknown")
             assert (D(rows[0]["locked"]) > 0) == (when in ("holding", "waiting"))
     assert {p: p.read_bytes() for p in tmp_path.glob("*.sqlite3")} == before
+
+
+def test_an_update_uses_the_saved_games_when_the_totals_are_older(make, tmp_path, monkeypatch):
+    test = make(("settle", "100", 5))
+    test.publish(OPEN, False, OPEN)
+    game = begin(test)
+    buy(game)
+    finish(test, game=game)
+    test.write_games()  # The app stopped here, before it added up.
+    net = test.games[T]["slots"][0]["net"]
+    test.close()
+    monkeypatch.setattr("kalshi_btc_lab.recipe_tests.engine.RULES", "new")
+    with closing(Test(tmp_path, test.plan, END + timedelta(minutes=3))) as old:
+        assert D(net) > 0 and old.result["slots"][0]["net"] == net and old.result["counted"] == 1 and old.result["through"] == utc_iso(END)
+
+
+@pytest.mark.parametrize("sold,back", [("0", "0"), ("3", "2.82"), ("4", "4.90")])
+def test_early_sales_count_even_when_the_last_result_never_comes(make, sold, back):
+    test = make(("settle", "100", 5))
+    game = begin(test)
+    buy(game)
+    finish(test, game=game, result=None)
+    event = test.games[T]["slots"][0]
+    event.update(state="unknown", reason="unconfirmed_result", received=back, left=str(5 - int(sold)))
+    row = test.summary(END)["slots"][0]
+    cost = D(event["cost"])
+    assert D(row["net"]) == D(back) - cost and row["finished"] == 0 and D(row["locked"]) == max(D(0), cost - D(back))
+
+
+@pytest.mark.parametrize("version", ["same", "new"])
+def test_a_missing_wallet_is_never_replaced(make, tmp_path, monkeypatch, version):
+    test = make(("settle", "100", 5))
+    game = begin(test)
+    buy(game)
+    finish(test, game=game, result="no")
+    test.publish(END, False, END + timedelta(minutes=2))
+    test.close()
+    saved = test.output.read_bytes()
+    for path in tmp_path.glob("*.sqlite3*"):
+        path.unlink()
+    if version == "new":
+        monkeypatch.setattr("kalshi_btc_lab.recipe_tests.engine.RULES", "new")
+    with pytest.raises(OSError, match="missing"):
+        Test(tmp_path, test.plan, END + timedelta(minutes=3))
+    assert not list(tmp_path.glob("*.sqlite3")) and test.output.read_bytes() == saved
+
+
+def test_a_stopped_test_that_cannot_open_gives_its_place_back(tmp_path):
+    inbox, report = tmp_path / "inbox", tmp_path / "report"
+    inbox.mkdir()
+    report.mkdir()
+    say = lambda now, stuck=(): atomic(report / "status.json", dict(at=utc_iso(now), rules=rules.RULES, tests=[], unopened=list(stuck)))
+    say(OPEN)
+    for key in IDS[:3]:
+        rules.request_start(inbox, report, key, ASK, OPEN)
+    say(OPEN, IDS[:1])
+    with pytest.raises(rules.Busy):
+        rules.request_start(inbox, report, IDS[3], ASK, OPEN)
+    rules.request_stop(inbox, report, IDS[0], OPEN)
+    later = OPEN + timedelta(minutes=31)
+    say(later)  # Stopped, but its wallet is open again. It may still wait for a result.
+    with pytest.raises(rules.Busy):
+        rules.request_start(inbox, report, IDS[3], ASK, later)
+    say(later, IDS[:1])
+    assert rules.request_start(inbox, report, IDS[3], ASK, later)
 
 
 def test_a_restart_after_a_day_cannot_change_the_money(make, tmp_path):

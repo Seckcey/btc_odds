@@ -121,6 +121,11 @@ def final_end(inbox, plan):
     return min(end, parse_utc(stop["end"])) if stop else end
 
 
+def gone(plan, stop, now):
+    """A test past its last game never buys again. If its wallet can't be opened either, it holds no place."""
+    return parse_utc((stop or plan)["end"]) <= now
+
+
 def running(report, now):
     status = read(report / "status.json")
     if not status or status["rules"] != RULES or not timedelta(seconds=-5) <= now - parse_utc(status["at"]) < FRESH:
@@ -141,8 +146,9 @@ def request_start(inbox, report, key, data, now=None):
         if saved:
             return saved
         now = now or utc_now()  # Taken after the lock, so a queued request cannot join a game that already began.
-        done = {t["id"] for t in running(report, now)["tests"] if t["finished"]}
-        if sum(p["id"] not in done for p in plans(inbox)) >= MOST_TESTS:
+        status = running(report, now)
+        done, stuck = {t["id"] for t in status["tests"] if t["finished"]}, status.get("unopened", [])
+        if sum(p["id"] not in done and not (p["id"] in stuck and gone(p, read(inbox / f"{p['id']}.stop"), now)) for p in plans(inbox)) >= MOST_TESTS:
             raise Busy("Three tests are already running. Stop one or wait for it to finish.")
         plan = freeze(plan, key, now)
         atomic(inbox / f"{key}.json", plan)

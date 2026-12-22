@@ -160,7 +160,7 @@ The server's `kalshi-lab` command is [this file](../../deploy/proxmox-vm/kalshi-
 
 A password reset also makes new session secrets, so every signed-in browser has to sign in again. The recorder keeps the old password and the old sessions until it restarts. That matters as soon as anyone can reach the old pages, so read the next section before you go back to them.
 
-`set-kalshi-key` saves the new key in its own file and switches the key and its ID together. It then waits for prices that only a signed-in feed sends. If the recorder does not start or no such prices come within 90 seconds, it puts the old pair back.
+`set-kalshi-key` saves the new key in its own file and switches the key and its ID together. It then waits for prices that only a signed-in feed sends. If the recorder does not start or no such prices come within 90 seconds, it puts the old pair back, restarts the recorder and says whether that worked. If the command is cut off, run it again. It starts by putting back the last pair that worked.
 
 ## Going back to the old pages
 

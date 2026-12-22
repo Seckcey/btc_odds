@@ -452,6 +452,44 @@ def test_a_wallet_that_cannot_be_opened_says_so(empty):
     assert "1 saved test can&#39;t be opened" in client.get("/settings").get_data(as_text=True)
 
 
+def test_a_test_that_cannot_open_can_still_be_stopped(empty):
+    client, folder = empty
+    inbox, report = folder / "recipe-tests/inbox", folder / "recipe-tests/report"
+    for path in (inbox, report):
+        path.mkdir(parents=True)
+    now = utc_now()
+    plan = rules.freeze(rules.settings(dict(slots=[dict(key="size_100", cash="100", size=5)], cap=None, days=1)), "e" * 24, now)
+    atomic(inbox / f"{plan['id']}.json", plan)
+    atomic(report / "status.json", dict(at=utc_iso(now), rules=rules.RULES, ticker=None, quote=None, tests=[], unopened=[plan["id"]]))
+    address = f"/tests/{plan['id']}"
+    page = client.get(address).get_data(as_text=True)
+    assert 'id="stop"' in page and "Your stop is saved" not in page
+    # A test uses its own size, so a recipe named for another size never shows here.
+    assert "Aim for 3%" in page and "Buy 100 contracts" not in page and f'href="/round?test={plan["id"]}"' in page
+    assert f'data-watch="{plan["id"]}"' in client.get(f"/round?test={plan['id']}").get_data(as_text=True)
+    assert "data-watch" not in client.get("/round?test=..%2Fx").get_data(as_text=True)
+    rules.request_stop(inbox, report, plan["id"])
+    page = client.get(address).get_data(as_text=True)
+    assert 'id="stop"' not in page and "Your stop is saved" in page
+
+
+def test_todays_games_follow_the_owners_day(empty, monkeypatch):
+    client, folder = empty
+    from kalshi_btc_lab.site import views
+    from kalshi_btc_lab.time_utils import parse_utc
+    evening = parse_utc("2026-12-20T00:30:00Z")  # 4:30 PM on December 19 in Los Angeles.
+    monkeypatch.setattr(views, "utc_now", lambda: evening)
+    key = "e" * 24
+    (folder / "recipe-tests/report" / key).mkdir(parents=True)
+    (folder / "recipe-tests/inbox").mkdir()
+    atomic(folder / "recipe-tests/inbox" / f"{key}.json", rules.freeze(rules.settings(dict(slots=[dict(key="settle", cash="100", size=5)], cap=None, days=1)), key, evening))
+    ends = [parse_utc(t) for t in ("2026-12-20T00:15:00Z", "2026-12-19T17:00:00Z", "2026-12-19T07:45:00Z")]
+    for day in ("2026-12-20", "2026-12-19"):
+        atomic(folder / "recipe-tests/report" / key / f"games-{day}.json", {ticker_for(e): dict(end=utc_iso(e), gap=False, issue=None, slots=[dict(state="skip", signal=None, end=utc_iso(e), gap=False)]) for e in ends if utc_iso(e)[:10] == day})
+    page = client.get("/games").get_data(as_text=True)
+    assert [f"/games/{ticker_for(e)}" in page for e in ends] == [True, True, False]
+
+
 def test_recipes_with_the_same_rules_say_how_they_differ():
     assert words.alike("size_5", "goal_3") == "Same rules as Aim for 3%, but it buys 5 contracts"
     assert "different order timing" in words.alike("exec_fast", "exec_check")

@@ -219,6 +219,7 @@
         s.hidden = s.disabled = i >= n;
         if (Number.isFinite(each)) s.querySelector("[name=cash]").value = each.toFixed(2);
       });
+      says();
     });
     $("budget").addEventListener("change", () => { if (used().length === 1) $("share-cash1").value = $("budget").value; });
     fair.addEventListener("input", says);

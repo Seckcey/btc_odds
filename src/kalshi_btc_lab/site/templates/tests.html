@@ -21,7 +21,7 @@
 {% endfor %}
 {% if fair %}
 <article class="test">
-  <div class="row"><h3><a href="/compare/fair?run={{ fair.id }}">Fair test, {{ fair.plan.challenger|recipe }} against {{ fair.plan.baseline|recipe }}</a></h3>{{ bits.net(fair.net) }}</div>
+  <div class="row"><h3><a href="/compare/fair?run={{ fair.id }}">Fair test, {{ fair.plan.challenger|played }} against {{ fair.plan.baseline|played }}</a></h3>{{ bits.net(fair.net) }}</div>
   <p>{% if not fair.online %}The Fair test stopped reporting. These are its last saved numbers.{% elif fair.stopping %}Stopping early. Open trades still finish.{% else %}Running until {{ fair.plan.end|full }}.{% endif %}</p>
   <p class="soft">Your shared setup, {{ fair.rounds|count('game') }} so far.{% if fair.locked %} Another {{ fair.locked|money }} was spent on trades whose results never arrived.{% endif %}</p>
 </article>

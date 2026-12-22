@@ -31,7 +31,7 @@
 <p class="soft">“On its own” is the same recipe with all {{ plan.budget|money }} and nobody to share with.</p>
 {% if pairs %}<details id="overlap"><summary>Do the slots do the same thing?</summary>
 <table class="stack"><thead><tr><th scope="col">Recipes</th><th scope="col" class="n">Both bought</th><th scope="col" class="n">Same side</th><th scope="col" class="n">Both lost</th></tr></thead><tbody>
-{% for p in pairs %}<tr><th scope="row">{{ p.a|recipe }} and {{ p.b|recipe }}</th><td class="n" data-label="Both bought">{{ p.both|default(0) }}</td><td class="n" data-label="Same side">{{ p.same|default(0) }}</td><td class="n" data-label="Both lost">{{ p.both_lost|default(0) }}</td></tr>{% endfor %}</tbody></table>
+{% for p in pairs %}<tr><th scope="row">{{ p.a }} and {{ p.b }}</th><td class="n" data-label="Both bought">{{ p.both|default(0) }}</td><td class="n" data-label="Same side">{{ p.same|default(0) }}</td><td class="n" data-label="Both lost">{{ p.both_lost|default(0) }}</td></tr>{% endfor %}</tbody></table>
 <p class="soft">Recipes that often buy the same side can lose together.</p></details>{% endif %}
 
 <details id="all"{% if opened %} open{% endif %}><summary>How every recipe did in this test</summary>
@@ -39,7 +39,7 @@
 <table class="stack four"><thead><tr><th scope="col">Recipe</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Trades</th><th scope="col" class="n">Won money</th><th scope="col" class="n">Worst drop</th></tr></thead><tbody>
 {% for r in rows %}
 {% if r.status != 'ready' and (loop.first or rows[loop.index0 - 1].status == 'ready') %}<tr class="split"><th colspan="5" scope="rowgroup">Too early to rank</th></tr>{% endif %}
-<tr><th scope="row">{% if r.place %}<span class="place">{{ r.place }}</span>{% endif %}<a href="?run={{ run }}&period={{ period }}&detail={{ r.key }}#story">{{ r.name }}</a><small>{% if r.status == 'stress' %}Harder to fill, never ranked{% elif r.status == 'missing' %}Too many games had missing prices{% elif r.twin %}Same rules as {{ r.twin|recipe }}{% endif %}{% if r.locked %} {{ r.locked|money }} more spent, result unknown{% endif %}</small></th>
+<tr><th scope="row">{% if r.place %}<span class="place">{{ r.place }}</span>{% endif %}<a href="?run={{ run }}&period={{ period }}&detail={{ r.key }}#story">{{ r.name }}</a><small>{% if r.status == 'stress' %}Harder to fill, never ranked{% elif r.status == 'missing' %}Too many games had missing prices{% elif r.was %}{{ r.was }}, with this test's size and timing{% elif r.twin %}Same rules as {{ r.twin|played }}{% endif %}{% if r.locked %} {{ r.locked|money }} more spent, result unknown{% endif %}</small></th>
 <td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Trades">{{ r.trades }}</td><td class="n" data-label="Won money">{{ r.wins }}</td><td class="n" data-label="Worst drop">{{ r.drop|money }}</td></tr>{% endfor %}
 </tbody></table></details>
 <div id="story">{% if story %}

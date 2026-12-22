@@ -12,6 +12,6 @@
 <p class="lead">{{ report.failed }} of the last {{ report['count'] }} games failed.</p>
 {% if rows %}<ol class="games">{% for g in rows %}<li><a class="when" href="/games/{{ g.ticker }}">{{ g.close|full }}</a><p>{{ g.why }}</p></li>{% endfor %}</ol>{% else %}<p>All {{ report['count'] }} had clean prices.</p>{% endif %}
 {% endif %}
-{% if recent %}<h2>Games your tests played today</h2><ul class="chips">{% for ticker, end in recent %}<li><a href="/games/{{ ticker }}">{{ end|time }}</a></li>{% endfor %}</ul>{% endif %}
+{% if recent %}<h2>Newest games your tests played today</h2><ul class="chips">{% for ticker, end in recent %}<li><a href="/games/{{ ticker }}">{{ end|time }}</a></li>{% endfor %}</ul>{% endif %}
 </div>
 {% endblock %}

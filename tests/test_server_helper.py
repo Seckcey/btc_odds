@@ -25,11 +25,13 @@ def server(tmp_path):
     (home / "app/deploy/proxmox-vm/Caddyfile.example").write_text("reverse_proxy site:8000\n")
     (home / "caddy/Caddyfile").write_text("old\n")
     saved = hash_password("a-brand-new-password")
+    # Trouble named "once" goes away after the first try, so the old key works again.
+    works = f"works() {{ if [ -e '{home}/'$1-once ]; then rm '{home}/'$1-once; return 1; fi; [ ! -e '{home}/'$1 ]; }}; "
     # A shell function, because some test folders do not allow programs to run from them.
-    docker = f"() {{ echo \"$*\" >> '{log}'; case \"$*\" in *hash-password*) cat >/dev/null; echo '{saved}';; " \
+    docker = "() { " + works + f"echo \"$*\" >> '{log}'; case \"$*\" in *hash-password*) cat >/dev/null; echo '{saved}';; " \
              f"*generate-secret*) echo $RANDOM$RANDOM$RANDOM | sha256sum | cut -c1-64;; *sign_ws_handshake*) cat >/dev/null;; " \
              f"*images.yaml*'config --images'*) grep -oE 'kalshi-btc-lab:analysts-[0-9]+' '{home}/images.yaml' || echo kalshi-btc-lab:0.2.0;; " \
-             f"*'config --images'*) echo kalshi-btc-lab:0.2.0;; *orderbook_ws*) [ ! -e '{home}/silent' ];; *'collector'*) [ ! -e '{home}/refuse' ];; esac; }}"
+             f"*'config --images'*) echo kalshi-btc-lab:0.2.0;; *orderbook_ws*) if [ -e '{home}/hangup' ]; then rm '{home}/hangup'; kill -HUP $$; return 0; fi; works silent;; *'collector'*) works refuse;; esac; }}"
     for name in ("runtime.env", "site.env"):
         (home / "secrets" / name).write_text(f"AUTH_ENABLED=true\nDASHBOARD_USERNAME=owner\nDASHBOARD_PASSWORD_HASH='old'\nWHO={name}\n")
 
@@ -88,7 +90,7 @@ def key(server, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
-@pytest.mark.parametrize("trouble", [None, "refuse", "silent"])  # It does not start, or it starts and Kalshi refuses the key.
+@pytest.mark.parametrize("trouble", [None, "refuse-once", "silent-once", "refuse", "silent"])  # It does not start, or it starts and Kalshi refuses the key.
 def test_a_new_key_and_its_id_switch_together_or_not_at_all(server, key, trouble):
     install, settings = key
     before, starts = settings.read_text(), not trouble
@@ -105,6 +107,31 @@ def test_a_new_key_and_its_id_switch_together_or_not_at_all(server, key, trouble
         assert saved["KALSHI_API_KEY_ID"] == "new" and saved["KALSHI_PRIVATE_KEY_PATH"].split("/")[-1] in names and saved["KALSHI_PRIVATE_KEY_PATH"] != "/run/kalshi-keys/kalshi_readonly.pem"
     else:
         assert done.returncode != 0 and "put back" in done.stderr and settings.read_text() == before
+        assert ("the recorder works" if "once" in trouble else "STILL NOT GETTING") in done.stderr
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
+@pytest.mark.parametrize("trouble", [None, "silent-once"])
+def test_a_key_change_that_was_cut_off_never_loses_the_working_key(server, key, trouble):
+    install, settings = key
+    working = settings.read_text()
+    # The power went out after the switch, before any prices came.
+    settings.with_name("runtime.env.before-key").write_text(working)
+    settings.write_text(working.replace("KALSHI_API_KEY_ID=old", "KALSHI_API_KEY_ID=unproven"))
+    if trouble:
+        (server.home / trouble).touch()
+    done, _ = install()
+    assert "never finished" in done.stdout and "unproven" not in settings.read_text()
+    assert (settings.read_text() == working) == bool(trouble) and not settings.with_name("runtime.env.before-key").exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() not in (0, 1000), reason="The helper gives the key to user 1000")
+def test_a_lost_connection_puts_the_working_key_back(server, key):
+    install, settings = key
+    working = settings.read_text()
+    (server.home / "hangup").touch()
+    done, _ = install()
+    assert done.returncode != 0 and settings.read_text() == working and not settings.with_name("runtime.env.before-key").exists()
 
 
 def test_a_new_password_is_saved_twice_and_only_the_site_restarts(server):
