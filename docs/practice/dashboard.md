@@ -43,6 +43,7 @@ The rules match a Live slot. A test sends at most one buy order per slot in each
 |---|---|
 | The app restarts during a game | Money and trades are kept. That game is marked not counted, and the test won't buy again until the next one. |
 | Kalshi closes or changes a game early, or the recorder's records can't be read | Like Live, the test drops any order it was about to send. If the game itself changed, it buys nothing more in it. The game is not counted. |
+| The database wrongly calls the recorder's records read-only for an instant | Like Live, the test asks again at once and plays on. The game counts. |
 | The app is off for a whole game | The test page counts it as a game that was not counted. |
 | Kalshi's result is late | The money stays on hold for a day. After that the buy is marked unknown and its cost stays spent. |
 | Nobody can say if an order filled | The game is not counted, even when its prices were complete. |
