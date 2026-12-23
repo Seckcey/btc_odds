@@ -51,7 +51,7 @@ def cmd_import_package(config: LabConfig, force: bool) -> int:
         print(json.dumps({"error": f"Research directory not found: {config.research_dir}"}), file=sys.stderr)
         return 2
     config.ensure_directories()
-    store = OperationalStore(config.db_path)
+    store = CollectorStore(config.db_path)
     analytics = ParquetAnalytics(config.parquet_dir)
     try:
         summary = import_research_package(config.research_dir, store, analytics, force=force)

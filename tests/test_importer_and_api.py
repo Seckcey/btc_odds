@@ -11,10 +11,11 @@ import pytest
 
 from kalshi_btc_lab.analytics import ParquetAnalytics
 from kalshi_btc_lab.cli import main as cli_main
+from kalshi_btc_lab.collectors.archive_store import CollectorStore
 from kalshi_btc_lab.collectors.kalshi_http import KalshiPublicClient
 from kalshi_btc_lab.collectors.public_poller import PublicRestCollector
 from kalshi_btc_lab.config import LabConfig
-from kalshi_btc_lab.coordinator import StrategyCoordinator
+from kalshi_btc_lab.coordinator import FAIR_VALUE_SETTLEMENT_POLICY, CoordinatorPolicy, StrategyCoordinator
 from kalshi_btc_lab.importer import import_research_package
 from kalshi_btc_lab.storage import OperationalStore, RawEventWriter
 from kalshi_btc_lab.time_utils import utc_iso, utc_now
@@ -151,7 +152,11 @@ def test_flask_health_status_and_dashboard_endpoints(tmp_path: Path) -> None:
         store.close()
 
 
-def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("store_type,policy", [
+    (OperationalStore, None), (CollectorStore, None), (CollectorStore, FAIR_VALUE_SETTLEMENT_POLICY)])
+def test_public_collector_mocked_poll_cycle_and_trade_dedup(
+    tmp_path: Path, store_type: type[OperationalStore], policy: CoordinatorPolicy | None
+) -> None:
     now = utc_now()
     open_t = utc_iso(now - timedelta(minutes=3))
     close_t = utc_iso(now + timedelta(minutes=12))
@@ -215,13 +220,13 @@ def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> N
 
     cfg = LabConfig(data_dir=tmp_path / "data", research_dir=None, auth_enabled=False)
     cfg.ensure_directories()
-    store = OperationalStore(cfg.db_path)
+    store = store_type(cfg.db_path)
     raw = RawEventWriter(cfg.raw_dir, "mock-sess")
     analytics = ParquetAnalytics(cfg.parquet_dir)
 
     async def _run() -> tuple[dict, dict, StrategyCoordinator]:
         client = KalshiPublicClient(transport=httpx.MockTransport(handler))
-        coord = StrategyCoordinator(store=store)
+        coord = StrategyCoordinator(store=store, policy=policy)
         collector = PublicRestCollector(
             config=cfg,
             store=store,
@@ -244,7 +249,11 @@ def test_public_collector_mocked_poll_cycle_and_trade_dedup(tmp_path: Path) -> N
         assert r1["book_usable"] is True
         assert r1["new_trades_inserted"] == 1
         assert r2["new_trades_inserted"] == 0
-        assert coord.calibration_summary is not None
+        # The fair-value strategy uses neither of the two old reports, so its recorder makes neither.
+        assert (coord.calibration_summary is not None) == (policy is None)
+        assert len(list(cfg.parquet_dir.glob("*_summary.json"))) == (2 if policy is None else 0)
+        # The recorder's store archives a game after it has ended.
+        assert (cfg.parquet_dir / f"trades_by_market/{ticker}.parquet").exists() == (store_type is OperationalStore)
         stats = store.get_db_stats()
         assert stats["book_observations_total"] == 2
         assert stats["public_trades_total"] == 1

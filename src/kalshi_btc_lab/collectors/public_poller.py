@@ -11,7 +11,7 @@ import logging
 import time
 from typing import Any
 
-from ..analytics import ParquetAnalytics
+from ..analytics import ParquetAnalytics, verify_or_promote_parquet_partition
 from ..config import ALLOWED_SERIES, LabConfig
 from ..economics import audit_entry_friction
 from ..importer import market_payload_to_row
@@ -574,6 +574,7 @@ class PublicRestCollector:
 
         if (
             seq == 1
+            and self._makes_old_reports()
             and self.coordinator is not None
             and hasattr(self.coordinator, "refresh_walk_forward_calibration")
         ):
@@ -923,6 +924,29 @@ class PublicRestCollector:
         received, last = parse_utc(received_at_utc), parse_utc(self.last_valid_book_utc)
         return received is None or last is None or received >= last
 
+    def _makes_old_reports(self) -> bool:
+        """The replay and walk-forward reports load whole markets, which stops every thread, live prices included.
+
+        The fair-value strategy uses neither of them, so its recorder leaves both to the run-replay and
+        walk-forward-study commands.
+        """
+        policy = getattr(self.coordinator, "policy", None)
+        return not getattr(policy, "require_brti_fair_value", False)
+
+    def _name_waiting_archives(self) -> None:
+        """If an export could not give an archive its final name, try once more. The replay report does that too."""
+        errors = []
+        for waiting in sorted((self.config.parquet_dir / "trades_by_market").glob("*.parquet.gen_committed.*")):
+            archive = waiting.parent / waiting.name.split(".gen_committed.")[0]
+            try:
+                record = verify_or_promote_parquet_partition(self.store, f"trades_by_market/{archive.name}", archive)
+                if record and not archive.exists():
+                    raise RuntimeError(f"Archive {archive.name} is missing, and its waiting copy does not match its record")
+            except Exception as error:  # The others still get their try.
+                errors.append(error)
+        if errors:
+            raise errors[0]
+
     def _schedule_maintenance(self, *, calibrate_only: bool) -> bool:
         if self._shutting_down:
             return False
@@ -967,14 +991,22 @@ class PublicRestCollector:
                     await asyncio.to_thread(self.parquet_analytics.export_all, self.store)
                     if self._shutting_down:
                         return
-                    await asyncio.to_thread(
-                        run_recorded_l2_replay,
-                        store=self.store,
-                        raw_dir=self.config.raw_dir,
-                        cache_dir=self.config.parquet_dir,
-                        balance_precision=self.config.balance_precision,
-                    )
-                if not self._shutting_down and self.coordinator is not None and hasattr(self.coordinator, "refresh_walk_forward_calibration"):
+                    if self._makes_old_reports():
+                        await asyncio.to_thread(
+                            run_recorded_l2_replay,
+                            store=self.store,
+                            raw_dir=self.config.raw_dir,
+                            cache_dir=self.config.parquet_dir,
+                            balance_precision=self.config.balance_precision,
+                        )
+                    else:
+                        await asyncio.to_thread(self._name_waiting_archives)
+                if (
+                    not self._shutting_down
+                    and self._makes_old_reports()
+                    and self.coordinator is not None
+                    and hasattr(self.coordinator, "refresh_walk_forward_calibration")
+                ):
                     await asyncio.to_thread(
                         self.coordinator.refresh_walk_forward_calibration,
                         raw_dir=self.config.raw_dir,
