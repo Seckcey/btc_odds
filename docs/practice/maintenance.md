@@ -156,6 +156,7 @@ Paths in this table are relative to [the Practice package](../../src/kalshi_btc_
 | AI input restrictions, proposals, blind feedback and controls | `analysts/facts.py`, `findings.py`, `ideas.py`, `scores.py`, `control.py`, `routes.py` and `page.py` in the same package | `analysts_rules`, `analysts_publisher`, `analysts` |
 | The five Paper pages, their words, numbers and buttons | [site/](../../src/kalshi_btc_lab/site/) contains `app`, `data`, `views`, `words`, `plain` and `serve`. Shared addresses are in `practice_api.py` and `http_common.py`. | `site`, Paper site browser check |
 | Your own recipe tests, the current game and comparison totals | [recipe_tests/](../../src/kalshi_btc_lab/recipe_tests/) contains `plan`, `engine`, `game`, `worker` and `compare` | `recipe_tests`, `recipe_reports`, `live_match`, `beside_fair_test` |
+| What the guides' own blocks and helpers decide | [launch.md](launch.md), [update.md](update.md) and [operations.md](operations.md) | `guides`. Only in a full checkout, because the image has no guides |
 | The server's `kalshi-lab` command | [kalshi-lab](../../deploy/proxmox-vm/kalshi-lab) | `server_helper` |
 | The recorder's old pages | [web.py](../../src/kalshi_btc_lab/web.py), `auth.py`, `round_view.py` and [static assets](../../src/kalshi_btc_lab/static/) | `auth_and_security`, `round_view`, `importer_and_api`, browser fixtures |
 

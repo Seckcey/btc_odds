@@ -64,7 +64,7 @@ If both versions are the same, there is nothing to do.
 
 - **Memory.** The new settings let the recorder use up to 4 GB. The computer should have 8 GB. If it has less, ask the owner to add some first.
 - **Clock.** It must say `yes`. If not, run `sudo timedatectl set-ntp true` or ask the owner to. A wrong clock ruins every game.
-- **Your own changes.** The update writes a new `own.yaml` with the images, the container name, the key folder and the recorder's limits. Step 2 tells you if anything else is in there, such as another network. Then look at those lines and put the same settings into a file called `local.yaml` beside it, together with the lines that they belong to. No update touches that file. For example:
+- **Your own changes.** The update writes a new `own.yaml` with the images, the container name, the key folder and the recorder's limits. Step 2 tells you if anything else is in there, such as another network. Then look at those lines and put the same settings into a file called `local.yaml` beside it, together with the lines that they belong to. Leave out a line that mounts the Kalshi key at `/run/market`, because the new file already does that. If no other line is left, write only `services: {}`. No update touches `local.yaml`. For example:
 
   ```yaml
   services:
@@ -124,9 +124,11 @@ helper own.yaml EOF > next/own.yaml
 bash -c 'set -eu; source ./shell.sh; pc config -q'
 
 # The update replaces own.yaml. Lines there that no guide wrote are the owner's. This shows only their numbers.
+# A mount of this copy's key folder doesn't count, also with its full path. The new own.yaml mounts the whole folder.
+HERE=$(sed 's/[][\.*^$+?(){}|#]/\\&/g' <<< "$PWD")  # As a pattern, so that a dot is only a dot.
 IMAGE="\"?($PROJECT:[0-9a-f]+|\\\$\{PAPER_IMAGE[^}]*\})\"?"
 MINE=$(grep -nvxFf <(cat next/own.yaml; git -C source show "$(cat revision):docs/practice/launch.md" 2> /dev/null) own.yaml |
-  grep -vE "^[0-9]+:( *(#.*)?|services:| +[a-z_-]+:| +[a-z-]+: *\{image: *$IMAGE\}| +image: *$IMAGE| +container_name: *\"?$PROJECT-collector\"?| +- \./\.\./private-feed.*)$" |
+  grep -vE "^[0-9]+:( *(#.*)?|services:| +[a-z_-]+:| +[a-z-]+: *\{image: *$IMAGE\}| +image: *$IMAGE| +container_name: *\"?$PROJECT-collector\"?| +- *[\"']?(\./\.\.|$HERE)/private-feed[/:].*)$" |
   cut -d: -f1 | paste -sd ' ' - || true)
 if [ -n "$MINE" ] && [ ! -f local.yaml ]; then
   stop "Lines $MINE in own.yaml are your own, and the update drops them. Put the same into local.yaml, as step 1 says. Then run this again."
@@ -245,7 +247,7 @@ fi
 
 - [ ] No line says `PROBLEM`. If a program is still `starting` or `unhealthy`, wait three minutes and check again.
 - [ ] It says `Every study goes on as before.` If it shows lines instead, a study has started, ended or changed since the switch. Find out which, and tell the owner.
-- [ ] Every page opens. `python3 paper.py` in the copy's folder signs in and opens them all. It needs the password. A copy from an older guide has no `first-login` file, so the owner runs it in a terminal and types the password, or looks at the pages in a browser.
+- [ ] Every page opens. `python3 paper.py` in the copy's folder signs in and opens them all. It takes the password from the file `first-login` or `owner-login`. A copy from an older guide can have neither. Then the owner runs it in a terminal and types the password, or looks at the pages in a browser.
 - [ ] The first game that started after the switch comes back `clean`. Wait until three minutes after it ends and check again. Only when it says `Everything works.` is the update finished.
 
 **Late prices at first.** When the recorder starts on a copy with a long history, it can read its old trade files again. A young copy needs a few seconds for that. A copy with months of history can need over 20 minutes, and prices can be late until it ends. If the first game is not clean, wait for the second or third before you decide that something is wrong. The line `games` counts these too.
@@ -280,7 +282,8 @@ done
 # An old version without a website must not keep its port. Its pages are the recorder's, and paper.py can't open those.
 for part in site-port paper.py; do [ -e "previous/$part" ] || rm -f "$part"; done
 # An old version may see only the key file it started with. This shows it the whole folder, in case the key is a new one.
-sed -i -E 's#^( *- )\./\.\./private-feed/[^:]+:/run/market/[^:]+:ro$#\1./../private-feed:/run/market:ro#' own.yaml
+HERE=$(sed 's/[][\.*^$+?(){}|#]/\\&/g' <<< "$PWD")  # As a pattern, so that a dot is only a dot.
+sed -i -E "s#^( *- *)[\"']?(\./\.\.|$HERE)/private-feed/[^:]+:/run/market/[^:]+:ro[\"']?\$#\1./../private-feed:/run/market:ro#" own.yaml
 # With only 1 GB its recorder ran out of memory again and again. So it keeps the new limits.
 grep -qE '^ +(mem_limit|memswap_limit|cpus|deploy):' own.yaml ||
   sed -i -E 's/^( +)container_name: .*-collector.*$/&\n\1mem_limit: 4096m\n\1memswap_limit: 4096m\n\1cpus: 2.0/' own.yaml
@@ -365,3 +368,4 @@ All of these keep running studies going. "Version" is the start of the commit in
 | `a43f566`, `9c02724` | Dec 22 | The recorder no longer counts every saved trade again for each new one | Far fewer late prices. Uses up to 128 MB more memory. |
 | `3cdec63` | Dec 22 | **Compare → Everything** lists all 57 accounts | |
 | After `26088f6` | Dec 22 | [A start page for AI agents](../../AGENTS.md) and new guides. The program is the same. | The recorder may use 4 GB instead of 1 GB, which stops its crashes. New helpers `shell.sh`, `check.py` and `paper.py`. |
+| After `40526a2` | Dec 23 | The update accepts a key mount with a full path, and `paper.py` also finds the password in `owner-login`. The program is the same. | Nothing. A copy on `40526a2` doesn't need an update for this. |
