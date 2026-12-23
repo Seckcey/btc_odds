@@ -3,11 +3,15 @@
 Compose runs it as `python -m kalshi_btc_lab.start_reader quiet_worker`. The readers may not write in the recorder's folder.
 If the recorder saves something exactly while SQLite looks up where the newest data is, the half-done save can look like
 damage that SQLite may not repair: "attempt to write a readonly database". Nothing is damaged, and the same question works a
-moment later. The image's SQLite 3.46 gives up there, which ended the reader in mid-game. SQLite 3.55 looks again by itself.
+moment later. The image's SQLite 3.46 gives up there, which ended the reader in mid-game, or cost a recipe test the game.
+SQLite 3.55 looks again by itself.
 
 The readers' own files are rules of running studies, so this can't go in there. It changes no rule: a reader asks the same
 question about the same moment and gets its answer a little later. No study's code covers this file either. Ask the owner
 before a change to it reaches a running study.
+
+Apex Live's price reader opens the recorder's database through `retrying` too. There a change reaches real money. Recipe
+tests copy what Live does with the recorder's answers, so both must ask again the same way.
 """
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ import sys
 import time
 
 LOG = logging.getLogger(__name__)
-READERS = ("quiet_worker", "quiet_trial_worker", "lab_worker")
+READERS = ("quiet_worker", "quiet_trial_worker", "lab_worker", "recipe_tests.worker")
 # What SQLite says about a half-done save. A real attempt to write has the same words but another code.
 FALSE_ALARMS = (sqlite3.SQLITE_READONLY_RECOVERY, sqlite3.SQLITE_READONLY_CANTINIT)
 TRIES = 5

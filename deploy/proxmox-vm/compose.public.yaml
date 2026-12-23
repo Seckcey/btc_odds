@@ -297,7 +297,7 @@ services:
   recipe-tests:
     image: kalshi-btc-lab:recipe-tests-1
     pull_policy: never
-    command: ["python", "-m", "kalshi_btc_lab.recipe_tests.worker"]
+    command: ["python", "-m", "kalshi_btc_lab.start_reader", "recipe_tests.worker"]
     network_mode: none
     restart: unless-stopped
     init: true
