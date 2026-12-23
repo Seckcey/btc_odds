@@ -171,7 +171,7 @@ This section describes the recorder's own pages. The `/api/practice` addresses w
 | `/api/current-round?since_ms=…` | In-memory round snapshot, milliseconds, available history and recent updates. Empty market when unknown. Each new round resets the client window. |
 | `/api/coverage-audit` | Latest historical import audit, storage and export status |
 | `/api/observations?limit=50` | Recent book observations, public trades and health events. Clamp to 1–200. Invalid limit defaults to 50. |
-| `/api/replay-summary`, `/api/walk-forward` | Cached historical reports only. Both request `allow_compute=False`. |
+| `/api/replay-summary`, `/api/walk-forward` | Cached historical reports only. Both request `allow_compute=False`. While the recorder runs its fair-value strategy, only the `run-replay` and `walk-forward-study` commands refresh them. A new copy that has seen at most ten games makes a report that does not exist yet when it is asked for. |
 | `/api/practice` | First five accounts, freshness and quality. Missing file yields empty accounts and null timestamp. |
 | `/api/practice/comparisons` | 25 `accounts` and seven `execution` rows for execution version 2. A missing report can omit the execution array. |
 | `/api/practice/maker` | Pair summaries and queue sensitivity. Missing output becomes an empty offline response. |

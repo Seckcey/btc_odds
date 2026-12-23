@@ -10,7 +10,7 @@ These are plans for Paper. Nothing on this list changes a running test or places
 - [x] [Have Opus 5.6 walk through every page and simplify the tabs](page-review.md)
 - [ ] [Save ticket prices, odds and the distance from the target](#record-price-and-odds-history). Next, as its own release
 - [ ] Delete the old pages from the recorder after the new site has run cleanly for a week
-- [ ] [Stop the recorder from re-reading every trade archive when it starts](#stop-the-archive-re-read-at-startup)
+- [x] Shorten the pauses in live prices while the recorder archives a finished game, and stop it from re-reading every trade archive when it starts. Built. It takes effect at the next recorder restart
 
 The first two items have been live since December 22, 2026. See [how to use every page](dashboard.md).
 
@@ -41,21 +41,3 @@ Keep the history of what one Up contract and one Down contract cost as offers ch
 ### How to check the future work
 
 Reconstruct a whole game from saved history. For every 30-second sample, show the prices, gap and percentages a person could have known at that instant. Include examples with a late target, a one-sided market and a gap of five seconds or more. If the target is missing, retain the available quotes and leave the target and gap unknown. Never fill an earlier observation with information that arrived later. Verify coverage, storage growth, replay speed and quote recording under heavy activity before using these measurements in a study.
-
-## Stop the archive re-read at startup
-
-Requested December 22, 2026. The fix is not built.
-
-When the recorder starts while trades are arriving, it can re-read every saved trade archive. No data is lost, but the work competes with the live price feed, so quotes arrive later until it ends. The longer the history, the longer this takes.
-
-**Likely cause, to confirm first:** at startup the recorder compares its saved number of trade receipts with a fresh count. It reads the two numbers in separate steps. A trade saved in between makes them differ, and the recorder then checks every archive. A missing archive file has the same effect, so rule that out too.
-
-### What to change
-
-- Read both numbers from the same moment, so a new trade cannot make them differ.
-- Make the change in `CollectorStore` (`src/kalshi_btc_lab/collectors/archive_store.py`). Leave `storage.py` alone, because running studies depend on its exact contents.
-- Keep the full re-read when the numbers really differ or an archive is missing.
-
-### How to check it
-
-Write a failing test first, with a trade saved between the two reads. Then show that a normal start opens no old archives, and that a real difference or a missing file still triggers the full re-read. Start the recorder with a long synthetic history and a busy synthetic feed, and compare late quotes before and after. Installing the fix takes one recorder restart, so do it at the next planned one.
