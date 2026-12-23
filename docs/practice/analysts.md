@@ -6,7 +6,7 @@ The local statistics engine does its research without AI. The optional analyst w
 
 ## Change who participates
 
-Sign in to **Practice** as the owner. Open **Settings** (`/settings`). Choose an analyst's **On** or **Off** button. It saves immediately. You can use the keyboard. There is no separate save step. Open **Research → Analysts** to see the same switches, score the briefings and review the ideas. The two views share the controls and the server's saved revision. A refresh or restart preserves saved choices when the same data directory is mounted.
+Sign in as the owner. Open **Settings** (`/settings`). Choose an analyst's **On** or **Off** button. It saves immediately. You can use the keyboard. There is no separate save step. To read and score what they wrote, open **Research** and find **What the AI analysts said**. A refresh or restart keeps the saved choices.
 
 | Dashboard name | Exact model ID | Dedicated provider credential | What one key covers |
 |---|---|---|---|
@@ -37,11 +37,11 @@ For a self-hosted copy, see [upgrade behavior and settings](../../PAPER_RESEARCH
 
 ## Provisioning a separate instance
 
-**Skip this entire step for an offline rehearsal or statistics-only lab.** The example in [Launch](launch.md) uses no paid models. Keep every installation's credentials, control log, ledger and monthly allowance independent. An app budget is enforced by one ledger. Two instances sharing a provider account do not share a single app limit.
+**Skip this unless the owner wants AI analysts and pays for them.** A normal copy from [Run your own copy](launch.md) runs without them. Keep every installation's credentials, control log, ledger and monthly allowance independent. An app budget is enforced by one ledger. Two instances sharing a provider account do not share a single app limit.
 
 1. Get the instance owner's permission for provider data sharing, desired models and total spend. Verify current pricing and entitlement, including any returned model versions. Use dedicated keys. Record rates, caps and approval dates in the local setup file. The [versioned hand configuration](../../PAPER_RESEARCH.md#setting-it-up-by-hand) describes every field. Never use example placeholders as real rates.
-2. For a separately authorized **connected** lab, keep `KALSHI_ANALYST_SETUP=$RUN/analyst-setup` outside the exported app. Use a private directory owned by UID 1000, mode 700, with regular key files and `settings.json` mode 600. Use the provider's key name shown above. An omitted provider can stay unconfigured. Enter credentials using the operator's secure process. Never pass keys in a command argument, screenshot, test, issue, model prompt or Git file.
-3. Confirm `$RUN/data/analysts/control`, `analysts/worker/report` and `discovery/report` exist and are accessible by UID 1000. Use the connected `pc` function from Launch. Check `pc --profile analysts config -q`. Start only this service with `pc --profile analysts up -d --no-build --no-deps --wait analysts`. Check `pc --profile analysts ps`. The service needs outbound provider access. It has no public port or exchange key.
+2. Put the setup files in the copy's own `analyst-setup` folder. The settings step already made it. It is a private directory owned by UID 1000, mode 700, with regular key files and `settings.json` mode 600. Use the provider's key name shown above. An omitted provider can stay unconfigured. Enter credentials using the operator's secure process. Never pass keys in a command argument, screenshot, test, issue, model prompt or Git file.
+3. Load the copy's settings with `source shell.sh` in its folder. Check `pc --profile analysts config -q`. Start only this service with `pc --profile analysts up -d --no-build --no-deps --wait analysts`. Check `pc --profile analysts ps`. The service needs outbound provider access. It has no public port or exchange key.
 4. In Settings turn on only the intended analysts. Verify the next run, provider state, allowance and actual published day. A health check proves recent publication only. Stop this optional service with `pc --profile analysts stop analysts` when retiring it. Include the profile when stopping the whole instance.
 5. For an existing dedicated server follow the [server procedure](../../deploy/proxmox-vm/README.md#optional-analysts). Its [interactive wizard](../../deploy/proxmox-vm/analyst_setup.py) has a fixed server path and accepts no alternate path. **Do not run that wizard on a host shared with another study to configure a sandbox.** It hides input, checks format locally and requests confirmation. Blank skips a new provider or retains an existing key. Replacing a key requires a new response to establish its access. The previous status may persist until then. The worker reloads files without a restart.
 
@@ -92,7 +92,7 @@ Google's [billing documentation](https://ai.google.dev/gemini-api/docs/billing) 
 
 ## How to compare models
 
-1. Open **Research → Analysts**. A morning stays pending until all participating jobs close. With at least two valid responses, read the anonymous entries beside the statistics template. Give each a usefulness score of 1–5 before revealing names. An early reveal ends the blind comparison. With only one answer its author can be inferred.
+1. Open **Research** and find **What the AI analysts said**. A morning stays pending until all participating jobs close. With at least two valid responses, read the anonymous entries beside the statistics template. Give each a usefulness score of 1–5 before revealing names. An early reveal ends the blind comparison. With only one answer its author can be inferred.
 2. Decide your rubric first. For instance, reward an accurate limitation, an actionable check grounded in the supplied numbers, and a willingness to abstain when evidence is missing. Penalize unsupported claims. Keep that rubric unchanged through the comparison.
 3. **How do they compare?** uses a 30-day window. Inspect correctness of references, agreement with the recorded verdict, unsupported claims and usefulness separately from availability, latency and cost per valid answer. Usability ratings enter on jointly scored days. Reliability and costs count immediately. Unrevealed accuracy may be held for seven days to preserve blinding.
 4. Head-to-head comparisons use overlapping answered mornings and require at least ten. An answered job can be valid or rejected. Off, paused and unconfigured opportunities are excluded. Keep failures in the availability denominator. The whole-group comparison can have fewer shared days than any particular pair. A new confirmed version, prompt, reasoning setting or output allowance starts a new history. Do not splice histories.
@@ -103,7 +103,7 @@ Google's [billing documentation](https://ai.google.dev/gemini-api/docs/billing) 
 
 The [Five-Minute Favorites](dashboard.md#five-minute-favorites) results are available to analysts as a **separate evidence pack**. The scheduled morning sheet is unchanged. Adding these figures to it would change the frozen prompt, restart every analyst's comparison history and use part of the monthly budget, so that needs its own review.
 
-1. Open **Five-minute favorites** and choose **Copy evidence pack** or **Download as text**. Both only prepare text. No provider is contacted and nothing is charged.
+1. Open **Compare → Five-minute favorites** and choose **Download the evidence**. It only prepares text. No provider is contacted and nothing is charged.
 2. Give the same pack to each analyst you want to compare, in a tool you already use. Whatever that tool costs is separate from this app and its budget.
 3. The pack contains the rules, six fixed questions, both experiments, all 20 combinations with their starting balance and any bankruptcy, coverage and reasons for lost games. It has simulated balances and leaves out market tickers, credentials, usernames and your ratings. Read it before sharing it outside your own accounts.
 4. Keep the `digest` and `made` time with each answer. Two answers can be compared only when their digests match. Check every quoted figure against the page.
@@ -115,6 +115,10 @@ An operator can print the same pack inside the running analyst container, which 
 pc --profile analysts exec -T analysts python -m kalshi_btc_lab.favorites.evidence /input/favorites
 ```
 
-The dashboard container has the same folder at `/data/favorites`, so this works there without the analyst profile.
+The website has the same folder at `/data/favorites`, so this works without the analysts:
+
+```bash
+pc exec -T site python -m kalshi_btc_lab.favorites.evidence /data/favorites
+```
 
 See [scoring](../../src/kalshi_btc_lab/analysts/scores.py), [idea validation](../../src/kalshi_btc_lab/analysts/ideas.py), [saved choices](../../src/kalshi_btc_lab/analysts/control.py) and [dispatch and reconciliation](../../src/kalshi_btc_lab/analysts/engine.py).

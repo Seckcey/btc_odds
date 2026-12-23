@@ -1,6 +1,6 @@
 # First study — how much can an arriving order fill?
 
-[Handbook](README.md) · [Launch through step 5](launch.md#5-run-a-reproducible-first-experiment) · [Research protocol](research.md)
+[Handbook](README.md) · [Set up an offline copy first](rehearsal.md) · [Research protocol](research.md)
 
 **Synthetic result.** A seven-contract request filled two, four or seven contracts according to the depth available at arrival. The model with slower travel and half depth filled seven in all eight cases because it reached a different book. In every case the first purchase left insufficient room under the $7 round cap for a second full order.
 
@@ -10,11 +10,13 @@ Does the actual simulator cap fills at the amount displayed **at arrival** and c
 
 Use the same synthetic tape from [the repository fixture](../../tests/test_discovery.py), plan, spread, decision logic, fee terms, clocks, starting cash and caps. Change only the displayed depth in one snapshot at 181.5 seconds. Compare each of the four settings with both possible final results, keeping each price sequence identical until settlement. The supplied market object gives the replay its synthetic result. No real exchange outcome is used. These eight replays represent one constructed opportunity with counterfactuals. They do not give eight independent observations.
 
-Run this in the [launch shell](launch.md) after step 5. The container uses the same image, no network and no runtime volume. It creates disposable copies of the test fixture. Only the result and digest are written on the host.
+Run this in an [offline copy](rehearsal.md) after its step 3. The container uses the same image, no network and no runtime volume. It creates disposable copies of the test fixture. Only the result and digest are written on the host.
 
 ```bash
 # step: sensitivity
-cd "$RUN"
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-rehearsal}/current/shell.sh"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   -e PYTHONPATH=/app/src:/app/tests -i "$PAPER_IMAGE" python - <<'PY' | tee depth-study.json
 import gzip, json
@@ -42,6 +44,7 @@ def run(available, winner):
 print(json.dumps({"synthetic": True, "results": [run(n, w) for w in ("yes", "no") for n in (2, 4, 7, 500)]}, indent=2, default=str))
 PY
 sha256sum depth-study.json > depth-study.sha256
+)
 ```
 
 ## Expected receipts

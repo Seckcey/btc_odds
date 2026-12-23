@@ -1,50 +1,364 @@
-# Proxmox Ubuntu VM Deployment Guide — Apex Odds (Public HTTPS + Auth)
+# A server with its own web address
 
-> This guide configures a public installation with host-wide services and fixed paths. To run an agent's independent Practice copy, use the [isolated launch](../../docs/practice/launch.md). The [operator guide](../../docs/practice/operations.md) covers every worker's data and consistent backups. The [verification guide](../../docs/practice/maintenance.md) lists the synthetic checks. Do not run the public bootstrap on an existing research or shared development host.
+[Start page for AI agents](../../AGENTS.md) · [Run a private copy instead](../../docs/practice/launch.md) · [Running a copy](../../docs/practice/operations.md)
 
-## Recommended Proxmox VM Sizing
+This installer turns a **new, empty Ubuntu 24.04 machine** into a Paper server with a web address, HTTPS and a sign-in. It is made for a virtual machine on Proxmox and works on any Ubuntu 24.04 server.
 
-Based on live production telemetry and bounded Parquet/SQLite retention (`~78 MB/day` compressed trade Parquet, `~150 MB/day` gzipped raw JSONL, and `~200–350 MB` compact SQLite steady state via 12-hour hot `seen_trade_receipts` retention + on-demand cold Parquet deduplication):
+Use it only when the pages must open from anywhere and the machine has no other job. In every other case [a private copy](../../docs/practice/launch.md) is simpler, touches nothing else on the computer and is easier to update.
 
-| Resource | Minimum | Recommended | Notes |
-| --- | --- | --- | --- |
-| **OS** | Ubuntu Server 24.04 LTS | **Ubuntu Server 24.04 LTS** | Enable `qemu-guest-agent`; unattended security upgrades on |
-| **vCPU Cores** | 2 vCPU | **4 vCPU (`host` CPU type)** | Keeps async collector/WebSockets + Caddy TLS isolated from DuckDB/replay queries |
-| **RAM** | 4 GB | **8 GB** | ~300–500 MB steady state for collector + Caddy; headroom for multi-month DuckDB & replay |
-| **Storage** | 128 GB SSD | **250 GB SSD/NVMe** | VirtIO SCSI with `Discard` + `SSD emulation`; covers multi-month gzipped raw JSONL (`~150 MB/day`) + SHA-256-manifested Zstd Parquet (`books_by_market/`, `trades_by_market/`, 6h-hot paged `brti_by_date/`, `~78 MB/day` trade Parquet) + compact SQLite (`~200–350 MB` steady state) + backups |
-| **Network** | VirtIO NIC | **VirtIO NIC** | Allow inbound `22/tcp` (restrict to admin/VPN IP if possible), `80/tcp`, `443/tcp`, `443/udp` |
+## What it changes on the machine
 
-## Security & Web Console Architecture
+- It **turns on the firewall** and closes every port except 22, 80 and 443. If you use SSH on another port, you will be locked out. Set SSH back to 22 first, or use a private copy.
+- It installs Docker, time sync, automatic security updates and a few small tools.
+- It puts everything in `/srv/kalshi-btc-lab` and the `kalshi-lab` command in `/usr/local/bin`.
+- It refuses to run where Paper is already installed. To move that one to a new version, [update it](#update-a-server).
 
-- The public practice dashboard separates **Current round**, **Practice recipes**, **Past results** and **More details**. The optional [real-money app](../../apex_live/README.md) has a separate Compose project, SSH access, key, storage and explicit start button. No public route reaches it.
-- `collector` binds **only** inside an internal Docker bridge network (`expose: 8000`), never directly to the host NIC.
-- `caddy` terminates HTTPS on `80`/`443` (automatic Let's Encrypt when a domain is configured, or temporary `:443` `tls internal` until DNS is ready) and proxies to `site:8000` with `TRUSTED_PROXY=caddy`, `TRUSTED_PROXY_COUNT=1`, and `COOKIE_SECURE=true`. `DynamicTrustedProxyMiddleware` resolves `caddy` lazily over Docker DNS (stripping untrusted `X-Forwarded-*` headers from any non-proxy peer; use `TRUSTED_PROXY_COUNT=0` for direct loopback).
-- Every dashboard and `/api/*` endpoint (except minimal `GET /healthz` returning `{"ok": true|false}`) requires a `scrypt`-verified login issuing a 256-bit HMAC-SHA256-hashed session cookie (`HttpOnly`, `SameSite=Lax`, `Secure`), per-session CSRF token on `POST` actions, strict `Content-Security-Policy` (`default-src 'self'`, zero `'unsafe-inline'`), and rolling IP brute-force lockout (`8` failed attempts / 15 min -> HTTP `429`).
+## Size
 
-## One-Command Bootstrap (Fresh Ubuntu 24.04 VM)
+| | At least | Better |
+|---|---|---|
+| System | Ubuntu Server 24.04 LTS | The same |
+| Processor | 4 cores | 4 cores, type `host` on Proxmox |
+| Memory | 8 GB. The recorder may use up to 4 GB. | 8 GB |
+| Disk | 128 GB SSD, about six weeks | 500 GB SSD, about six months |
+| Network | Ports 22, 80 and 443 | Port 22 only from your own address |
 
-1. *(Optional before running)* Point an `A` (and optional `AAAA`) DNS record for your subdomain (e.g. `btc-odds.example.com`) to the Proxmox VM's public IP. You can also press **Enter** at the domain prompt for temporary IP-only HTTPS (`https://<VM-IP>/`) and attach a domain later via `kalshi-lab set-domain btc-odds.example.com`.
-2. SSH into your fresh Ubuntu 24.04 VM and run:
+Recordings grow by about 2.5 GB a day, and nothing deletes old ones. On Proxmox, use VirtIO SCSI with **Discard** and **SSD emulation**.
+
+## Install
+
+1. Point the web address (an `A` record, such as `paper.example.com`) at the server. No address yet? Use `:443`. The pages then open at `https://` plus the server's IP number, with a browser warning.
+2. Sign in to the server and download the installer. Read it before you run it.
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/Seckcey/btc_odds/main/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh -o bootstrap.sh && chmod +x bootstrap.sh && ./bootstrap.sh
+   curl -fsSL https://raw.githubusercontent.com/Seckcey/btc_odds/main/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh -o bootstrap.sh
+   less bootstrap.sh
    ```
-   *(If you switch the GitHub repository to **Private**, clone via SSH/deploy key or PAT first: `git clone git@github.com:Seckcey/btc_odds.git /tmp/btc_odds && bash /tmp/btc_odds/deploy/proxmox-vm/bootstrap-ubuntu-vm.sh`.)*
-   It refuses to run where the lab is already installed. Update that one with the [release steps](../../docs/practice/operations.md) instead.
-3. What the script installs and configures automatically:
-   - Installs `chrony` time sync, `unattended-upgrades`, `qemu-guest-agent`, `fstrim.timer`, `ufw`, `rsync`, `jq`, `git`, and official **Docker Engine + Compose v2**.
-   - Enables UFW (`22/tcp`, `80/tcp`, `443/tcp`, `443/udp` only).
-   - Creates `/srv/kalshi-btc-lab/{app,data,secrets,caddy}` with UID `1000` permissions on `data/`.
-   - Prompts for domain (or blank for IP-only TLS), username, and hidden 12+ char password, builds `kalshi-btc-lab:0.2.0`, writes `/srv/kalshi-btc-lab/secrets/runtime.env` (`chmod 600`) with single-quoted `scrypt` hash and random session secret, installs [`kalshi-lab`](kalshi-lab) in `/usr/local/bin`, and optionally starts the stack.
-4. Migrating existing staging data (answer `n` to "Start the stack now?" when running bootstrap):
+3. Run it. It asks for the web address, a username, a password of 12 or more characters, and whether to start.
    ```bash
-   # On your staging server: stop collector first so SQLite WAL flushes cleanly
-   # On the new Proxmox VM: rsync existing {raw,state,parquet,research}
-   rsync -avz old-host:/path/to/old/data/{raw,state,parquet,research}/ /srv/kalshi-btc-lab/data/
-   sudo chown -R 1000:1000 /srv/kalshi-btc-lab/data
-   sudo docker compose -p kalshi-btc-lab-public -f /srv/kalshi-btc-lab/app/deploy/proxmox-vm/compose.public.yaml up -d --no-build
+   bash bootstrap.sh
    ```
+   An agent can answer these questions beforehand. This makes a random password and keeps it in a private file:
+   ```bash
+   [ -s ~/first-login ] || (umask 077; openssl rand -hex 16 > ~/first-login)
+   KALSHI_PUBLIC_DOMAIN=paper.example.com DASHBOARD_USERNAME=owner DASHBOARD_PASSWORD="$(cat ~/first-login)" KALSHI_START_NOW=y bash bootstrap.sh
+   ```
+   Tell the owner where the file is. Don't print the password.
+4. Set the owner's time zone. Change `DISPLAY_TIMEZONE` in `runtime.env` and `site.env`, both in `/srv/kalshi-btc-lab/secrets`. Then run `kalshi-lab restart site`. The recorder takes it over in the next step.
+5. The owner adds a read-only Kalshi key. [How to make one](../../docs/practice/launch.md#5-add-the-kalshi-key). They copy the key file to the server and run this with their key ID. It restarts the recorder and waits until signed-in prices arrive. If none come, it puts everything back.
+   ```bash
+   chmod 600 ~/kalshi-key.txt
+   kalshi-lab set-kalshi-key --live-is-stopped KEY_ID ~/kalshi-key.txt && rm ~/kalshi-key.txt
+   ```
+   `--live-is-stopped` is a promise that no Apex Live on this server is trading from these prices. On a server with only Paper, that is always true.
+6. Check it with the block under [Does it work?](#does-it-work) Then open the web address and sign in.
 
-## Upgrading an existing practice installation
+The website is the only thing the internet can reach. It has its own sign-in, no Kalshi key and no way to trade. Caddy handles HTTPS. After eight wrong passwords from one address it blocks that address for 15 minutes.
+
+## Does it work?
+
+Wait one minute after a start, then run this. It changes no program and no data. If the server has no `check.py` yet, it takes the newest one from GitHub. It shows every program, how old the prices are, and how many games were clean. When it says `Everything works.`, you are done. That needs one full game. [What the lines mean](../../docs/practice/launch.md#7-check-that-it-records).
+
+```bash
+# step: server-check
+(
+set -euo pipefail
+cd /srv/kalshi-btc-lab
+SUDO=
+if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; fi
+if [ ! -s check.py ]; then
+  # An older version has no check of its own, so this takes the newest one. It changes nothing else.
+  git -C app fetch -q origin main
+  git -C app show FETCH_HEAD:docs/practice/launch.md | sed -n "/^cat > check.py <<'PY'\$/,/^PY\$/p" | sed '1d;$d' > check.py
+fi
+[ -s check.py ] || { echo "Could not get check.py from GitHub"; exit 1; }
+$SUDO python3 check.py | tee after.txt || true
+GOOD=yes
+grep -qE '^(Everything works|Good so far)' after.txt || GOOD=no
+if [ -s before.txt ]; then
+  studies() { sed -n '/^Studies/,/^$/p' "$1" | sed '/none is running$/d; s/ starts / since /g'; }
+  # After going back, a good check compares them for the last time.
+  if [ ! -d previous ] && [ "$GOOD" = yes ]; then mv before.txt compared.txt; else cp before.txt compared.txt; fi
+  if diff <(studies compared.txt) <(studies after.txt); then echo "Every study goes on as before."; else
+    echo "Lines with < are from before the switch, lines with > from now. Tell the owner."
+    GOOD=no
+  fi
+fi
+[ "$GOOD" = yes ]
+)
+```
+
+## Look after it
+
+| Command | What it does |
+|---|---|
+| `sudo python3 /srv/kalshi-btc-lab/check.py` | Says whether it works and records. The block above puts it there. |
+| `kalshi-lab status` | Shows every program and the disk use |
+| `kalshi-lab logs collector` | Follows the recorder's messages. Any other program works too. |
+| `kalshi-lab restart site recipe-tests` | Restarts only what you name |
+| `kalshi-lab reset-password` | Changes the sign-in, signs everyone out and restarts only the website |
+| `kalshi-lab set-domain paper.example.com` | Moves to a real web address with a trusted certificate |
+| `kalshi-lab set-kalshi-key --live-is-stopped KEY_ID FILE` | Replaces the Kalshi key. The old key file stays until you delete it. |
+
+It refuses anything that could restart the recorder by accident or move a study to another version. [All its rules](../../docs/practice/operations.md#the-server-helper). For problems, use the [same list as for a private copy](../../docs/practice/operations.md#routine-checks-and-recovery). For a backup, stop the programs and save `/srv/kalshi-btc-lab/data`.
+
+## Update a server
+
+This is for a server that runs **only Paper**. If Apex Live runs there too, or `images.yaml` pins anything besides the analysts, stop. Its owner has separate release steps.
+
+Everything recorded stays. The new version is built while the old one records. The switch takes about three minutes and costs one or two games. Run the blocks as the account that installed the server.
+
+**1. Prepare.** This changes no running program. It says `STOP` if the new version has other rules for a study, because a running one would then end. No version so far did that. If it happens, ask the owner. Only with their OK, do what its last line says.
+
+Does the [check](#does-it-work) say that `discovery` is starting again and again? Go on. An older installer left out its folders, and the switch adds them.
+
+```bash
+# step: server-prepare
+(
+set -euo pipefail
+stop() { echo "$*"; exit 1; }
+cd /srv/kalshi-btc-lab/app
+SUDO=
+if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; fi
+exec 9> ../.lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
+if docker ps --format '{{.Names}}' | grep -i 'apex-live\|desk' > /dev/null; then stop "Apex Live seems to run here. Stop and ask its owner."; fi
+[ ! -d ../previous ] || stop "The last update is still open. Do step 3. If the server works, go on to step 5. If not, do step 4."
+if [ -n "$(git status --porcelain)" ]; then git status --short; stop "Someone changed these files. Find out why first."; fi
+[ "$(git symbolic-ref --short -q HEAD || true)" = main ] || stop "This server's code is not on its main branch. Ask its owner first."
+rm -f ../next-version ../next-image
+git fetch -q origin main
+NEW=$(git rev-parse FETCH_HEAD)
+if [ "$NEW" = "$(git rev-parse HEAD)" ]; then echo "This server already has the newest version."; exit 0; fi
+git merge-base --is-ancestor HEAD "$NEW" || stop "This server runs something that is not on the main branch. Ask its owner first."
+[ "$(df --output=avail -k . | tail -1)" -ge $(($($SUDO du -skL --exclude=raw ../data | cut -f1) + 8000000)) ] || stop "Not enough free disk space"
+git archive "$NEW" | docker build -t kalshi-btc-lab:next -
+git show "$NEW:docs/practice/launch.md" | sed -n "/^cat > check.py <<'PY'\$/,/^PY\$/p" | sed '1d;$d' > ../check.py
+$SUDO python3 ../check.py --fits kalshi-btc-lab:next || {
+  [ $? -eq 3 ] || exit 1
+  [ "${STUDIES_MAY_END:-}" = "${NEW:0:12}" ] || stop "Only if the owner lets them end: export STUDIES_MAY_END=${NEW:0:12} and run this again."
+}
+docker image inspect -f '{{.Id}}' kalshi-btc-lab:next > ../next-image
+echo "$NEW" > ../next-version
+echo "Ready to switch to $NEW"
+)
+```
+
+**2. Switch,** in the first two minutes after a quarter hour. If a study `starts` with that game, wait for a later one. The check shows it a few minutes before. Are the AI analysts on, and not paused in Settings? Then press **Pause all calls** there and wait until none of them is working. After step 3, let them go on only if they were not paused before.
+
+```bash
+# step: server-switch
+(
+set -euo pipefail
+stop() { echo "$*"; exit 1; }
+umask 077
+cd /srv/kalshi-btc-lab/app
+SUDO=
+if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; fi
+exec 9> ../.lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
+[ ! -d ../previous ] || stop "An earlier switch is still open. Do step 3. If the server works, go on to step 5. If not, do step 4."
+[ -s ../next-version ] && [ -s ../next-image ] || stop "Do step 1 first."
+[ "$(docker image inspect -f '{{.Id}}' kalshi-btc-lab:next)" = "$(cat ../next-image)" ] || stop "The new image is not the one from step 1. Do step 1 again."
+[ -z "$(git status --porcelain)" ] && [ "$(git symbolic-ref --short -q HEAD)" = main ] && git merge-base --is-ancestor HEAD "$(cat ../next-version)" ||
+  stop "The code changed since step 1. Do step 1 again."
+unset COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PROJECT_NAME
+FILES=(-f deploy/proxmox-vm/compose.public.yaml)
+if [ -f ../images.yaml ]; then FILES+=(-f ../images.yaml); fi
+lab() { docker compose -p kalshi-btc-lab-public "${FILES[@]}" "$@"; }
+
+# Everything that going back needs.
+rm -rf ../previous.new
+mkdir ../previous.new
+$SUDO python3 ../check.py > ../before.txt || true
+grep -qE '^(Everything works|Good so far|Look at)' ../before.txt || stop "The check could not read this server. Nothing was changed."
+docker ps --filter label=com.docker.compose.project=kalshi-btc-lab-public --format '{{.Label "com.docker.compose.service"}}' > ../previous.new/running
+grep -qx collector ../previous.new/running || stop "The recorder is off. Start it first."
+grep -qx caddy ../previous.new/running ||
+  stop "Caddy is off, so nobody can reach the pages. This step would open them again. Is that fine with the owner? Then run docker start kalshi-btc-lab-caddy first."
+docker inspect -f '{{.Image}}' kalshi-btc-lab-collector > ../previous.new/image-id
+git rev-parse HEAD > ../previous.new/revision
+cp ../caddy/Caddyfile /usr/local/bin/kalshi-lab ../previous.new/
+[ -f ../secrets/site.env ] || touch ../previous.new/no-site-env
+# The images that really run now, by their own ID.
+docker ps -q --filter label=com.docker.compose.project=kalshi-btc-lab-public | xargs -r docker inspect -f '{{.Config.Image}} {{.Image}}' |
+  sed -n '/^kalshi-btc-lab:/p' | sort -u > ../previous.new/images
+[ -z "$(cut -d' ' -f1 ../previous.new/images | uniq -d)" ] || stop "Programs with one image name run different builds. Ask the owner first."
+for name in 0.2.0 site-1 recipe-tests-1 analysts-1; do  # A program that is off now keeps its version too.
+  id=$(docker image inspect -f '{{.Id}}' "kalshi-btc-lab:$name" 2> /dev/null || true)
+  if [ -n "$id" ] && ! grep -q "^kalshi-btc-lab:$name " ../previous.new/images; then echo "kalshi-btc-lab:$name $id" >> ../previous.new/images; fi
+done
+while read -r name id; do docker tag "$id" "$name-before"; done < ../previous.new/images
+mv ../previous.new ../previous
+
+HALFWAY="The switch stopped halfway. Go back with step 4."
+trap 'echo "$HALFWAY"' ERR
+lab --profile analysts down --timeout 90 || stop "$HALFWAY"
+$SUDO rm -f ../backup-*.part
+FILE="../backup-$(date -u +%Y%m%d-%H%M%S).tar"
+$SUDO tar -h --exclude=data/raw -C .. -cf "$FILE.part" data -C previous revision
+$SUDO mv "$FILE.part" "$FILE"
+git merge --quiet --no-stat --ff-only "$(cat ../next-version)"
+for name in 0.2.0 site-1 recipe-tests-1; do docker tag kalshi-btc-lab:next "kalshi-btc-lab:$name"; done
+if docker image inspect kalshi-btc-lab:analysts-1 > /dev/null 2>&1; then docker tag kalshi-btc-lab:next kalshi-btc-lab:analysts-1; fi
+# Folders that an older installer left out. Docker then made some of them as root, and Research could not start.
+$SUDO install -d -o 1000 -g 1000 -m 700 ../data/{discovery,favorites,recipe-tests,analysts/worker}{,/report} \
+  ../data/{analysts,analysts/control,recipe-tests/inbox,site}
+if [ ! -f ../secrets/site.env ]; then
+  # The website gets the same sign-in, its own session secret and no Kalshi key.
+  SESSION=$(docker run --rm --network none kalshi-btc-lab:next python -m kalshi_btc_lab.cli generate-secret)
+  grep -E '^(AUTH_ENABLED|DASHBOARD_USERNAME|DASHBOARD_PASSWORD_HASH|COOKIE_SECURE|SESSION_TTL_SECONDS|TRUSTED_PROXY_COUNT|DISPLAY_TIMEZONE)=' ../secrets/runtime.env > ../secrets/site.env.new
+  printf 'DASHBOARD_SESSION_SECRET=%s\n' "$SESSION" >> ../secrets/site.env.new
+  mv ../secrets/site.env.new ../secrets/site.env
+fi
+sed -i 's/reverse_proxy collector:8000/reverse_proxy site:8000/' ../caddy/Caddyfile
+$SUDO install -m 755 deploy/proxmox-vm/kalshi-lab /usr/local/bin/kalshi-lab
+EXTRA=()
+if grep -qx analysts ../previous/running; then EXTRA=(--profile analysts); fi
+start() { lab "${EXTRA[@]}" up -d --no-build --wait --wait-timeout 300; }
+start || { echo "Not everything is healthy yet. Trying once more in two minutes."; sleep 120; start; } ||
+  stop "Not everything is healthy yet. Do step 3 in two minutes. Go back only if a problem stays."
+kalshi-lab status
+)
+```
+
+**3. Check** with the block under [Does it work?](#does-it-work) After an update it also compares the studies. Open the web address too, and sign in.
+
+**4. Go back,** only if the switch stopped halfway or the new version does not work. The data stays as it is. You can run this block again if it fails. If the AI analysts are on, pause them first, as in step 2. Before they go on, look at the chosen models in Settings. A version before `f976816` doesn't know Opus 5.6. Afterwards do step 3 again.
+
+```bash
+# step: server-back
+(
+set -euo pipefail
+stop() { echo "$*"; exit 1; }
+cd /srv/kalshi-btc-lab/app
+SUDO=
+if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; fi
+exec 9> ../.lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
+[ -d ../previous ] || stop "There is no earlier version to go back to."
+case "$(git rev-parse HEAD)" in "$(cat ../previous/revision)" | "$(cat ../next-version)") ;; *) stop "Someone changed the code since the switch. Ask the owner first." ;; esac
+unset COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PROJECT_NAME
+FILES=(-f deploy/proxmox-vm/compose.public.yaml)
+if [ -f ../images.yaml ]; then FILES+=(-f ../images.yaml); fi
+lab() { docker compose -p kalshi-btc-lab-public "${FILES[@]}" "$@"; }
+# Does the recorder run the old version already? Then it keeps running.
+if [ "$(docker inspect -f '{{.Image}}' kalshi-btc-lab-collector 2> /dev/null || true)" != "$(cat ../previous/image-id)" ]; then
+  lab --profile analysts down --timeout 90
+fi
+git checkout -q -B main "$(cat ../previous/revision)"
+while read -r name _; do docker tag "$name-before" "$name"; done < ../previous/images
+# Without a website of its own, the old version changes the password in one file only. The next switch makes this one again.
+if [ -f ../previous/no-site-env ]; then rm -f ../secrets/site.env; fi
+cp ../previous/Caddyfile ../caddy/Caddyfile
+$SUDO install -m 755 ../previous/kalshi-lab /usr/local/bin/kalshi-lab
+mapfile -t RAN < ../previous/running  # Only these start again.
+start() { lab up -d --no-build --no-deps --wait --wait-timeout 300 "${RAN[@]}"; }
+start || { echo "Not everything is healthy yet. Trying once more in two minutes."; sleep 120; start; } ||
+  stop "Not everything is healthy yet. Wait two minutes and run this block again."
+rm -r ../previous
+)
+```
+
+To try the update again, repeat step 2.
+
+**5. Tidy up,** after a good day. This removes the old version. It refuses as long as the check finds a problem. If step 3 showed a difference in the studies, ask the owner first. Keep the backup until they say it can go.
+
+```bash
+# step: server-tidy
+(
+set -euo pipefail
+stop() { echo "$*"; exit 1; }
+cd /srv/kalshi-btc-lab
+SUDO=
+if [ "$(id -u)" -ne 0 ]; then SUDO=sudo; fi
+exec 9> .lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
+if [ -d previous ] && [ "$(git -C app rev-parse HEAD)" = "$(cat previous/revision)" ]; then
+  stop "The switch never got to the new version. Do step 4, then step 2 again."
+fi
+$SUDO python3 check.py > after.txt || stop "The check finds a problem. Keep the old version until it is solved."
+grep -q '^Everything works' after.txt || stop "No full game was clean yet. Keep the old version until then."
+for name in $(cut -d' ' -f1 previous/images 2> /dev/null | sed 's/$/-before/') kalshi-btc-lab:next; do
+  docker image rm "$name" || true  # A tidy-up that was cut off may have removed it already.
+done
+rm -rf previous next-version next-image before.txt compared.txt
+ls -lh backup-*.tar
+)
+```
+
+## AI analysts on a server
+
+Optional, and they cost real money. [What they do and what they send](../../docs/practice/analysts.md).
+
+The steps below were written for this project's own server. Their key wizard refuses every machine that is not called `btc-bets`. On your own server, do three things instead:
+
+1. Write the setup files in `/srv/kalshi-btc-lab/analyst-setup` [by hand](../../PAPER_RESEARCH.md#setting-it-up-by-hand).
+2. Pin the image in `/srv/kalshi-btc-lab/images.yaml`. The helper refuses to start the analysts without it. `kalshi-btc-lab:analysts-1` is a copy of the image that already runs: `docker tag kalshi-btc-lab:0.2.0 kalshi-btc-lab:analysts-1`.
+   ```yaml
+   services:
+     analysts:
+       image: kalshi-btc-lab:analysts-1
+   ```
+3. Run `kalshi-lab start analysts`, then switch on the chosen ones under **Settings**.
+
+### Optional analysts
+
+**Upgrading an existing Opus installation.** The [Opus 5.6 change](../../PAPER_RESEARCH.md#upgrading-the-opus-analyst) affects both `collector`, which serves Settings, and the isolated `analysts` worker. Updating the worker alone leaves the old model label and controls on the page. Use the established release lock, verify a quiet analyst ledger and preserve the previous image IDs and Compose overrides. Arrange a stop window for any real-money readers of the feed before recreating the collector. Deploy the matching dashboard and worker without changing other services. Keep the read-only discovery and favorites inputs and both persistent analyst directories. Confirm fresh quotes, the same controls and monthly cap, six available analysts, the published 5.6 entry and an unchanged schedule. Keep new work paused if you need to roll back. An older worker cannot interpret new model IDs or later switch changes. Preserve both ledgers, stop the worker and verify compatibility before resuming it.
+
+**Adding the worker to a matching dashboard.** This starts only the isolated `analysts` worker. The collector and every other service keep running unchanged. See the [analyst guide](../../PAPER_RESEARCH.md#optional-analysts) for what is sent, the rates and the first run. The host needs Python 3.12 for the wizard.
+
+**Before the release, on the development VM `8west-lab` only.** Never run this check on the production server `btc-bets` or as part of its release lock. From the root of the reviewed source checkout on `8west-lab`, test the image with that checkout's wizard. The check uses synthetic keys, no network and no app data. The examples in this section call the image `apex-analyst-worker:reviewed-sha`. Replace `reviewed-sha` with the reviewed commit and use the same name in the test and the overlay.
+
+```bash
+docker run --rm --name apex-analyst-activation-test --pull never --network none -v "$PWD/deploy/proxmox-vm/analyst_setup.py:/app/deploy/proxmox-vm/analyst_setup.py:ro" apex-analyst-worker:reviewed-sha python -m pytest -rs -p no:cacheprovider tests/test_analysts_activation.py
+```
+
+Every test in this one file must pass with zero skipped, including the wizard tests. A skip means the wizard was not checked. The owner does not need to run this. Start the steps below on `btc-bets` only after it passes.
+
+1. Take the application release lock. Load the tested image that includes `first_on_connection` under its own release tag, such as `apex-analyst-worker:reviewed-sha`. A worker-only release can leave the common tag in the manifest unchanged, and this one does. Record the image ID the worker used before, if any.
+2. Still under the lock, bring the server's checkout to the exact reviewed commit of that release. The wizard is a host script and is not in the image, so loading the image does not install it. Run the commands in this and the later steps from this folder.
+   ```bash
+   cd /srv/kalshi-btc-lab/app
+   git status --porcelain
+   git rev-parse HEAD
+   ```
+   The status must print nothing. If it lists a change, stop and find out why instead of discarding it. Record the printed commit for rollback, then move forward.
+   ```bash
+   git fetch origin
+   git merge --ff-only <full reviewed commit>
+   git rev-parse HEAD
+   git status --porcelain
+   git ls-files --error-unmatch deploy/proxmox-vm/analyst_setup.py
+   ```
+   The commit must now equal the reviewed one, the status must again print nothing and the last command must print the wizard's path. Stop if the fast-forward is refused. This changes no running container.
+3. As the UID 1000 account, prepare the folders before the worker first starts. Otherwise Docker creates a missing one as root and the wizard refuses it.
+   ```bash
+   mkdir -p /srv/kalshi-btc-lab/data/analysts/control /srv/kalshi-btc-lab/data/analysts/worker/report
+   install -d -m 700 /srv/kalshi-btc-lab/analyst-setup ~/apex-release
+   stat -c '%u %a' /srv/kalshi-btc-lab/analyst-setup
+   ```
+   The last command must print `1000 700`. If this account cannot create the folder, ask the server administrator to prepare it with that owner and mode.
+4. Save a private overlay outside the source tree. This guide uses `~/apex-release/analysts-image.yaml` as an example. Another private folder works too if you use its path in the command below. The overlay holds only the exact tested image for this one service. Leave the manifest itself unchanged.
+   ```yaml
+   services:
+     analysts:
+       image: apex-analyst-worker:reviewed-sha
+   ```
+   Apply it each time you start or recreate the worker. Without it, Compose goes back to the common tag.
+   ```bash
+   docker compose -p kalshi-btc-lab-public --profile analysts -f deploy/proxmox-vm/compose.public.yaml -f ~/apex-release/analysts-image.yaml up -d --no-build --no-deps --pull never --wait analysts
+   ```
+   Confirm that the running worker has the tested image ID and that no other container was recreated. Without `settings.json` the worker stays healthy and sends nothing.
+5. Open the wizard for the owner in a normal terminal window. It checks that the server's own name is `btc-bets` and that the account has UID 1000.
+   ```bash
+   ssh -t -o StrictHostKeyChecking=yes <user>@btc-bets python3 -I -B /srv/kalshi-btc-lab/app/deploy/proxmox-vm/analyst_setup.py
+   ```
+6. Turn on the chosen analysts under **Settings** (`/settings`). See [operator controls and connection states](../../docs/practice/analysts.md). Steps 5 and 6 can happen in either order. The first paid calls start about a minute after both are done and the practice summary is current. If that summary is about to expire, the run waits for the next one. If the readers are still finishing a round, it waits for them for up to ten minutes.
+7. The wizard checked only the format of each key. Access is verified by the first actual reply, so look at every analyst's status. A first run with a bad key can fail and does not repeat that day. After a later key change, the status still describes earlier replies until the next one arrives. Then check the worker's health, the first results, the recorded cost and a next run on the following morning. Compare the first charges with each provider's usage page.
+
+**Pause all calls** on that page stops new requests. To roll back, stop only `analysts`. Keep `data/analysts` and the setup folder. Never copy key files into a release bundle, backup archive or message.
+
+## Older release notes
+
+These are the steps that single features needed when they first came out, on a server where Apex Live reads the same recorder. **A normal update does not need them.** The newest version already contains all of this. They stay here for owners who release one part at a time. Some page names in them are old. [Where the old pages went](../../docs/practice/dashboard.md#where-the-old-pages-went).
+
+### The first practice accounts
 
 Create `/srv/kalshi-btc-lab/data/quiet/prices` and `/srv/kalshi-btc-lab/data/quiet-comparisons/report` as UID 1000 before the upgrade. Both networkless practice services read `raw` and `state` read-only. The first five accounts and original price snapshot belong to `quiet` in `data/quiet`. The 25 new accounts belong to `comparisons` in `data/quiet-comparisons/trials.sqlite3`. Preserve both databases and their journals. The dashboard mounts only the new report folder read-only. The comparison service has no network, trading credentials or path to the original price file.
 
@@ -119,63 +433,6 @@ Each practice directory has its own `observations.sqlite3` for feed quality and 
 
 For a collector-only update, use the same checks and specify only `collector`. A healthy container can still fall behind. Check the change in usable price counts, late batches, reconnects and the longest pause during background replay. The collector with WebSocket access limits Python thread slices to a requested 0.1 ms while serving. It fetches up to 200 recent trades per market in one batch when SQLite supports JSON. Only the writer thread already holding the batch lock reuses it for each frame. Other threads still acquire the shared file lock. A reconnect obtains a new snapshot and cannot recover missed intermediate prices.
 
-### Optional analysts
-
-**Upgrading an existing Opus installation.** The [Opus 5.6 change](../../PAPER_RESEARCH.md#upgrading-the-opus-analyst) affects both `collector`, which serves Settings, and the isolated `analysts` worker. Updating the worker alone leaves the old model label and controls on the page. Use the established release lock, verify a quiet analyst ledger and preserve the previous image IDs and Compose overrides. Arrange a stop window for any real-money readers of the feed before recreating the collector. Deploy the matching dashboard and worker without changing other services. Keep the read-only discovery and favorites inputs and both persistent analyst directories. Confirm fresh quotes, the same controls and monthly cap, six available analysts, the published 5.6 entry and an unchanged schedule. Keep new work paused if you need to roll back. An older worker cannot interpret new model IDs or later switch changes. Preserve both ledgers, stop the worker and verify compatibility before resuming it.
-
-**Adding the worker to a matching dashboard.** This starts only the isolated `analysts` worker. The collector and every other service keep running unchanged. See the [analyst guide](../../PAPER_RESEARCH.md#optional-analysts) for what is sent, the rates and the first run. The host needs Python 3.12 for the wizard.
-
-**Before the release, on the development VM `8west-lab` only.** Never run this check on the production server `btc-bets` or as part of its release lock. From the root of the reviewed source checkout on `8west-lab`, test the image with that checkout's wizard. The check uses synthetic keys, no network and no app data. The examples in this section call the image `apex-analyst-worker:reviewed-sha`. Replace `reviewed-sha` with the reviewed commit and use the same name in the test and the overlay.
-
-```bash
-docker run --rm --name apex-analyst-activation-test --pull never --network none -v "$PWD/deploy/proxmox-vm/analyst_setup.py:/app/deploy/proxmox-vm/analyst_setup.py:ro" apex-analyst-worker:reviewed-sha python -m pytest -rs -p no:cacheprovider tests/test_analysts_activation.py
-```
-
-Every test in this one file must pass with zero skipped, including the wizard tests. A skip means the wizard was not checked. The owner does not need to run this. Start the steps below on `btc-bets` only after it passes.
-
-1. Take the application release lock. Load the tested image that includes `first_on_connection` under its own release tag, such as `apex-analyst-worker:reviewed-sha`. A worker-only release can leave the common tag in the manifest unchanged, and this one does. Record the image ID the worker used before, if any.
-2. Still under the lock, bring the server's checkout to the exact reviewed commit of that release. The wizard is a host script and is not in the image, so loading the image does not install it. Run the commands in this and the later steps from this folder.
-   ```bash
-   cd /srv/kalshi-btc-lab/app
-   git status --porcelain
-   git rev-parse HEAD
-   ```
-   The status must print nothing. If it lists a change, stop and find out why instead of discarding it. Record the printed commit for rollback, then move forward.
-   ```bash
-   git fetch origin
-   git merge --ff-only <full reviewed commit>
-   git rev-parse HEAD
-   git status --porcelain
-   git ls-files --error-unmatch deploy/proxmox-vm/analyst_setup.py
-   ```
-   The commit must now equal the reviewed one, the status must again print nothing and the last command must print the wizard's path. Stop if the fast-forward is refused. This changes no running container.
-3. As the UID 1000 account, prepare the folders before the worker first starts. Otherwise Docker creates a missing one as root and the wizard refuses it.
-   ```bash
-   mkdir -p /srv/kalshi-btc-lab/data/analysts/control /srv/kalshi-btc-lab/data/analysts/worker/report
-   install -d -m 700 /srv/kalshi-btc-lab/analyst-setup ~/apex-release
-   stat -c '%u %a' /srv/kalshi-btc-lab/analyst-setup
-   ```
-   The last command must print `1000 700`. If this account cannot create the folder, ask the server administrator to prepare it with that owner and mode.
-4. Save a private overlay outside the source tree. This guide uses `~/apex-release/analysts-image.yaml` as an example. Another private folder works too if you use its path in the command below. The overlay holds only the exact tested image for this one service. Leave the manifest itself unchanged.
-   ```yaml
-   services:
-     analysts:
-       image: apex-analyst-worker:reviewed-sha
-   ```
-   Apply it each time you start or recreate the worker. Without it, Compose goes back to the common tag.
-   ```bash
-   docker compose -p kalshi-btc-lab-public --profile analysts -f deploy/proxmox-vm/compose.public.yaml -f ~/apex-release/analysts-image.yaml up -d --no-build --no-deps --pull never --wait analysts
-   ```
-   Confirm that the running worker has the tested image ID and that no other container was recreated. Without `settings.json` the worker stays healthy and sends nothing.
-5. Open the wizard for the owner in a normal terminal window. It checks that the server's own name is `btc-bets` and that the account has UID 1000.
-   ```bash
-   ssh -t -o StrictHostKeyChecking=yes <user>@btc-bets python3 -I -B /srv/kalshi-btc-lab/app/deploy/proxmox-vm/analyst_setup.py
-   ```
-6. Turn on the chosen analysts under **Settings** (`/#settings`) or **Research → Analysts**. Both views share the same switches. See [operator controls and connection states](../../docs/practice/analysts.md). Steps 5 and 6 can happen in either order. The first paid calls start about a minute after both are done and the practice summary is current. If that summary is about to expire, the run waits for the next one. If the readers are still finishing a round, it waits for them for up to ten minutes.
-7. The wizard checked only the format of each key. Access is verified by the first actual reply, so look at every analyst's status. A first run with a bad key can fail and does not repeat that day. After a later key change, the status still describes earlier replies until the next one arrives. Then check the worker's health, the first results, the recorded cost and a next run on the following morning. Compare the first charges with each provider's usage page.
-
-The shared pause control on that page stops new requests. To roll back, stop only `analysts`. Keep `data/analysts` and the setup folder. Never copy key files into a release bundle, backup archive or message.
-
 ### Add the Paper site and recipe tests
 
 This adds two services beside a running recorder. It restarts nothing that Live or a study depends on. Go one step at a time and watch four games after each. Stop the newest piece if the load stays at 3.0 for five minutes, or if two games in a row have far more late quotes than usual.
@@ -190,15 +447,3 @@ This adds two services beside a running recorder. It restarts nothing that Live 
 8. Check sign-in, fresh prices, and that every other container still has its old start time.
 
 To undo it, see [going back to the old pages](../../docs/practice/operations.md#going-back-to-the-old-pages).
-
-## Day-to-Day Management (`kalshi-lab`)
-
-- `kalshi-lab status` — container health & disk growth
-- `kalshi-lab logs collector` — follow live collector logs
-- `kalshi-lab set-domain btc-odds.example.com` — enable Let's Encrypt HTTPS once DNS points to the VM
-- `kalshi-lab set-kalshi-key --live-is-stopped` — install a read-only Kalshi API key in its own file under `/srv/kalshi-btc-lab/keys` for WebSocket order-book deltas & BRTI. The old key stays until you delete it
-- `kalshi-lab replay --live-is-stopped` — run Phase B L2 replay in CLI
-- `kalshi-lab reset-password` — change the dashboard sign-in, sign everyone out and restart only the website
-- `kalshi-lab start|stop|restart site recipe-tests` — touch only the services you name
-
-It refuses anything that could restart the recorder while Apex Live runs, or move a study to another version. [All its rules](../../docs/practice/operations.md#the-server-helper).

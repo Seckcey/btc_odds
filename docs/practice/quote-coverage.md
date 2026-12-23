@@ -12,7 +12,7 @@ For example, a quote can arrive one second into a game while its target is still
 
 ## Read one round
 
-Open **Research** and find **Why did each round fail?** on the briefing. Check the most recent 96 closed games. The list shows the newest 12 failures first. Expand the older failures to see the rest. Times use your browser’s time zone. Find the game by its start and end time. Compare the two observations for the same game. Quiet and Comparisons read the same recorded feed independently. A shared pause means both recorded at least five seconds without a usable price. Their worst pauses need not have happened at the same instant.
+Open **Games** (`/games`). It lists the failed games from the last 96, newest first, with the main reason for each. Times use the time zone in the copy's settings. Choose a game to compare what the two readers saw. Quiet and Comparisons read the same recorded feed independently. A shared pause means both recorded at least five seconds without a usable price. Their worst pauses need not have happened at the same instant.
 
 | What you see | What it establishes | What to check next |
 |---|---|---|
@@ -53,7 +53,7 @@ A background task also archives closed markets. While finalizing an archive, the
 
 ## Test your own instance
 
-1. Start with [the isolated launch guide](launch.md). Use an authorized read-only market feed for fresh coverage. The offline rehearsal cannot provide new exchange quotes.
+1. Start with [Run your own copy](launch.md) and a read-only Kalshi key. The offline rehearsal has no real prices.
 2. Record the exact Git revision, instance time zone, release time and source of quotes. Compare the first full hour after a release with like-for-like time slots under the previous release. Note service restarts separately.
 3. Look up the same UTC opening across the market calendar, collector events, archived first book and reader reports. Use a consistent UTC clock. Convert dashboard times before comparing them. Report unmeasured times as unknown.
 4. Count scheduled rounds, rounds with late first books, other failures and clean rounds. Keep the number of missing records visible. For comparisons, use equal windows and examine the top of the hour separately from :15, :30 and :45. A single fast change does not establish a day-long improvement.
