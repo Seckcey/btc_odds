@@ -57,6 +57,7 @@ To see a program's last messages, load the settings and run `pc logs --tail 80 c
 | `port is already allocated`, or a container already exists | `docker ps`. Another copy or program has it. | Write an unused port into `port` or `site-port`, run the start step again and tell the owner the new port. Leave other programs running. |
 | Restart loop or no reports | File owners, mount targets, available space, container state, read-only errors | Correct only the new instance's ownership and mounts. Confirm exactly one writer per ledger. Preserve the original data. |
 | A button answers 403 | Cookie scheme, proxy count, current login, session and CSRF values | Use the right origin, sign in again and refresh. Check cookies shared by multiple ports on one host. |
+| `quiet`, `comparisons` or `lab` ends and starts again by itself, and its messages say `attempt to write a readonly database` | The version in the copy's `revision` file | A false alarm from SQLite. Nothing is damaged, but the game in progress is lost. [Update the copy](update.md). Versions after `41e7941` ask again and only write `Asking again.` in their messages. Does one of those still end this way? Check that the recorder runs. Its next save repairs the file. Never let a reader write in `state`. |
 | Quiet or Comparisons is absent or old | Worker health, raw and state mounts, read permissions, lock holder | Restore the input path and the single owner. Wait for usable observations. Never enter invented fills. |
 | Discovery is waiting or yielding | `discovery/PAUSE`, both reader timestamps, storage, host load | Clear the cause. A reader outside −2 to +30 seconds of age delays work. At one-minute load ≥ 3.5 the worker yields. It also pauses at 1,790,000,000 bytes in `research.db` or below 2 GiB free. A replay over ten minutes can be excluded. |
 | `recipe tests` in the check says that a test can not be opened | `pc logs --tail 80 recipe-tests`, the owner of `data/recipe-tests`, free disk space | It keeps trying by itself. Correct the cause. Never delete or edit the test's file. |
@@ -169,6 +170,8 @@ The values below come from the [root Compose file](../../compose.yaml). The [ins
 | `recipe-tests` | Your recipe tests, the current game and comparison totals, network disabled, low CPU priority | 512m / 0.75 / 48 | `recipe-tests/report/status.json` age < 45 s |
 | `site` | The five Paper pages. No Kalshi key and no recorder database. Low CPU priority. | 384m / 0.50 / 48 | HTTP `/healthz` on internal port 8000 |
 | `analysts` | Optional `analysts` profile, dedicated egress network, no published port | 384m / 0.25 / 48 | `analysts/worker/report/index.json` age < 100 s |
+
+`quiet`, `comparisons` and `lab` start through [`start_reader`](../../src/kalshi_btc_lab/start_reader.py). It runs the reader unchanged and asks the recorder's database again when SQLite wrongly calls it read-only.
 
 Health probes check the service or file modification time. A healthy worker can be publishing “waiting” while it lacks useful data. Confirm the **contents** of reports, not just the container color. The public reverse proxy is a separate service. An offline rehearsal needs neither that proxy nor the analyst profile.
 
