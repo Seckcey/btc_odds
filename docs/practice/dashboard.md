@@ -1,6 +1,6 @@
 # Use every Paper page
 
-[Handbook](README.md) · [Launch](launch.md) · [Recipes](recipes.md) · [Interfaces](interfaces.md)
+[Handbook](README.md) · [Run your own copy](launch.md) · [Recipes](recipes.md) · [Use it from a script](script.md)
 
 Paper plays Kalshi's 15-minute Bitcoin games with pretend money. It never sends an order. There are five pages: **My tests**, **Compare**, **Games**, **Research** and **Settings**. The **Light** or **Dark** button is at the top of each one.
 
@@ -94,7 +94,7 @@ Twenty $100 accounts back the leader with exactly five minutes left. Each uses a
 
 ### Buy now or wait
 
-Both sides see the same moment to buy. One buys right away. The other names a lower price and waits up to 10 seconds. The page shows which is ahead after fees, and what waiting missed or avoided. [How the fee works](recipes.md#how-the-fee-test-differs).
+Both sides see the same moment to buy. One buys right away. The other names a lower price and waits up to 10 seconds. The page shows which is ahead after fees, and what waiting missed or avoided. [How it works](recipes.md#how-buy-now-or-wait-works).
 
 ## Games · `/games`
 

@@ -1,6 +1,6 @@
 # A second researcher's experiment with round limits
 
-[Handbook](README.md) · [Launch an isolated copy](launch.md) · [Earlier depth study](first-study.md) · [Research protocol](research.md)
+[Handbook](README.md) · [Set up an offline copy](rehearsal.md) · [Earlier depth study](first-study.md) · [Research protocol](research.md)
 
 **Finding** — A round limit can prevent an order. Clearing that limit still leaves price and timing checks to pass. In one synthetic example a cent made the difference between no second purchase and seven extra contracts. In the slower copy, a higher limit merely changed the reason the second purchase did not happen.
 
@@ -35,11 +35,13 @@ The normal result matched the $9 prediction. At that limit the second order adde
 
 ## Reproduce the planned test
 
-Complete [launch steps 1–5](launch.md#1-take-a-clean-snapshot) in a fresh directory. Run the following before cleanup. Results go to the private workspace and are independent of the running containers' data. Use a new workspace or preserve prior output files before repeating.
+Set up a fresh [offline copy](rehearsal.md) and finish its steps 1 to 3. Run the following before you stop it. Results go to the private workspace and are independent of the running containers' data. Use a new workspace or preserve prior output files before repeating.
 
 ```bash
 # step: cap-study
-cd "$RUN"
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-rehearsal}/current/shell.sh"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   -e PYTHONPATH=/app/src:/app/tests -i "$PAPER_IMAGE" python - <<'PY' | tee cap-study.json
 import json
@@ -73,6 +75,7 @@ with TemporaryDirectory() as folder:
 print(json.dumps({"synthetic": True, "rows": rows}, indent=2, default=str))
 PY
 sha256sum cap-study.json > cap-study.sha256
+)
 ```
 
 Expected `cap-study.json` SHA-256 for this revision and formatting is `6a7f232d3fe23f9c205e3ba91f80a19d71f6af83e454fc5181471fe24014dbca`. The two states in `second` correspond to Yes and No. `unused` means cap minus purchase debits on this fixture. It is neither the wallet balance nor a realized gain.
@@ -92,7 +95,9 @@ At $12.97, `changed` was true. The [replay](../../src/kalshi_btc_lab/discovery/e
 
 ```bash
 # step: cents
-cd "$RUN"
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-rehearsal}/current/shell.sh"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   -e PYTHONPATH=/app/src:/app/tests -i "$PAPER_IMAGE" python - <<'PY' | tee cents.json
 import json
@@ -114,9 +119,10 @@ print(json.dumps(rows, indent=2, default=str))
 PY
 sha256sum cents.json > cents.sha256
 cat cents.sha256
+)
 ```
 
-Expected `cents.json` SHA-256 is `8b8b8aa2d84c8e85d485f2734c3a6c3f2b3e0d9431e4042023a66bd8b0f681c9`. Record both hashes with the revision, image ID and original prediction. Then follow the [stop procedure](launch.md#6-stop-and-preserve).
+Expected `cents.json` SHA-256 is `8b8b8aa2d84c8e85d485f2734c3a6c3f2b3e0d9431e4042023a66bd8b0f681c9`. Record both hashes with the revision, image ID and original prediction. Then [stop the copy](rehearsal.md#4-stop).
 
 ## What to hand to a real-money app reviewer
 

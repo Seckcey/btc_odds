@@ -1,61 +1,168 @@
-# Operating and recovering a Practice instance
+# Running a copy
 
-[Handbook](README.md) · [Launch](launch.md) · [Settings and API](interfaces.md) · [Tests and code map](maintenance.md)
+[Handbook](README.md) · [Run your own copy](launch.md) · [Update a copy](update.md) · [Settings and API](interfaces.md) · [Tests and code map](maintenance.md)
 
-This guide uses the **independent** workspace and `pc` function from the launch guide. Commands assume Bash, the recorded project ID and that exact working directory. Public deployments have different paths, networking and services. Use the [VM runbook](../../deploy/proxmox-vm/README.md) for that layout. Do not test a procedure against a shared price feed. An interruption in its collector may also interrupt any other service that relies on those quotes.
+This page is for a private copy made with [Run your own copy](launch.md). A server made with the installer has other paths and names. For that one, read the [server guide](../../deploy/proxmox-vm/README.md) first.
 
-## Where the information goes
+To work with a copy, load its settings. This also gives you `pc`, which is Docker Compose for this copy and nothing else.
 
-1. The collector discovers the current `KXBTC15M` market. It records public REST responses and, when configured and available, authenticated market-data WebSocket receipts. A receipt records **when the collector learned a fact**. A message can arrive after its exchange timestamp.
-2. The collector keeps the operational database, the original event tape, analytical exports and its own historical paper engine. The `site` service answers the browser. The recorder keeps the old pages as a way back. The separate Practice readers consume mounted inputs and save their own simulations. They do not submit exchange orders.
-3. Quiet and Comparisons independently follow the same observations. Maker pairs its reconstructions to comparison activity. Fair tests use a frozen plan and separate ledger. Discovery replays sealed rounds, records exclusions and publishes one aggregate briefing. A submitted plan does not replace the automatic study.
-4. Favorites judges each new game live at five minutes before the close and replays older recorded games in a low-priority process. It has two ledgers of its own and reads only the receipts and the market state.
-5. Recipe tests plays your own tests on the same receipts, each with its own wallet. It also publishes the current game and the comparison totals for the pages. The website reads those files and writes only its sign-in database, two request folders and the analyst switches.
-5. The optional analyst process reads the statistical briefing and the owner's saved controls. It alone receives hosted AI configuration. Its API requests can cost real money. The dashboard reads published reports and writes local settings and reviews. An analyst's text cannot change the mechanisms above.
+```bash
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
+pc ps
+```
+
+A copy from an older guide has no `shell.sh`. [An update](update.md) adds it.
+
+## Routine checks and recovery
+
+Run this every day. It only reads. Every line says `ok` or `PROBLEM`.
+
+```bash
+python3 "${PAPER_PARENT:-$HOME/paper-work}/current/check.py"
+```
+
+**No `check.py` there?** Then the copy is from an older guide. This adds the newest check and runs it. It changes nothing else, so the copy keeps recording. If `current` is missing too, run [the find step](update.md#1-find-the-copy) first.
+
+```bash
+# step: add-check
+(
+set -euo pipefail
+cd "$(realpath "${PAPER_PARENT:-$HOME/paper-work}/current")"
+curl -fsS https://raw.githubusercontent.com/Seckcey/btc_odds/main/docs/practice/launch.md |
+  sed -n "/^cat > check.py <<'PY'\$/,/^PY\$/p" | sed '1d;$d' > check.py.new
+test -s check.py.new
+mv check.py.new check.py
+python3 check.py
+)
+```
+
+`healthy` means that a program runs and writes its report. Only fresh prices and clean games prove that the copy records. For the reason behind a failed game, open **Games** or read [Check a gap between games](quote-coverage.md).
+
+To see a program's last messages, load the settings and run `pc logs --tail 80 collector`, or another program's name. Logs are private, so don't post them.
+
+| What you see | Check first | Fix |
+|---|---|---|
+| `HTTP 401` from the price feed | The key ID, the key file and the clock | Add the matching pair with the [key step](launch.md#5-add-the-kalshi-key), then run the [start step](launch.md#6-start). Kalshi shows a private key only once, so a lost one means making a new key. |
+| Prices never recorded, and no error | `pc logs --tail 80 collector`. Is there a key at all? | Without a key, or with a wrong path, the recorder silently uses only slow public prices. Run the key step. It says what is missing. |
+| The recorder crashes again and again | `memory` in the check. A limit of 1 GB is too low. | [Update the copy](update.md). It raises the limit to 4 GB. The computer needs 8 GB in all. |
+| Many games fail with `late first book` or `pause` | The clock, the load (`uptime`) and other heavy programs on the computer | Keep the clock in step. Give the copy four cores. Move heavy work elsewhere. |
+| Messages about bad index times, or nearly every game fails | `timedatectl` | A clock that is a second or two off makes good prices look old. Turn on time sync. |
+| Fewer clean games right after a start | How long ago the recorder started | A recorder can read its old trade files again when it starts, which slows prices until it ends. With months of history that can take over 20 minutes. Wait for the second or third full game. |
+| The disk is filling up | `du -sh data/*` in the copy's folder | Add disk space. Under 2 GB free, Research and the favorites history pause. Nothing deletes old recordings. Never delete them by hand while the copy runs. Ask the owner what to keep. |
+| The page does not open | The port in `site-port`, and the tunnel | The website has its own port. The recorder's port shows the old pages. |
+| Signing in leads back to the sign-in page | `COOKIE_SECURE` in `runtime.env` | `true` needs an `https` address. For a plain `http` tunnel it must be `false`. |
+| "Too many attempts" at the sign-in | | Wait 15 minutes. Forgot the password? [Change it](#change-the-password). |
+| `is unhealthy` or `dependency failed to start` while starting | `uptime`. A load far above the number of cores means that the computer is busy. | Wait two minutes and run the [start step](launch.md#6-start) again. It starts only what is missing. If the same program fails again, read its last messages as above. |
+| A program is `unhealthy`, but its page or report is current | The load | Its health check ran out of time. It recovers by itself. Move heavy work elsewhere. |
+| `port is already allocated`, or a container already exists | `docker ps`. Another copy or program has it. | Write an unused port into `port` or `site-port`, run the start step again and tell the owner the new port. Leave other programs running. |
+| Restart loop or no reports | File owners, mount targets, available space, container state, read-only errors | Correct only the new instance's ownership and mounts. Confirm exactly one writer per ledger. Preserve the original data. |
+| A button answers 403 | Cookie scheme, proxy count, current login, session and CSRF values | Use the right origin, sign in again and refresh. Check cookies shared by multiple ports on one host. |
+| Quiet or Comparisons is absent or old | Worker health, raw and state mounts, read permissions, lock holder | Restore the input path and the single owner. Wait for usable observations. Never enter invented fills. |
+| Discovery is waiting or yielding | `discovery/PAUSE`, both reader timestamps, storage, host load | Clear the cause. A reader outside −2 to +30 seconds of age delays work. At one-minute load ≥ 3.5 the worker yields. It also pauses at 1,790,000,000 bytes in `research.db` or below 2 GiB free. A replay over ten minutes can be excluded. |
+| `recipe tests` in the check says that a test can not be opened | `pc logs --tail 80 recipe-tests`, the owner of `data/recipe-tests`, free disk space | It keeps trying by itself. Correct the cause. Never delete or edit the test's file. |
+| Favorites restarts or never reports | Owner of `data/favorites` and its `report` folder, free space, one running copy, a message that the ledger was created under other rules | Correct the ownership of the new folder. Shared broker, fee, order book and reader code count as rules, so an unrelated release can cause this. Restore the previous image, or keep the old folder and point a new one at the new rules. Never delete or edit a ledger to make it start. |
+| Favorites history is waiting or yielding | `favorites/PAUSE`, host load ≥ 3.5, free space under 2 GiB, a game still settling or being sealed | Clear the cause. It pauses around every cutoff so the live test comes first. A game without a result, settlement time or complete recording is decided a day after it closed. An imported market never waits. |
+| Favorites counts many lost games | **Why some games were left out** on its page | Compare them with [quote coverage](quote-coverage.md). Missing BRTI, targets or books come from the recording. "Nothing proves that the order book feed was still running" means the updates stopped or skipped a number around the cutoff. A quiet market alone does not cause it. Never fill anything in. |
+| Fair test conflicts or waits | Current and pending IDs, rules hash, heartbeat, end and unresolved settlements | Refresh the test list. Let previous work reconcile. Use **Finish** for the active plan. Preserve inbox and ledger together. |
+| Analysts are on with no new briefing | Worker profile, master switch, report age, local schedule, key and allowance | Consult [analyst states](analysts.md). Resolve missing credit with the provider or turn those analysts off. Never retry an uncertain billed call by deleting an attempt. |
+| A result changed after restoring | Revision, image ID, input hashes, clock, overlays, incomplete journals | Stop the restored writer. Compare against the preserved snapshot and original versions. Keep divergences in the log. |
+
+You can pause two background jobs without stopping anything else. Create the empty file `data/discovery/PAUSE` to pause Research, or `data/favorites/PAUSE` to pause the favorites history. Remove your own file to go on. The live favorites test keeps running. To pause the AI analysts, use **Pause all calls** in Settings.
+
+## Change the password
+
+The username is `researcher` unless you changed it in `runtime.env`. In a terminal, this asks for a new password. Without one it makes a random password and saves it in `first-login`. Everyone signs in again afterwards. Was it cut off? Run it again.
+
+```bash
+# step: password
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
+umask 077
+exec 9> .lock
+if ! flock -n 9; then echo "Another step is still running here. Wait until it has ended."; exit 1; fi
+NEW=
+if [ -t 0 ]; then
+  IFS= read -r -s -p 'New password, 12 or more characters. Leave it empty for a random one: ' NEW
+  echo
+fi
+SAVE=no
+if [ -z "$NEW" ]; then
+  SAVE=yes
+  NEW=$(openssl rand -hex 16)
+elif [ "${#NEW}" -lt 12 ]; then
+  echo "That is too short. Nothing was changed."
+  exit 1
+fi
+PAGES=site
+if ! pc config --services | grep -x site > /dev/null; then PAGES=collector; fi  # An old version has no website of its own.
+HASH=$(printf '%s\n' "$NEW" | docker run --rm -i --network none "$PAPER_IMAGE" python -m kalshi_btc_lab.cli hash-password --stdin)
+SESSION=$(docker run --rm --network none "$PAPER_IMAGE" python -m kalshi_btc_lab.cli generate-secret)
+grep -vE '^DASHBOARD_(PASSWORD_HASH|SESSION_SECRET)=' runtime.env > runtime.env.new
+printf "DASHBOARD_PASSWORD_HASH='%s'\nDASHBOARD_SESSION_SECRET='%s'\n" "$HASH" "$SESSION" >> runtime.env.new
+if [ "$SAVE" = yes ]; then printf '%s\n' "$NEW" > first-login.new; fi
+# The new password is ready. Only now does the old one go.
+mv runtime.env.new runtime.env
+if [ "$SAVE" = yes ]; then
+  mv first-login.new first-login
+  echo "The new password is in $RUN/first-login"
+else
+  rm -f first-login
+fi
+pc up -d --no-build --no-deps --wait "$PAGES"
+)
+```
+
+This restarts only the website, so no game is lost. In a version before `000e71e` it has to restart the recorder instead, which costs a game. The recorder's old pages keep the old password until the recorder next starts. They are on the port in the `port` file and only reachable from this computer. If the old password leaked, run `pc up -d --no-build --wait` too. That restarts the recorder and costs a game.
+
+## HTTPS in front of a private copy
+
+Skip this if an SSH tunnel is enough. To open the pages from anywhere, run a reverse proxy such as Caddy on the same computer. Send your address to `http://127.0.0.1:` plus the number in `site-port`. Never publish the recorder's port, and never change `127.0.0.1` in `shell.sh`.
+
+Then set these three lines in `runtime.env` and run `pc up -d --no-build --wait` early in a game:
+
+```text
+COOKIE_SECURE=true
+TRUSTED_PROXY_COUNT=1
+TRUSTED_PROXY=*
+```
+
+The star trusts whoever can reach the port. That is only your own computer, as long as the port stays on `127.0.0.1`. The proxy must set `X-Forwarded-For` and `X-Forwarded-Proto` itself, as Caddy does. From then on, sign in at the `https` address only.
+
+## How the parts fit together
+
+1. The **recorder** (`collector`) finds the current game and saves what Kalshi sends, with the time each message arrived. It also keeps the main database and the old pages.
+2. The **readers** play recipes on those files, each with its own ledger: `quiet` (the first five accounts), `comparisons` (32 more), `maker` (Buy now or wait), `lab` (Fair tests), `favorites` (Five-minute favorites) and `recipe-tests` (your own tests, the current game and the totals). They have no network and never send an order.
+3. **Research** (`discovery`) replays finished games, keeps score and explains why games failed.
+4. The **website** (`site`) reads the reports and shows them. It writes only its sign-ins, your requests and the analyst switches. It has no Kalshi key.
+5. The optional **analysts** read the research summary and call AI providers. They are the only part that costs money.
 
 ```mermaid
 flowchart LR
-  R[Market data] --> C[Collector and web]
-  C --> F[Raw receipts and state]
-  F --> Q[Quiet]
-  F --> T[Comparisons]
-  F --> M[Maker]
-  T --> M
-  F --> L[Fair tests]
-  C --> I[Plan inbox]
-  I --> L
-  Q --> D[Discovery]
-  T --> D
-  F --> D
-  F --> E[Five-Minute Favorites]
-  E --> V
-  D --> B[Statistical briefing]
-  B --> A[Optional AI worker]
-  C --> S[Owner controls]
-  S --> A
-  A <--> P[Hosted model APIs]
-  Q --> V[Practice reports]
-  T --> V
-  M --> V
-  L --> V
-  B --> V
-  A --> V
-  V --> C
+  K[Kalshi] --> C[Recorder]
+  C --> F[(Recordings)]
+  F --> R[Readers with pretend money]
+  F --> D[Research]
+  R --> D
+  R --> P[(Reports)]
+  D --> P
+  P --> S[Website]
+  S -- your tests and switches --> R
+  D --> A[AI analysts, optional]
+  A --> P
 ```
-
-Arrows show information flow. The implementation uses files, SQLite and atomic JSON publication between containers. Discovery and Lab also receive the Quiet and Comparisons folders. The diagram omits lock files and historical caches.
 
 ## Service reference
 
-The values below come from the [root manifest](../../compose.yaml). Memory, CPU and PID limits are **per container**. Allow additional capacity for the operating system, build, tests, backups and other authorized workloads. Each service runs with UID/GID 1000 and a read-only root filesystem. Writable paths are explicit mounts or temporary filesystems.
+The values below come from the [root Compose file](../../compose.yaml). The [install guide](launch.md#3-settings) raises the recorder to 4096m and 2.00. Memory, CPU and PID limits are **per container**. Allow additional capacity for the operating system, build, tests, backups and other authorized workloads. Each service runs with UID/GID 1000 and a read-only root filesystem. Writable paths are explicit mounts or temporary filesystems.
 
 | Compose service | Main job and network | Memory / CPUs / PIDs | Health probe |
 |---|---|---|---|
-| `collector` | Web, poller, WebSocket, archive and older engine. Connected by default, isolated in the rehearsal. | 1024m / 1.00 / 256 | HTTP `/healthz` on internal port 8000 |
+| `collector` | The recorder: prices, main database, archive, the older engine and the old pages. The only core service that talks to Kalshi. | 1024m / 1.00 / 256. A copy from the guide has 4096m / 2.00. | HTTP `/healthz` on internal port 8000 |
 | `quiet` | Five initial paper recipes, network disabled | 512m / 0.75 / 64 | `quiet/results.json` age < 30 s |
 | `comparisons` | 25 comparison accounts and seven execution cases, network disabled | 1024m / 0.90 / 64 | `quiet-comparisons/report/results.json` age < 30 s |
 | `lab` | Fair tests and shared wallet, network disabled | 896m / 0.90 / 64 | `lab/report/status.json` age < 45 s |
-| `maker` | Fee experiment, network disabled | 384m / 0.60 / 64 | `maker/report/results.json` age < 90 s |
+| `maker` | Buy now or wait, network disabled | 384m / 0.60 / 64 | `maker/report/results.json` age < 90 s |
 | `discovery` | Background statistical research, network disabled | 768m / 0.50 / 48 | `discovery/report/brief.json` age < 100 s |
 | `favorites` | Five-Minute Favorites live test and history replay, network disabled | 768m / 0.75 / 48 | `favorites/report/forward.json` age < 45 s |
 | `recipe-tests` | Your recipe tests, the current game and comparison totals, network disabled, low CPU priority | 512m / 0.75 / 48 | `recipe-tests/report/status.json` age < 45 s |
@@ -64,55 +171,9 @@ The values below come from the [root manifest](../../compose.yaml). Memory, CPU 
 
 Health probes check the service or file modification time. A healthy worker can be publishing “waiting” while it lacks useful data. Confirm the **contents** of reports, not just the container color. The public reverse proxy is a separate service. An offline rehearsal needs neither that proxy nor the analyst profile.
 
-## Owner access
-
-For a first **connected** installation, run this in the new workspace after preparing the [connected definition](launch.md#collecting-new-evidence) and before starting the collector. Use a private interactive terminal. The block refuses a populated `runtime.env`. It asks twice for a new password, keeps it inside a subshell and writes the application's password hash and session secret. The username is `researcher`. Use a password manager. The file belongs outside Git and outside the Docker build context.
-
-```bash
-# step: owner
-cd "$RUN"
-umask 077
-set +x
-test ! -s runtime.env
-(
-  read -r -s -p 'New Practice password (12+ characters): ' pw
-  printf '\n'
-  read -r -s -p 'Repeat the password: ' again
-  printf '\n'
-  test "$pw" = "$again" && test "${#pw}" -ge 12 || exit 1
-  HASH=$(printf '%s\n' "$pw" | docker run --rm -i --network none "$PAPER_IMAGE" \
-    python -m kalshi_btc_lab.cli hash-password --stdin)
-  unset pw again
-  SESSION=$(docker run --rm --network none "$PAPER_IMAGE" \
-    python -m kalshi_btc_lab.cli generate-secret)
-  test -n "$HASH" && test -n "$SESSION" || exit 1
-  chmod 600 runtime.env
-  cat > runtime.env <<EOF
-EXECUTION_MODE=paper_readonly
-KALSHI_SERIES_TICKER=KXBTC15M
-AUTH_ENABLED=true
-DASHBOARD_USERNAME=researcher
-DASHBOARD_PASSWORD_HASH='$HASH'
-DASHBOARD_SESSION_SECRET='$SESSION'
-COOKIE_SECURE=false
-TRUSTED_PROXY_COUNT=0
-DATA_DIR=/data
-RESEARCH_DIR=/data/research/kalshi_research
-HTTP_HOST=0.0.0.0
-HTTP_PORT=8000
-EOF
-)
-test -s runtime.env
-pc config -q
-```
-
-The sample uses plain HTTP **only on a loopback endpoint behind a private tunnel**. For HTTPS set `COOKIE_SECURE=true` and configure proxy trust for the actual trusted reverse proxies. A secure cookie sent to an HTTP-only address can cause a sign-in loop. Never solve a proxy issue by disabling owner authentication. Set the optional market-data variables only for an independently authorized reader as shown in the [connected guide](launch.md#collecting-new-evidence). The provider keys for AI go to a [different worker-only directory](analysts.md#provisioning-a-separate-instance).
-
-For password recovery, the host operator should generate a new hash and session secret privately, retain the other runtime values, protect the file and recreate the collector in an agreed maintenance window. Preserve single quotes around the hash for Compose. A plain restart does not reload an env file. Expect previous sessions to require a fresh login after secret rotation. Do not place passwords, secrets, cookies or expanded configuration in logs or issues.
-
 ## File and database map
 
-All first-column paths below are relative to **`$RUN/data` on the host**. The same host folder can have a different name inside each worker. A file may be absent before its first observation. Older installations may also have legacy ledgers. Preserve them for history.
+All paths in the first column are inside the copy's `data` folder. The same host folder can have a different name inside each worker. A file may be absent before its first observation. Older installations may also have legacy ledgers. Preserve them for history.
 
 | Path | Contents and writer |
 |---|---|
@@ -143,6 +204,122 @@ The collector's `/data/research` is a **separate read-only import** from `$RUN/r
 - The [reader health tables](../../src/kalshi_btc_lab/practice_health.py) include `rounds`, `missed` and `changed_signal`. A missed or interrupted round is evidence about coverage. Preserve it even when excluded from a comparison.
 - Preserve locked study definitions, version hashes, outcomes, input quality and unsuccessful hypotheses. Never remove a lock or clear a stale result as a substitute for identifying its owner and failure mode.
 
+## Backup and restore
+
+A backup needs the copy to stop for a moment, so that all files belong together. Do it in the first two minutes of a game. If the AI analysts are on, press **Pause all calls** in Settings first and wait until none of them is working. An interrupted call may still cost money, and it is never repeated.
+
+```bash
+# step: backup
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
+umask 077
+exec 9> .lock
+if ! flock -n 9; then echo "Another step is still running here. Wait until it has ended."; exit 1; fi
+rm -f backup-*.part  # What an interrupted backup left behind.
+# What runs now, or ran when an earlier backup was cut off. The list stays here until all of it runs again.
+RUNNING=$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=False --format '{{.State}} {{.Names}}' |
+  while read -r state name; do if [[ "$state" == r* ]] || grep -qsxF "$name" .running; then echo "$name"; fi; done)
+echo "$RUNNING" > .running
+start_again() {  # Whatever happened, the same programs start again.
+  CODE=$?
+  if [ -n "$RUNNING" ] && ! docker start $RUNNING > /dev/null; then
+    echo "NOT EVERYTHING STARTED AGAIN. Do the start step of the install guide now."
+    exit 1
+  fi
+  rm -f .running
+  exit "$CODE"
+}
+trap start_again EXIT
+if [ "$(df --output=avail -k . | tail -1)" -lt "$(du -skL --exclude=raw data | cut -f1)" ]; then echo "Not enough free disk space"; exit 1; fi
+KEEP=(data revision own.yaml)
+for file in image-id local.yaml port site-port; do if [ -f "$file" ]; then KEEP+=("$file"); fi; done
+FILE="backup-$(date -u +%Y%m%d-%H%M%S).tar.gz"
+if [ -n "$RUNNING" ]; then docker stop -t 90 $RUNNING > /dev/null; fi
+tar -h --exclude=data/raw -czf "$FILE.part" "${KEEP[@]}"
+mv "$FILE.part" "$FILE"
+sha256sum "$FILE" | tee "$FILE.sha256"
+)
+```
+
+Look two minutes later with `check.py` whether it records again. Was the block cut off? Then the copy may be off. Run the block again.
+
+**It leaves out the recordings** in `data/raw`, because they are by far the biggest part. Without them a restored copy keeps all results, accounts and tests, but past games can't be played again. To save them too, copy the finished days to another disk or computer. The copy keeps recording meanwhile, and next time only the new days are sent. First make a folder there. Then run `export RECORDINGS=` with its full path, such as `/mnt/backup/raw` or `me@nas:/backup/raw`.
+
+```bash
+# step: copy-recordings
+(
+RECORDINGS=${RECORDINGS:?Set RECORDINGS to a folder on another disk or computer}
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
+# Without the two newest days, because the recorder may still pack those.
+mapfile -t DAYS < <(ls -d data/raw/date=* | head -n -2)
+if [ "${#DAYS[@]}" -eq 0 ]; then echo "There is no finished day yet"; exit 0; fi
+# A folder for this copy alone. What is saved already never changes.
+rsync -a --ignore-existing "${DAYS[@]}" "$RECORDINGS/$PROJECT/"
+echo "Saved ${#DAYS[@]} days, up to ${DAYS[-1]#*=}, in $RECORDINGS/$PROJECT"
+)
+```
+
+About a backup file:
+
+- **Passwords and keys** are left out on purpose: `runtime.env`, `first-login`, `private-feed` and `analyst-setup`. A restored copy gets new ones. `local.yaml` is in the file, so keep no secrets there.
+- **Move the file to another computer.** A backup on the same disk doesn't help when the disk fails. It holds private data, so never upload it to a public place.
+
+**Restore.** Make a new copy with [steps 1 to 4 of the install guide](launch.md#1-check-the-computer), and don't start it. Set `export BACKUP=FILE` and unpack the backup into the new copy. This also checks the databases, and whether every study in them can go on with this version.
+
+```bash
+# step: restore
+(
+BACKUP=${BACKUP:?Set BACKUP to the backup file first}
+set -euo pipefail
+BACKUP=$(realpath "$BACKUP")
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
+umask 077
+HAS=$(find data ! -type d -print -quit)
+if [ -n "$HAS" ]; then echo "This copy already has data. Use a new one."; exit 1; fi
+if [ -f "$BACKUP.sha256" ]; then (cd "$(dirname "$BACKUP")" && sha256sum -c "$(basename "$BACKUP").sha256"); fi
+if ! tar -tf "$BACKUP" data/state/kalshi_lab.sqlite3 > /dev/null; then echo "The main database is not in this file"; exit 1; fi
+tar --no-same-owner -xf "$BACKUP" data
+LINKS=$(find data ! -type d ! -type f -print -quit)
+if [ -n "$LINKS" ]; then echo "There are links in this backup. Don't start this copy."; exit 1; fi
+python3 check.py --databases data
+# The same version has the same rules. Another one must have them too.
+if [ "$(tar -xOf "$BACKUP" revision 2> /dev/null || true)" != "$(cat revision)" ]; then python3 check.py --fits "$PAPER_IMAGE"; fi
+echo "The data is in place"
+)
+```
+
+- **Recordings.** Copy the saved ones into the new copy before its start, such as `rsync -a /mnt/backup/raw/apex-paper-ab12cd34/ ~/paper-work/current/data/raw/`. Research plays every game again half an hour after it began, and a game without its recording counts as missed for good.
+- **Moving to another computer?** First copy the finished days, as above, while the old copy still records. Then stop it for good with `pc --profile analysts stop`, make the backup and restore it. Before you start the new copy, put all recordings into its `data/raw`, also the last two days straight from the old one. No game is recorded between the stop and the start.
+- **It says `STOP`?** Then don't start this copy. Make another one at the backup's own version. Before the step that gets the code, run `PAPER_VERSION=$(tar -xOf "$BACKUP" revision) && export PAPER_VERSION`. Is that one older than `000e71e`? Then set `PAPER_VERSION=000e71e49f56c3b1fe9d6a5f08fe7cb6d2c5056b`. It has the same rules.
+- **The old copy must be off for good** before the new one starts. Two copies of one ledger drift apart, and with AI analysts on, both would spend money.
+- **AI analysts stay off** until the owner has compared the costs with the provider. The new copy doesn't know what the old one spent after the backup, so its monthly limit would allow too much.
+
+Then go on with the Kalshi key and the start.
+
+**Moving a copy that someone started with `docker compose up` in a clone.** In that clone, run `docker compose down`, then `git rev-parse HEAD > var/revision`, then `tar -h -C var -cf ~/old-copy.tar data revision`. That file is the `BACKUP` for the block above. It includes the recordings.
+
+## Update
+
+| Installed with | Steps |
+|---|---|
+| The private copy's guide | [Update a copy](update.md) |
+| The server installer, in `/srv/kalshi-btc-lab` | [Update a server](../../deploy/proxmox-vm/README.md#update-a-server) |
+
+[What changed](update.md#what-changed) says what each version means for a copy that already runs.
+
+## Remove a copy
+
+Ask the owner first. This removes the programs and keeps every file:
+
+```bash
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
+pc --profile analysts down
+```
+
+The folder and the image named in `$PAPER_IMAGE` stay until someone deletes them. Never use a Docker command that cleans up the whole computer.
+
 ## The server helper
 
 The server's `kalshi-lab` command is [this file](../../deploy/proxmox-vm/kalshi-lab). It never builds, downloads or updates anything.
@@ -170,116 +347,3 @@ A password reset also makes new session secrets, so every signed-in browser has 
 4. Check the sign-in page, then stop `site` and `recipe-tests`.
 
 The recorder, the studies and every ledger stay as they are. Recipe tests keep their files. A test marks the games it missed as not counted when it starts again.
-
-## Routine checks and recovery
-
-When a new game appears late or a reader loses prices, start with [the per-round coverage checks](quote-coverage.md). Compare the two reader records, the scheduled opening, market selection and the first fresh book. Preserve the original timestamps, even if the price stream recovers later. If the briefing advances but the new round list is absent or stale, verify the discovery image, command, output directory and report mount first. The dashboard does not need direct access to the Comparisons database.
-
-From the recorded instance directory with its own `pc` function, inspect `pc --profile analysts ps -a`. An unconfigured analyst service can be absent. Inspect one worker privately with `pc logs --tail 80 discovery`. Do not publish logs, headers or full config output. For the specified project only, inspect service state, report age and disk space without displaying contents.
-
-```bash
-# step: status
-cd "$RUN"
-pc --profile analysts ps -a
-df -h "$RUN/data"
-du -sh "$RUN/data"/*
-python3 - <<'PY'
-from pathlib import Path
-import time
-for name in ("quiet/results.json", "quiet-comparisons/report/results.json",
-             "maker/report/results.json", "lab/report/status.json",
-             "discovery/report/brief.json", "discovery/report/rounds.json",
-             "favorites/report/forward.json", "favorites/report/history.json",
-             "analysts/worker/report/index.json"):
-    p = Path("data") / name
-    print(name, round(time.time() - p.stat().st_mtime, 1) if p.is_file() else "absent")
-PY
-```
-
-Ages are seconds. Compare them with the health thresholds above. Check measurements again after the next publication. During an ongoing study, record gaps, interventions and version changes in the log. Mark the interval around a collector outage for coverage review.
-
-| Symptom | Check first | Recovery |
-|---|---|---|
-| A container already exists, or the port is taken | Resolved project, container name, image and port | Choose a new project or unused loopback port. Leave unrelated instances running. |
-| Restart loop or no reports | File owners, mount targets, available space, container state, read-only errors | Correct only the new instance's ownership and mounts. Confirm exactly one writer per ledger. Preserve the original data. |
-| Login redirects repeatedly or writes return 403 | Cookie scheme, proxy count, current login, session and CSRF values | Use the right origin, sign in again and refresh. Check cookies shared by multiple ports on one host. |
-| Collector is healthy but nothing moves | Offline overlay, active market, source timestamps, sequence and fee evidence | Offline is expected in the tutorial. On a connected host check the authorized feed, network and local clock. Record gaps. |
-| Quiet or Comparisons is absent or old | Worker health, raw and state mounts, read permissions, lock holder | Restore the input path and the single owner. Wait for usable observations. Never enter invented fills. |
-| Discovery is waiting or yielding | `discovery/PAUSE`, both reader timestamps, storage, host load | Clear the cause. A reader outside −2 to +30 seconds of age delays work. At one-minute load ≥ 3.5 the worker yields. It also pauses at 1,790,000,000 bytes in `research.db` or below 2 GiB free. A replay over ten minutes can be excluded. |
-| Favorites restarts or never reports | Owner of `data/favorites` and its `report` folder, free space, one running copy, a message that the ledger was created under other rules | Correct the ownership of the new folder. Shared broker, fee, order book and reader code count as rules, so an unrelated release can cause this. Restore the previous image, or keep the old folder and point a new one at the new rules. Never delete or edit a ledger to make it start. |
-| Favorites history is waiting or yielding | `favorites/PAUSE`, host load ≥ 3.5, free space under 2 GiB, a game still settling or being sealed | Clear the cause. It pauses around every cutoff so the live test comes first. A game without a result, settlement time or complete recording is decided a day after it closed. An imported market never waits. |
-| Favorites counts many lost games | The reasons under **Which games are counted?** | Compare them with [quote coverage](quote-coverage.md). Missing BRTI, targets or books come from the recording. "Nothing proves that the order book feed was still running" means the updates stopped or skipped a number around the cutoff. A quiet market alone does not cause it. Never fill anything in. |
-| Fair test conflicts or waits | Current and pending IDs, rules hash, heartbeat, end and unresolved settlements | Refresh the test list. Let previous work reconcile. Use **Finish** for the active plan. Preserve inbox and ledger together. |
-| Analysts are on with no new briefing | Worker profile, master switch, report age, local schedule, key and allowance | Consult [analyst states](analysts.md). Resolve missing credit with the provider or turn those analysts off. Never retry an uncertain billed call by deleting an attempt. |
-| A result changed after restoring | Revision, image ID, input hashes, clock, overlays, incomplete journals | Stop the restored writer. Compare against the preserved snapshot and original versions. Keep divergences in the log. |
-
-An authorized operator can pause **Discovery only** by creating `$RUN/data/discovery/PAUSE` and resume by removing only their own marker. The marker leaves earlier results intact. It does not pause collection, Fair tests or existing analyst settings. In the same way `$RUN/data/favorites/PAUSE` pauses only the Favorites history replay. The live Favorites test keeps running. Stopping the `favorites` service stops both, and every cutoff it misses is recorded as a miss. **Pause all calls** in Settings controls the hosted analysts. Treat each action separately.
-
-## Backup and restore
-
-These steps apply to the independent directory from this handbook. The example **stops every service in that project** to get one consistent snapshot. For an active research host, schedule the interruption, check consumers and in-flight work, pause optional AI dispatch, wait for outstanding attempts and record the cutoff first. This interrupting procedure is unsuitable for an uncoordinated shared feed. Confirm enough space for both an archive and a restored copy. The example assumes ordinary folders without symlinks and trusted, instance-local override files.
-
-```bash
-# step: backup
-cd "$RUN"
-umask 077
-test "$(pwd -P)" = "$RUN"
-test "$KALSHI_DATA_ROOT" = "$RUN/data"
-test "$(realpath "$RUN/data")" = "$RUN/data"
-test -d "$RUN/data/state"
-test -z "$(find data -type l -print -quit)"
-pc --profile analysts stop --timeout 90
-test -z "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT")"
-BACKUP=$(mktemp -d "$RUN/backup-XXXXXXXX")
-tar -czf "$BACKUP/practice.tar.gz" data revision image-id own.yaml offline.yaml
-(cd "$BACKUP" && sha256sum practice.tar.gz > archive.sha256 && sha256sum -c archive.sha256)
-printf 'Keep privately %s\n' "$BACKUP"
-```
-
-The evidence bundle should also include protected copies of test outputs, manifests, hashes, registration notes, the source commit and recoverable image. Use `docker image save "$PAPER_IMAGE"` to a private archive if the exact build must be recoverable without a registry. A mutable base image or dependency index can change a later build. Keep the archive digest independently, copy the encrypted backup off the host, verify it there and follow the owner's retention policy. A checksum alone does not identify who created a file. Protect database archives as private data.
-
-The command intentionally excludes `runtime.env`, the setup directory, credentials, `rehearsal-login`, source clone and separate research imports. Arrange secure recovery or fresh issuance of any needed credentials separately. Preserve the port and feed mount definitions privately. Never upload any instance folder as documentation.
-
-Restore only a trusted archive into an **empty sibling of the original data directory**. The next block uses `BACKUP` from the prior step. In another shell, set it to the exact verified directory first. SQLite checks may recover journals in the copy, so run them there. Leave the source and archive untouched.
-
-```bash
-# step: restore
-cd "$RUN"
-(cd "$BACKUP" && sha256sum -c archive.sha256)
-RESTORE=$(mktemp -d "$RUN/restore-XXXXXXXX")
-tar --no-same-owner -xzf "$BACKUP/practice.tar.gz" -C "$RESTORE"
-cmp revision "$RESTORE/revision"
-cmp image-id "$RESTORE/image-id"
-python3 - "$RESTORE/data" <<'PY'
-import pathlib, sqlite3, sys
-from contextlib import closing
-root = pathlib.Path(sys.argv[1]).resolve(strict=True)
-assert (root / "state/kalshi_lab.sqlite3").is_file()
-count = 0
-for p in sorted(root.rglob("*")):
-    if p.is_file() and p.suffix in (".db", ".sqlite", ".sqlite3"):
-        with closing(sqlite3.connect(p.as_uri() + "?mode=rw", uri=True)) as db:
-            rows = db.execute("PRAGMA quick_check").fetchall()
-            if rows != [("ok",)]:
-                raise SystemExit("Database needs review: " + str(p.relative_to(root)))
-        count += 1
-print("SQLite files checked", count)
-PY
-```
-
-A database check verifies structure. Also compare the last study and Fair test IDs, frozen rules, coverage, last settled interval, report totals, control revision, reserved API costs and ledger history against the recorded cutoff. Verify the raw receipt partitions, export manifests and any external imports. Use the [offline replay command](interfaces.md#command-line) against the copy. A networkless rehearsal normally has no real market records to replay.
-
-### Start again safely
-
-- **Resume the original** after a successful backup with `pc up -d --no-build --wait --wait-timeout 180 collector quiet comparisons lab maker discovery favorites recipe-tests site`. Restore the optional worker separately only if it was intended to run and its current cost history is intact. Check freshness and newly sealed observations before using the interval.
-- **Exercise the restore** using another isolated workspace pinned to the archived source and image. Point its data root to the verified copy only. Use fresh, private owner access and the offline overlay. Retain that project's own names and paths. Leave analyst egress off. Do not run the tutorial's mutating smoke plan against restored history. Confirm the same records through read-only views. Stop the verifier before considering a cutover.
-- **Recover a failed host** by keeping the prior writer offline and preserving its files. Reconcile any events, reviews, orders, charges or outstanding reservations newer than the backup. A restored spending ledger can understate current usage and a stale worker may repeat requests. When reconciled, bind the verified data to one replacement project with its own approved credentials. Restore network access only for the intended collection and analyst services.
-- **Retire a temporary project** with `pc --profile analysts down` after recording evidence. This removes that project's containers and networks. It preserves bind-mounted data and local images. Verify by project label. Never prune the host to retire an instance.
-
-## Upgrade and rollback
-
-1. Record the full running revision, image IDs, manifest overrides, service status, current research version, active test and any analyst work in progress. Compare the proposed source with the running revision. Identify changes to schema, cost accounting, data collection and scientific protocol.
-2. Use a second clean directory, unique tags, the [verification suite](maintenance.md) and an offline restore rehearsal. Do not run two project names against one writable data root. Keep the original image and verified rollback snapshot. A change to documentation alone needs no container restart.
-3. Schedule a gap if a running process must change. Check any downstream dependency before interrupting the collector. Snapshot the original. Apply the exact tested image and reviewed manifests to the intended services. Do not force an irreversible migration as part of an image refresh.
-4. Check owner login, heartbeat, feed continuity, research version, balances and controls, then the next eligible complete round. A restart during a round can cause an exclusion. Do not splice that gap into a clean result. Keep evidence before and after the release.
-5. On failure, isolate the new writer. Restore the previous image and compatible manifests. Restore a verified data copy only if required and after preserving newer state. Reconcile attempts, credentials and any lost intervals. Document the failed revision and recovery. A different rules fingerprint may require a new study rather than pooling across releases.

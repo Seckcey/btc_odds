@@ -1,13 +1,13 @@
 # Verify and maintain Practice
 
-[Handbook](README.md) · [Isolated launch](launch.md) · [Data and recovery](operations.md)
+[Handbook](README.md) · [Run your own copy](launch.md) · [Data and recovery](operations.md)
 
 ## Which checks to run
 
 | Question | Evidence |
 |---|---|
-| Did I get the intended source and image? | Record the full Git commit, image ID, overlay files and service image identities using [launch steps 1–3](launch.md#1-take-a-clean-snapshot). A tag or branch name alone can move. |
-| Does a clean install work? | Complete the [disposable login and Fair test](launch.md#4-sign-in-and-prove-the-controls-work), reproduce the [fixture](launch.md#5-run-a-reproducible-first-experiment) and check the saved hashes. |
+| Did I get the intended source and image? | Record the full Git commit, image ID, overlay files and service image identities from the [install guide](launch.md#2-get-the-code). A tag or branch name alone can move. |
+| Does a clean install work? | Run the [offline rehearsal](rehearsal.md). It signs in, runs a [Fair test](rehearsal.md#2-prove-that-the-controls-work), reproduces the [fixture](rehearsal.md#3-run-a-first-experiment) and checks the saved hashes. |
 | Do the engines still behave as expected? | Run the Practice suite below, including the discovery, analyst, order, fee, account, API and recovery tests. |
 | Can the browser complete the task? | Use the signed-in synthetic fixtures and Chromium/WebKit checks below. Also inspect keyboard use, selected state, wrapping, zoom and narrow layouts. |
 | Can I recover my experiment? | Verify the [backup and restore](operations.md#backup-and-restore), snapshot replay and saved ledger identities before a release. |
@@ -16,11 +16,13 @@
 
 ## Full Practice suite
 
-Use the shell from the [launch guide](launch.md). The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` and both Compose manifests live outside the image. Mount them read-only to test setup and verify that the collector and research service see the intended folders. `apex_live` lives outside the image too. One test plays the same prices through Live's own reader and rules and through a recipe test, and it fails when Live is missing instead of skipping. Run the suite on a separate computer, never on the production server. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
+Use an [offline copy](rehearsal.md), never one that records. The [image](../../Dockerfile) contains Python 3.12, the locked packages, `src` and `tests`. The setup wizard under `deploy` and both Compose manifests live outside the image. Mount them read-only to test setup and verify that the collector and research service see the intended folders. `apex_live` lives outside the image too. One test plays the same prices through Live's own reader and rules and through a recipe test, and it fails when Live is missing instead of skipping. Run the suite on a separate computer, never on the production server. JavaScript arithmetic tests need Node on the container PATH. Before the command, set `NODEBIN` to the absolute path of a trusted Linux Node executable compatible with the image and CPU. The binary must be self-contained apart from libraries in the Python image. Verify its origin and version. A distro wrapper that needs a separate host `libnode` will fail. No dashboard, API key or live data is required.
 
 ```bash
 # step: suite
-cd "$RUN"
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-rehearsal}/current/shell.sh"
 test -x "$NODEBIN"
 # The launch export leaves out what only the tests need.
 git -C "$RUN/source" -c core.autocrlf=false archive "$(cat "$RUN/revision")" deploy apex_live | tar -x -C "$RUN/app"
@@ -35,9 +37,10 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=800m \
   -v "$RUN/app/compose.yaml:/app/compose.yaml:ro" \
   "$PAPER_IMAGE" python -m pytest -q -rs -p no:cacheprovider --disable-warnings tests \
   | tee "$RUN/practice-tests.log"
+)
 ```
 
-Compare the exit status and final summary. On the published Settings source at [4c036b9](https://github.com/Seckcey/btc_odds/commit/4c036b92f26005be3a37cf29a111bfad06d64090), the isolated Practice suite passed 667 tests. One full import was skipped because large historical archives are excluded from Git. The archive path is a separate qualification. The public repository is sufficient for the synthetic experiment. Do not create an empty file to defeat the skip. If a test fails, keep its exact name, revision, exit code and sanitized trace. Reproduce the single failure with the same environment before expanding the run.
+Compare the exit status and final summary with GitHub's own run of the same commit. At [26088f6](https://github.com/Seckcey/btc_odds/commit/26088f6), that run passed 1,696 tests and skipped 11, with Apex Live's own tests included. The full import is always skipped, because the large historical archives are not in Git. The archive path is a separate qualification. The public repository is sufficient for the synthetic experiment. Do not create an empty file to defeat the skip. If a test fails, keep its exact name, revision, exit code and sanitized trace. Reproduce the single failure with the same environment before expanding the run.
 
 ## Browser fixtures
 
@@ -46,11 +49,13 @@ Use a trusted, prebuilt Linux browser image with Node, the `playwright` module o
 - `analysts_preview.py` uses ports 8108 and 8109 for an authenticated owner and a sign-in-disabled demonstration. It supplies fake providers, briefings, Settings and rating cases.
 - `lab_preview.py` serves the lab, research and favorites scripts at 8107. The fee test has its own `maker_preview.py` on 8107. Use separate namespaces or run them one at a time.
 - `site_demo.py` runs the whole new site at 8110 with the real recipe tests, website and analyst worker on invented prices. Sign in as `tester` with `sample-only-password`. `site_browser.cjs` checks it. See [the Paper site](#check-the-paper-site).
-- Each fixture is removed by its own container ID. A failure should leave the earlier research instance unchanged. The Bash block uses `set -euo pipefail` from the launch instructions.
+- Each fixture is removed by its own container ID. A failure should leave the earlier research instance unchanged.
 
 ```bash
 # step: browser
-cd "$RUN"
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-rehearsal}/current/shell.sh"
 docker image inspect "$BROWSER_IMAGE" --format '{{.Id}}'
 preview_check() (
   set -euo pipefail
@@ -84,6 +89,7 @@ for fixture in analysts lab research favorites; do
   for engine in chromium webkit; do preview_check "$fixture" "$engine"; done
 done
 preview_check maker chromium
+)
 ```
 
 ### Check the Paper site
@@ -92,7 +98,9 @@ This opens every page in both browsers, sizes and looks. Then it does what a fir
 
 ```bash
 # step: site
-cd "$RUN"
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-rehearsal}/current/shell.sh"
 site_check() (
   set -euo pipefail
   local name="$PROJECT-qa-site" cid out
@@ -102,7 +110,7 @@ site_check() (
     "$PAPER_IMAGE" python -u tests/site_demo.py /tmp/demo)
   trap 'docker container rm -f "$cid" >/dev/null' EXIT
   for n in $(seq 1 120); do
-    docker logs "$cid" 2>&1 | grep -q 'Serving the Paper' && break
+    docker logs "$cid" 2>&1 | grep 'Serving the Paper' > /dev/null && break
     test "$n" -lt 120 || exit 1
     sleep 1
   done
@@ -119,11 +127,12 @@ site_check() (
   done
 )
 site_check
+)
 ```
 
 `site_load.py` checks the load. It plays a made-up game as big as a real busy one, about 605,000 price messages, at real speed. Compare the quote age and pauses with and without `recipe-tests`, `site` and visitors. Run it only on an isolated host.
 
-For a manual check, verify sign-in, Settings, pause/resume and an individual saved selection, stale-window behavior, the Research view, no disclosure before rating, a Fair test start/finish and Fee test layout. Exercise only disposable data. Record browser versions, viewport, unexpected console messages and observed failures separately. A mobile-width screenshot does not establish keyboard or screen-reader behavior.
+For a manual check, verify sign-in, Settings, pause/resume and an individual saved selection, stale-window behavior, the Research view, no disclosure before rating, a Fair test start/finish and the **Buy now or wait** page. Exercise only disposable data. Record browser versions, viewport, unexpected console messages and observed failures separately. A mobile-width screenshot does not establish keyboard or screen-reader behavior.
 
 ## Where to change or investigate behavior
 

@@ -1,8 +1,10 @@
-# Configuration, commands and HTTP reference
+# Settings, commands and API
 
-[Handbook](README.md) · [Launch](launch.md) · [Service and storage reference](operations.md)
+[Handbook](README.md) · [Run your own copy](launch.md) · [Running a copy](operations.md) · [Use it from a script](script.md)
 
 These contracts belong to Practice. Two programs answer browsers. **`site`** serves the five Paper pages. The **recorder** (`collector`) keeps the old pages until they are deleted. [What moved where](#the-paper-site) lists every address. The [CLI](../../src/kalshi_btc_lab/cli.py), [configuration parser](../../src/kalshi_btc_lab/config.py), [dashboard routes](../../src/kalshi_btc_lab/web.py) and [owner routes](../../src/kalshi_btc_lab/analysts/routes.py) are the authoritative interfaces at the checked-out revision.
+
+To read results or start a test from a script, use [the script page](script.md). This page is the full reference behind it.
 
 ## Three places for configuration
 
@@ -17,11 +19,11 @@ These contracts belong to Practice. Two programs answer browsers. **`site`** ser
 | `KALSHI_DATA_ROOT` | `./var/data` | Persistent bind root. Must be unique per instance. |
 | `KALSHI_RESEARCH_ROOT` | `./research` | Read-only historical package root. Use an empty directory for a new study. |
 | `KALSHI_ENV_FILE` | `./.env` | Optional collector environment file. An absent file does not satisfy sign-in requirements. |
-| `KALSHI_BIND_ADDR` | `127.0.0.1:14415` | Host address and port forwarded to container port 8000. Offline overlay removes the mapping. |
+| `KALSHI_BIND_ADDR` | `127.0.0.1:14415` | Host address and port of the recorder's old pages. |
 | `KALSHI_SITE_BIND_ADDR` | `127.0.0.1:14416` | Host address and port for the Paper site. |
 | `KALSHI_ANALYST_SETUP` | `/srv/kalshi-btc-lab/analyst-setup` | Private worker setup directory. Always override on an independent instance. |
 
-The launch guide also defines `RUN`, `PROJECT` and `PAPER_IMAGE` for its own shell functions. They are operator conventions. The application has no settings for changing market family or execution authority.
+A copy from the install guide sets all of these in its `shell.sh`, with `RUN`, `PROJECT` and `PAPER_IMAGE` for its own helper. No setting can change the market or make Paper trade.
 
 ### Collector process
 
@@ -52,7 +54,7 @@ The launch guide also defines `RUN`, `PROJECT` and `PAPER_IMAGE` for its own she
 | `DASHBOARD_SESSION_SECRET` | Required when signed in | At least 32 characters. The generator returns 64 hex characters. |
 | `COOKIE_SECURE` | `true` | Use true behind HTTPS. False only for isolated plain HTTP on loopback. |
 | `SESSION_TTL_SECONDS` | `43200` | Twelve-hour session lifetime by default, minimum 60 seconds |
-| `TRUSTED_PROXY_COUNT`, `TRUSTED_PROXY` | `0`, empty | Direct access ignores forwarded headers. For the supplied Caddy deployment use one trusted hop and `caddy`. |
+| `TRUSTED_PROXY_COUNT`, `TRUSTED_PROXY` | `0`, empty | Direct access ignores forwarded headers. For the server installer's Caddy use one trusted hop and `caddy`. For a proxy in front of a private copy, use [these values](operations.md#https-in-front-of-a-private-copy). |
 
 Boolean true values are `1`, `true`, `yes` and `on`, ignoring case. Empty values use defaults. Other nonempty strings parse as false, so spell security flags explicitly and verify the resulting access boundary. Do not print an expanded Compose manifest, process environment or credentials into a ticket.
 
@@ -77,15 +79,22 @@ Use Python 3.12 with [locked dependencies](../../requirements.lock.txt) and `PYT
 
 ```bash
 # step: friction
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=64m \
   -e AUTH_ENABLED=false "$PAPER_IMAGE" \
   python -m kalshi_btc_lab.cli friction-report --contracts 7 > "$RUN/friction.json"
+)
 ```
 
-This isolated command serves no pages. For a sealed copy created by the [restore procedure](operations.md#backup-and-restore), the following reads only the snapshot. A clean offline rehearsal has no observed markets. Test the execution math with [the synthetic study](first-study.md).
+This isolated command serves no pages. The next one replays recorded games. It needs a [backup](operations.md#backup-and-restore) with its recordings, unpacked into a folder of its own. Set `RESTORE` to that folder. An offline rehearsal has no recorded games. Test the execution math there with [the synthetic study](first-study.md).
 
 ```bash
 # step: ws-replay
+(
+set -euo pipefail
+source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
 test -f "$RESTORE/data/state/kalshi_lab.sqlite3"
 mkdir -p "$RUN/analysis"
 test ! -e "$RUN/analysis/replay.json"
@@ -93,6 +102,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
   -v "$RESTORE/data:/snapshot:ro" -v "$RUN/analysis:/output" "$PAPER_IMAGE" \
   python -m kalshi_btc_lab.cli ws-replay --data-dir /snapshot \
   --latency-ms 250 --depth-haircut 1.0 --eval-interval-ms 250 --output /output/replay.json
+)
 ```
 
 The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `recipe_tests.worker`, `feed_quality`, `favorites.worker` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
@@ -180,7 +190,7 @@ Treat amounts as decimal strings where provided. Preserve native precision throu
 
 ## Fair Test requests
 
-Use the owner session and its current `X-Practice-CSRF` header. The full login and logout exchange is in the [disposable smoke test](launch.md#4-sign-in-and-prove-the-controls-work). Never use that test on an instance with real research. It deliberately starts and finishes a plan.
+Use the owner session and its current `X-Practice-CSRF` header. [`paper.py`](script.md#everything-else-on-the-website) handles both: `paper.send("/api/practice/lab", plan)`. Only one Fair test can run at a time. The [rehearsal's check](rehearsal.md#2-prove-that-the-controls-work) starts and ends one, so never run that on a copy with real tests.
 
 `POST /api/practice/lab` takes nonempty `application/json` with a known length up to 4,096 bytes. Send exactly the fields below to request a test. Amounts are positive dollar **strings** with up to seven digits before the decimal point and two after it. Use JSON `null` for an uncapped round. The budget and individual cash amounts still apply.
 

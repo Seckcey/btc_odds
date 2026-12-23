@@ -1,6 +1,6 @@
 # The 37 accounts and what changes in each test
 
-[Handbook](README.md) · [Screen guide](dashboard.md) · [Run a comparison](research.md)
+[Handbook](README.md) · [Every page](dashboard.md) · [Recipe details](recipe-details.md) · [Run a comparison](research.md)
 
 The IDs below are the stable recipe **keys**, useful in Fair test plans and saved reports. The ledger also records a versioned experiment identifier. Preserve the key, version, cohort and observation window when comparing results. All balances and fills here are simulated.
 
@@ -74,7 +74,7 @@ These start together in `execution_v2.sqlite3`. Preserve the first version in `e
 | `exec_check` | $2,000, 100 contracts. Wait 1.25 seconds and recheck before the 250 ms immediate-or-cancel buy. |
 | `exec_5`, `exec_10`, `exec_25`, `exec_100` | $100 each, recheck first, then attempt 5, 10, 25 or 100 contracts |
 
-An immediate order gets one chance at the continuous book at arrival, subject to the limit. The broker cancels the remainder. Sales skip the account recheck. A silence may require waiting for delayed observations before trusting the standing book. A restart or gap can make the arrival unknowable. An uncertain order releases its reservation and that observation is excluded from reliable comparisons. See [execution details](../../README.md#would-these-orders-fill-in-time).
+An immediate order gets one chance at the continuous book at arrival, subject to the limit. The broker cancels the remainder. Sales skip the account recheck. A silence may require waiting for delayed observations before trusting the standing book. A restart or gap can make the arrival unknowable. An uncertain order releases its reservation and that observation is excluded from reliable comparisons. See [execution details](recipe-details.md#would-these-orders-fill-in-time).
 
 ## Why identical Fair test results can be correct
 
@@ -95,7 +95,7 @@ For **seven contracts at $0.92, multiplier 1**, gross cost is $6.44, raw taker f
 
 A shared slot's preflight requirement includes `net_buy_cost(limit, size) + $0.01 + $0.0001 × size`. In the example this is $6.4868. Earlier confirmed purchases count toward the round cap after a sale too. Reservations reduce available funds while an order is pending. Once the buy is known, actual debits determine the remaining cap. Unallocated cash stays idle. A slot cannot borrow from another slot. The desk serializes attempts and prevents opposite exposure after a confirmed buy. A solo copy has its own balance and no shared cap.
 
-## How the Fee test differs
+## How Buy now or wait works
 
 The [maker worker](../../src/kalshi_btc_lab/maker_worker.py) finds the first saved purchase attempt per recipe per round, including attempts that missed. It evaluates `settle` at seven contracts and `lower_settle` at three. Both can signal in one market. It starts at the first full eligible round and does not fund either side from a wallet.
 

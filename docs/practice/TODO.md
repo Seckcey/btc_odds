@@ -1,6 +1,6 @@
-# Apex Odds Practice to-do list
+# Apex Odds Paper to-do list
 
-[Practice handbook](README.md) · [Quote coverage](quote-coverage.md) · [Research methods](research.md)
+[Handbook](README.md) · [Quote coverage](quote-coverage.md) · [Research methods](research.md)
 
 ## Next development cycle
 
@@ -12,7 +12,7 @@ These are plans for Paper. Nothing on this list changes a running test or places
 - [ ] Delete the old pages from the recorder after the new site has run cleanly for a week
 - [ ] [Stop the recorder from re-reading every trade archive when it starts](#stop-the-archive-re-read-at-startup)
 
-The first two items are built and wait for a release. See [how to use every page](dashboard.md).
+The first two items have been live since December 22, 2026. See [how to use every page](dashboard.md).
 
 ## Record price and odds history
 
