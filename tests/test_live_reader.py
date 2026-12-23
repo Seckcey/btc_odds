@@ -121,7 +121,7 @@ def test_a_false_alarm_changes_no_price_in_live(live, caplog, state, name):
 
 
 @pytest.mark.parametrize("state,name", FALSE_ALARMS)
-def test_an_error_that_stays_still_withdraws_the_price(live, state, name):
+def test_a_lasting_error_withdraws_the_price_as_before(live, state, name):
     """The recorder needs 20 seconds. The price is back with its next full order book, but not what most recipes need to buy."""
     quotes = live.play(state, until=320, books=(1, 340))
     assert quotes[300] == {"gap": True}
@@ -129,7 +129,7 @@ def test_an_error_that_stays_still_withdraws_the_price(live, state, name):
     assert quotes[299]["entry"] and not any(q["entry"] or q["features"] for q in quotes[340:])
 
 
-def test_another_error_withdraws_the_price_at_once(live):
+def test_another_error_withdraws_the_price_at_once_as_before(live):
     quotes = live.play("no table", books=(1, 340))
     assert quotes[300] == {"gap": True} and live.asked_again == 0
     assert priced(quotes) == list(range(1, 300))

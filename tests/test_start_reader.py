@@ -190,8 +190,8 @@ def test_a_false_alarm_leaves_the_game_whole_in_a_recipe_test(stage, state, name
 
 
 @pytest.mark.parametrize("state,name,pauses", [(*alarm, 4) for alarm in FALSE_ALARMS] + [("no table", "SQLITE_ERROR", 0)])
-def test_a_problem_that_stays_still_costs_a_recipe_test_the_game(stage, state, name, pauses):
-    """It goes on by itself, as before. From this second to the end it looks at the recorder's data eight times."""
+def test_a_lasting_problem_costs_a_recipe_test_the_game_as_before(stage, state, name, pauses):
+    """The recipe test itself goes on. From this second to the end it looks at the recorder's data eight times."""
     stage.play(lambda: start("recipe-tests"), state, at=880, passes=False)
     assert (stage.pauses, stage.recipe_test()["issue"]) == (8 * pauses, "gap")
 
