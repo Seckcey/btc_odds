@@ -71,7 +71,7 @@ You can pause two background jobs without stopping anything else. Create the emp
 
 ## Change the password
 
-The username is `researcher` unless you changed it in `runtime.env`. In a terminal, this asks for a new password. Without one it makes a random password and saves it in `first-login`. Everyone signs in again afterwards. Was it cut off? Run it again.
+The username is `researcher` unless you changed it in `runtime.env`. In a terminal, this asks for a new password. Without one it makes a random password and saves it in `first-login`. The file with the old password is deleted, also an `owner-login` from an older copy. Everyone signs in again afterwards. Was it cut off? Run it again.
 
 ```bash
 # step: password
@@ -103,6 +103,7 @@ printf "DASHBOARD_PASSWORD_HASH='%s'\nDASHBOARD_SESSION_SECRET='%s'\n" "$HASH" "
 if [ "$SAVE" = yes ]; then printf '%s\n' "$NEW" > first-login.new; fi
 # The new password is ready. Only now does the old one go.
 mv runtime.env.new runtime.env
+rm -f owner-login  # Some older copies kept it there.
 if [ "$SAVE" = yes ]; then
   mv first-login.new first-login
   echo "The new password is in $RUN/first-login"

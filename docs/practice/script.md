@@ -2,7 +2,7 @@
 
 [Start page for AI agents](../../AGENTS.md) · [Every page](dashboard.md) · [Recipe keys](recipes.md) · [All settings and addresses](interfaces.md)
 
-This page is for an agent or a script on the computer where the copy runs. Reading results needs no sign-in. Starting and stopping a test goes through the website. For that, `paper.py` in the copy's folder signs in with the password from `first-login`.
+This page is for an agent or a script on the computer where the copy runs. Reading results needs no sign-in. Starting and stopping a test goes through the website. For that, `paper.py` in the copy's folder signs in with the password from `first-login`, or from `owner-login` on some older copies.
 
 A server made with the [installer](../../deploy/proxmox-vm/README.md) keeps the same reports in `/srv/kalshi-btc-lab/data`. It has no `paper.py`, so start tests there in the browser.
 

@@ -496,13 +496,13 @@ def sign_in():
     except OSError as error:
         raise SystemExit(f"The website at {SITE} does not answer. Run check.py. {error}")
     user = re.search(r"""^DASHBOARD_USERNAME=['"]?([^'"\n]+)""", (RUN / "runtime.env").read_text(), re.M).group(1)
-    saved = RUN / "first-login"
-    if saved.is_file():
-        return Paper(user, saved.read_text().strip())
+    for name in ("first-login", "owner-login"):  # Some older copies have the second one.
+        if (RUN / name).is_file():
+            return Paper(user, (RUN / name).read_text().strip())
     try:
         open("/dev/tty").close()
     except OSError:
-        raise SystemExit(f"There is no {saved}. The owner can run this in a terminal and type the password.")
+        raise SystemExit(f"There is no {RUN / 'first-login'}. The owner can run this in a terminal and type the password.")
     return Paper(user, getpass(f"Password for {user}: "))
 
 

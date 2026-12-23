@@ -1,0 +1,155 @@
+"""The parts of the guides that decide something about a copy. Other agents run these blocks exactly as they stand."""
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from urllib.error import HTTPError
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDES = ROOT / "docs/practice"
+pytestmark = pytest.mark.skipif(not (ROOT / "AGENTS.md").is_file() or not shutil.which("bash") or os.name == "nt",
+                                reason="Needs Bash and a full checkout, because the image has no guides")
+OLD = """services:
+  collector:
+    image: "{name}:c5f54f613d46"
+    container_name: "{name}-collector"
+    volumes:
+      - {mount}
+  quiet: {{image: "{name}:3197a0c000aa"}}
+"""
+
+
+def block(guide, step):
+    text = (GUIDES / f"{guide}.md").read_text(encoding="utf-8")
+    return re.search(rf"^# step: {step}\n(.*?)^```$", text, re.M | re.S).group(1)
+
+
+def between(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+
+
+def helper(name, mark):
+    """A file that the settings step writes into the copy."""
+    return re.search(rf"^cat > {re.escape(name)} <<'{mark}'\n(.*?)^{mark}$", block("launch", "settings"), re.M | re.S).group(1)
+
+
+def bash(script, folder, **more):
+    return subprocess.run(["bash", "-c", "set -euo pipefail\nstop() { echo \"$*\"; exit 1; }\n" + script],
+                          cwd=folder, text=True, capture_output=True, timeout=30, **more)
+
+
+@pytest.fixture(params=["apex-paper-Ab12Cd34", "a+b (new) [1]/apex-paper-Ab12Cd34"])
+def copy(tmp_path, request):
+    folder = tmp_path.resolve() / request.param
+    (folder / "next").mkdir(parents=True)
+    (folder / "next/own.yaml").write_text(helper("own.yaml", "EOF"))
+    (folder / "revision").write_text("c5f54f613d46\n")
+    return folder
+
+
+def own_lines(copy, mount, more=""):
+    """What step 2 of the update says about an own.yaml with this mount."""
+    (copy / "own.yaml").write_text(OLD.format(name=copy.name.lower(), mount=mount) + more)
+    check = between(block("update", "prepare"), "# The update replaces own.yaml.", "(  # Do the new files fit together")
+    return bash(f"PROJECT={copy.name.lower()}\n{check}", copy)
+
+
+@pytest.mark.parametrize("mount", ["./../private-feed/reader.pem:/run/market/reader.pem:ro", "{copy}/private-feed/reader.pem:/run/market/reader.pem:ro",
+                                   '"{copy}/private-feed/reader.pem:/run/market/reader.pem:ro"', "'{copy}/private-feed:/run/market:ro'"])
+def test_an_update_does_not_ask_about_the_key_folder_that_it_mounts_itself(copy, mount):
+    done = own_lines(copy, mount.format(copy=copy))
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("mount", ["/srv/keys/reader.pem:/run/market/reader.pem:ro", "{copy}-old/private-feed/reader.pem:/run/market/reader.pem:ro",
+                                   "{copy}/private-feed-old/reader.pem:/run/market/reader.pem:ro", "./../private-feed-old/reader.pem:/run/market/reader.pem:ro"])
+def test_an_update_still_asks_about_a_key_from_another_folder(copy, mount):
+    done = own_lines(copy, mount.format(copy=copy))
+    assert done.returncode == 1 and done.stdout.startswith("Lines 6 in own.yaml are your own")
+
+
+def test_an_update_still_asks_about_the_owners_other_settings(copy):
+    done = own_lines(copy, f"{copy}/private-feed/reader.pem:/run/market/reader.pem:ro", "networks:\n  my-network: {external: true}\n")
+    assert done.returncode == 1 and done.stdout.startswith("Lines 8 9 in own.yaml are your own")
+
+
+@pytest.mark.parametrize("mount", ["./../private-feed/reader.pem:/run/market/reader.pem:ro", '"{copy}/private-feed/reader.pem:/run/market/reader.pem:ro"'])
+def test_an_old_version_that_comes_back_sees_the_whole_key_folder(copy, mount):
+    (copy / "own.yaml").write_text(OLD.format(name="x", mount=mount.format(copy=copy)))
+    done = bash(between(block("update", "back"), "# An old version may see only the key file", "# With only 1 GB"), copy)
+    assert done.returncode == 0, done.stderr
+    assert (copy / "own.yaml").read_text() == OLD.format(name="x", mount="./../private-feed:/run/market:ro")
+
+
+@pytest.fixture
+def paper(tmp_path, monkeypatch):
+    """The copy's own paper.py, with a website that wants a sign-in and nobody at a keyboard."""
+    (tmp_path / "paper.py").write_text(helper("paper.py", "PY"))
+    (tmp_path / "site-port").write_text("14416\n")
+    (tmp_path / "runtime.env").write_text("DASHBOARD_USERNAME=researcher\n")
+    spec = importlib.util.spec_from_file_location("paper_of_a_copy", tmp_path / "paper.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class Locked:
+        def open(self, url, timeout):
+            raise HTTPError(url, 401, "Sign in", None, None)
+
+    def no_keyboard(path, *args):
+        assert path == "/dev/tty"
+        raise OSError
+
+    monkeypatch.setattr(module, "build_opener", lambda *handlers: Locked())
+    monkeypatch.setattr(module, "Paper", lambda user, password: (user, password))
+    monkeypatch.setattr(module, "open", no_keyboard, raising=False)
+    module.folder = tmp_path
+    return module
+
+
+@pytest.mark.parametrize("saved, used", [({"first-login": "new"}, "new"), ({"owner-login": "old"}, "old"), ({"first-login": "new", "owner-login": "old"}, "new")])
+def test_a_script_signs_in_with_the_saved_password(paper, saved, used):
+    for name, password in saved.items():
+        (paper.folder / name).write_text(password + "\n")
+    assert paper.sign_in() == ("researcher", used)
+
+
+def test_a_script_without_a_saved_password_says_what_to_do(paper):
+    with pytest.raises(SystemExit, match="There is no .*/first-login. The owner can run this in a terminal"):
+        paper.sign_in()
+
+
+@pytest.mark.parametrize("typed", [None, "a-new-long-password"])
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_new_password_leaves_no_file_with_the_old_one(tmp_path, typed, linked):
+    if not shutil.which("flock"):
+        pytest.skip("Needs flock")
+    parent = tmp_path / "paper-work"
+    copy = parent / "apex-paper-Ab12Cd34"
+    copy.mkdir(parents=True)
+    (parent / "current").symlink_to(copy)
+    for name, text in {"shell.sh": helper("shell.sh", "EOF"), "port": "14415\n", "site-port": "14416\n", "revision": "40526a2f4973\n",
+                       "runtime.env": "DASHBOARD_USERNAME=researcher\nDASHBOARD_PASSWORD_HASH='old'\nDASHBOARD_SESSION_SECRET='old'\n", "owner-login": "old\n"}.items():
+        (copy / name).write_text(text)
+    if linked:
+        (copy / "first-login").symlink_to("owner-login")
+    docker = '() { case "$*" in *hash-password*) echo "hash of $(cat)";; *generate-secret*) echo secret;; *"config --services"*) echo site;; esac; }'
+    env = {**os.environ, "PAPER_PARENT": str(parent), "BASH_FUNC_docker%%": docker}
+    script = "openssl() { echo a-random-password; }\n" + block("operations", "password")
+    if typed is None:
+        done = bash(script, tmp_path, env=env, stdin=subprocess.DEVNULL)
+        assert (done.returncode, done.stderr) == (0, "")
+    else:
+        import pty
+        ours, theirs = pty.openpty()
+        os.write(ours, typed.encode() + b"\n")
+        done = bash(script, tmp_path, env=env, stdin=theirs)
+        os.close(ours)
+        os.close(theirs)
+        assert done.returncode == 0, done.stderr
+    left = {p.name: p.read_text() for p in copy.glob("*-login*")}
+    assert left == ({} if typed else {"first-login": "a-random-password\n"}) and not (copy / "first-login").is_symlink()
+    assert f"DASHBOARD_PASSWORD_HASH='hash of {typed or 'a-random-password'}'" in (copy / "runtime.env").read_text()

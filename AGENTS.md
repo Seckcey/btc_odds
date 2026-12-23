@@ -62,7 +62,7 @@ For a new copy, you need only these things from them. Ask for all of them at onc
 
 1. **Paper only.** `apex_live/` is a separate app that trades real money. Don't start, copy or connect it unless the owner's task is Apex Live itself.
 2. **Don't run `docker compose up` in a clone of this repository.** It uses fixed names, which can replace another copy, and gives the recorder too little memory. The guides give each copy its own names, ports and folders.
-3. **Keep secrets out of sight.** Never print, paste or commit `runtime.env`, `first-login`, `private-feed/`, `analyst-setup/`, or the full output of `docker compose config` or `docker inspect`. Never ask for a key or password in a chat.
+3. **Keep secrets out of sight.** Never print, paste or commit `runtime.env`, `first-login`, `owner-login`, `private-feed/`, `analyst-setup/`, or the full output of `docker compose config` or `docker inspect`. Never ask for a key or password in a chat.
 4. **Leave the sign-in on and the ports private.** Both ports belong to `127.0.0.1`. For access from elsewhere, use SSH or an HTTPS proxy.
 5. **Leave the AI analysts off** unless the owner asks for them and pays for them.
 6. **One recorder for each data folder.** Every restart costs at least one game, so restart only for a reason.
