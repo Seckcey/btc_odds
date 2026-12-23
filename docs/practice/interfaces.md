@@ -105,7 +105,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
 )
 ```
 
-The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `quiet_worker`, `quiet_trial_worker`, `maker_worker`, `lab_worker`, `recipe_tests.worker`, `feed_quality`, `favorites.worker` and `analysts.worker`. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
+The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `start_reader quiet_worker`, `start_reader quiet_trial_worker`, `start_reader lab_worker`, `maker_worker`, `recipe_tests.worker`, `feed_quality`, `favorites.worker` and `analysts.worker`. [`start_reader`](../../src/kalshi_btc_lab/start_reader.py) runs the named worker unchanged and asks the recorder's database again when SQLite wrongly calls it read-only. Without it, these three end at that error. The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
 
 ## The Paper site
 

@@ -106,7 +106,7 @@ services:
 
   lab:
     image: kalshi-btc-lab:0.2.0
-    command: ["python", "-m", "kalshi_btc_lab.lab_worker"]
+    command: ["python", "-m", "kalshi_btc_lab.start_reader", "lab_worker"]
     network_mode: none
     restart: unless-stopped
     init: true
@@ -175,7 +175,7 @@ services:
 
   comparisons:
     image: kalshi-btc-lab:0.2.0
-    command: ["python", "-m", "kalshi_btc_lab.quiet_trial_worker"]
+    command: ["python", "-m", "kalshi_btc_lab.start_reader", "quiet_trial_worker"]
     network_mode: none
     restart: unless-stopped
     init: true
@@ -208,7 +208,7 @@ services:
 
   quiet:
     image: kalshi-btc-lab:0.2.0
-    command: ["python", "-m", "kalshi_btc_lab.quiet_worker"]
+    command: ["python", "-m", "kalshi_btc_lab.start_reader", "quiet_worker"]
     network_mode: none
     restart: unless-stopped
     init: true
