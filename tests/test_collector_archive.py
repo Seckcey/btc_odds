@@ -1581,6 +1581,27 @@ def test_a_real_difference_at_a_start_is_repaired_as_in_the_base_store(open_stor
     assert results[0] == results[1] and results[0][1]
 
 
+@pytest.mark.parametrize("kind", [OperationalStore, CollectorStore])
+def test_a_repair_sees_what_is_saved_while_it_runs(open_store, monkeypatch, kind):
+    """Only the comparison at its start sees one moment. A trade of an old game that is corrected while its archive is
+    read has a receipt again, and must not count twice."""
+    store = open_store(kind)
+    forget_archive(store)
+    finish_backfill(store)
+    archive(store, minutes=13 * 60)  # Late enough for the receipts to go too.
+    total, corrections = store.get_db_stats()["public_trades_total"], [corrected_trade]
+
+    def read(file, real=storage._stream_file_sha256):
+        while corrections:
+            corrections.pop()(store)
+        return real(file)
+
+    monkeypatch.setattr(storage, "_stream_file_sha256", read)
+    store.backfill_seen_trade_receipts_from_parquet(parquet_dir(store), now_override=CLOSE + timedelta(days=1))
+    assert corrections == [] and store._last_receipt_backfill_complete
+    assert store.get_db_stats()["public_trades_total"] == total
+
+
 def test_a_start_goes_on_with_a_repair_that_was_stopped(open_store, tmp_path, opened):
     """The base store saves its repair in parts. After a stop, a new trade saves a total that fits, which must not look like the end."""
     store = open_store(CollectorStore)
