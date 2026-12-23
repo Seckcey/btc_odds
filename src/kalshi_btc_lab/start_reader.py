@@ -8,6 +8,8 @@ moment later. The image's SQLite 3.46 gives up there, which ended the reader in 
 The readers' own files are rules of running studies, so this can't go in there. It changes no rule: a reader asks the same
 question about the same moment and gets its answer a little later. No study's code covers this file either. Ask the owner
 before a change to it reaches a running study.
+
+Apex Live's price reader opens the recorder's database through `retrying` too. There a change reaches real money.
 """
 from __future__ import annotations
 

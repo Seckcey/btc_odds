@@ -13,6 +13,7 @@ from kalshi_btc_lab.favorites.recipes import BEFORE_CLOSE, DEADLINE, YES_ABOVE
 from kalshi_btc_lab.favorites.source import choose, recent_ticks, strike_value
 from kalshi_btc_lab.quiet import Quotes
 from kalshi_btc_lab.quiet_worker import INPUT, Round, Tape, current_market, open_reader, publish
+from kalshi_btc_lab.start_reader import retrying
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 
 OUT = Path("/market")
@@ -190,7 +191,9 @@ def run():
     started = utc_now()
     feed = OUT / "quote.json"
     publish(feed, {"gap": True})
-    db = open_reader(INPUT)
+    # If the recorder saves just as this asks, SQLite can wrongly call the database read-only. Then ask again, for up to 0.1
+    # seconds. Letting go of the prices at once would leave Live without any until the recorder's next full order book.
+    db = retrying(open_reader)(INPUT)
     tape, current, refresh, summaries = Tape(), None, 0, 0
     while True:
         now = utc_now()
