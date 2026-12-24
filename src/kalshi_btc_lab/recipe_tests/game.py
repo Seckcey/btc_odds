@@ -10,11 +10,13 @@ import sqlite3
 
 from ..lab_plan import PERIOD
 from ..quiet_worker import TICKER, current_market, open_reader, publish
+from ..start_reader import retrying
 from ..time_utils import parse_utc, utc_iso
 
 LOG = logging.getLogger(__name__)
 SKEW = 4000  # The index clock and ours may differ by this many milliseconds.
 OVERLAP = 10_000  # Read a little further back each time, in case a price was saved late.
+open_reader = retrying(open_reader)  # What the pages show gets past SQLite's false alarm too. See start_reader.py.
 
 
 def recorder_file(root):

@@ -20,7 +20,8 @@ import pytest
 from kalshi_btc_lab import lab_worker, quiet_trial_worker, quiet_worker, start_reader
 from kalshi_btc_lab.discovery.source import screen
 from kalshi_btc_lab.lab_plan import ALL, atomic, freeze
-from kalshi_btc_lab.recipe_tests import plan as recipe_plan, worker as recipe_worker
+from kalshi_btc_lab.recipe_tests import compare as recipe_totals, plan as recipe_plan, worker as recipe_worker
+from kalshi_btc_lab.recipe_tests.game import Board
 from site_recorder import Bitcoin, Recorder
 
 ROOT = Path(__file__).parents[1]
@@ -194,6 +195,33 @@ def test_a_lasting_problem_costs_a_recipe_test_the_game_as_before(stage, state, 
     """The recipe test itself goes on. From this second to the end it looks at the recorder's data eight times."""
     stage.play(lambda: start("recipe-tests"), state, at=880, passes=False)
     assert (stage.pauses, stage.recipe_test()["issue"]) == (8 * pauses, "gap")
+
+
+@pytest.mark.parametrize("state,name", FALSE_ALARMS)
+def test_a_false_alarm_does_not_hide_the_price_to_beat_on_the_home_page(stage, caplog, state, name):
+    """The current game has its own look at the recorder's database, once a second beside the recipe tests."""
+    with closing(Board(stage.root, stage.tests)) as board:
+        for second in range(3):  # The first look opens the database too.
+            stage.second = second
+            stage.leave(state)
+            seen = board.look(stage.now())
+            assert (seen["recorder"]["ok"], seen["market"]["target"], stage.pauses) == (True, GAME.target, second + 1)
+        assert "unavailable" not in caplog.text
+        stage.passes = False
+        stage.leave(state)
+        assert not board.look(stage.now())["recorder"]["ok"]  # An error that stays is still shown.
+        stage.leave("whole")
+        assert board.look(stage.now())["recorder"]["ok"]
+
+
+@pytest.mark.parametrize("state,name", FALSE_ALARMS)
+def test_a_false_alarm_does_not_hold_up_the_comparison(stage, monkeypatch, state, name):
+    """Else its totals would come a minute later. It asks for the games first and for the first account's trades last."""
+    monkeypatch.setattr(recipe_totals, "clean_games", lambda _: set())
+    monkeypatch.setattr(recipe_totals, "_accounts", lambda _: stage.leave(state) or {})
+    stage.leave(state)
+    assert recipe_totals.compare(stage.root, stage.now())["original"]["trades"] == 0
+    assert stage.pauses == 2
 
 
 def test_without_the_start_module_the_reader_ends_and_the_game_is_lost(stage):

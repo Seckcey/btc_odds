@@ -7,9 +7,8 @@ import os
 import sqlite3
 
 from ..lab_plan import ALL, PERIOD, STRESS, boundary
-from ..quiet_worker import open_reader
 from ..time_utils import parse_utc, utc_iso
-from .game import original
+from .game import open_reader, original
 
 LEDGERS = ("quiet/practice", "trials/trials", "trials/execution_v2")
 WINDOWS = dict(day=96, week=672, all=None)
