@@ -45,7 +45,7 @@ def server(tmp_path):
     return call
 
 
-@pytest.mark.parametrize("name", ["site", "recipe-tests", "caddy"])
+@pytest.mark.parametrize("name", ["site", "recipe-tests", "price-history", "caddy"])
 @pytest.mark.parametrize("action", ["start", "restart"])
 def test_safe_services_start_alone_from_the_image_they_have(server, action, name):
     done, asked = server(action, name)
@@ -252,21 +252,30 @@ def service(name, which):
 
 @pytest.mark.parametrize("name", MANIFESTS)
 def test_the_new_services_reach_only_what_they_need(name):
-    site, tests = service(name, "site"), service(name, "recipe-tests")
-    for text in (site, tests):
+    site, tests, history = (service(name, which) for which in ("site", "recipe-tests", "price-history"))
+    for text in (site, tests, history):
         for line in ("read_only: true", "cap_drop: [ALL]", "security_opt: [no-new-privileges:true]", 'user: "1000:1000"', "cpu_shares: 128", "restart: unless-stopped"):
             assert line in text
         assert "keys" not in text and "depends_on" not in text and "container_name" not in text
     writes = lambda text: [target for _, target in re.findall(r"^      - (\S+?):(/\S+)$", text, re.M) if not target.endswith(":ro")]
     assert writes(site) == ["/data/site", "/data/recipe-tests/inbox", "/data/lab-inbox", "/data/analysts-control"]
     assert writes(tests) == ["/recipe-tests"]
+    assert writes(history) == ["/price-history"]
+    assert "/price-history/report:/data/price-history:ro\n" in site
     assert not re.search(r"/state|/raw|/quiet:", site)
-    assert "network_mode: none" in tests and "env_file" not in tests and "ports:" not in tests
+    for text in (tests, history):
+        assert "network_mode: none" in text and not any(word in text for word in ("env_file", "environment:", "ports:", "networks:", "secrets"))
+    assert 'command: ["python", "-m", "kalshi_btc_lab.price_history.worker"]' in history and "'/price-history/report/status.json').st_mtime < 120" in history
     images = re.findall(r"^    image: (\S+)$", (ROOT / name).read_text(encoding="utf-8"), re.M)
     if name == "compose.yaml":  # A local copy builds once and every service shares that image.
         assert len(set(images)) == 1
     else:  # On the server each new service moves by itself.
-        assert images.count("kalshi-btc-lab:site-1") == images.count("kalshi-btc-lab:recipe-tests-1") == 1
+        own = ["site-1", "recipe-tests-1", "price-history-1"]
+        assert [images.count(f"kalshi-btc-lab:{tag}") for tag in own] == [1, 1, 1]
+        # The installer and the update give each of them its image. Without it, that program would not start.
+        assert f"for name in {' '.join(own)}; do" in BOOTSTRAP.read_text(encoding="utf-8")
+        guide = (ROOT / "deploy/proxmox-vm/README.md").read_text(encoding="utf-8")
+        assert f"for name in 0.2.0 {' '.join(own)}; do docker tag" in guide and f"for name in 0.2.0 {' '.join(own)} analysts-1; do" in guide
 
 
 def test_caddy_points_at_the_site():

@@ -38,13 +38,13 @@ EOF
 pc config -q
 pc up -d --no-build --wait --wait-timeout 300
 pc ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
-test "$(pc ps -q | wc -l)" -eq 9
+test "$(pc ps -q | wc -l)" -eq "$(pc config --services | wc -l)"
 for id in $(pc ps -q); do
   test "$(docker inspect -f '{{.Image}}' "$id")" = "$(cat image-id)"
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" = none
   test "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = healthy
 done
-echo "Nine healthy services, no network, no open ports"
+echo "$(pc ps -q | wc -l) healthy services, no network, no open ports"
 )
 ```
 

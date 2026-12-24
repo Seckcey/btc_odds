@@ -216,7 +216,7 @@ echo "Website port $(cat site-port)"
 )
 ```
 
-Expect nine services, all `healthy`. A busy computer can need longer. The block then tells you to run [the start step](launch.md#6-start). That is no reason to go back.
+Expect ten services, all `healthy`. `price-history` is new after `8c73ded`. A busy computer can need longer. The block then tells you to run [the start step](launch.md#6-start). That is no reason to go back.
 
 **The pages may have moved.** In versions before `000e71e`, the recorder showed the pages on the port in the `port` file. Now the website has its own port, in the `site-port` file. Point the tunnel, bookmark or proxy at that one. The username and password are the same, and everyone signs in once more.
 
@@ -302,6 +302,8 @@ Then do step 4 again. The recorder keeps its new memory limit. Any other problem
 
 Does the old version have no `site` program? Then its pages are back on the port in the `port` file, and there is no `paper.py`. So the owner looks at them in a browser. It also has no recipe tests, so any that you started meanwhile stand still.
 
+Does it have no `price-history`? Then that program is gone, and what it saved stays in `data/price-history`. The next update goes on from there and catches up from the recordings.
+
 **Only if a database does not open** on the old version either, and only after the owner agrees, put back the data from just before the switch. Everything recorded since then stays in a folder of its own, but the copy no longer uses it.
 
 ```bash
@@ -373,3 +375,4 @@ All of these keep running studies going. "Version" is the start of the commit in
 | After `749a0ad` | Dec 23 | `recipe-tests` asks again too after this error, as Apex Live now does. | A game that such an error would have spoiled counts in running recipe tests from then on. `recipe-tests` also needs the Compose file and the image of the same version. On a server it has an image of its own, `recipe-tests-1`. Both update guides switch everything together. If you release one part at a time, switch that image first and the Compose file after it. |
 | After `8fb62e7` | Dec 23 | The recorder pauses for less time while it archives a finished game. A restart reads every old archive again only if something is missing or does not add up. | Should mean more clean games. While the recorder runs its fair-value strategy, which needs a Kalshi key, the replay and walk-forward reports no longer refresh by themselves. [Two commands](interfaces.md#command-line) still make them. |
 | After `01fbb43` | Dec 23 | The home page no longer loses the price to beat for a second when SQLite wrongly calls the recorder's database read-only. It asks again too, and so does **Compare**. | Only what these pages show. It can wait for your next update. |
+| After `8c73ded` | Dec 24 | [Price history](price-history.md): the prices, odds and distance from the target of every game, in 30-second steps, for your own studies | One more program, `price-history`, and one more folder, `data/price-history`. The settings step makes the folder. It also works through the recordings that you already have, when the computer has time. It only reads what the recorder saved. On a server it has an image of its own, `price-history-1`, and [can be added](../../deploy/proxmox-vm/README.md#add-price-history) without restarting anything else. |

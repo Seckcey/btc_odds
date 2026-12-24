@@ -21,6 +21,7 @@ Then open one guide and follow it from top to bottom. You don't need to read the
 | A new Ubuntu server with its own web address | [The server installer](deploy/proxmox-vm/README.md) |
 | To know what the pages and numbers mean | [Every page](docs/practice/dashboard.md) |
 | You to test a recipe or read results | [From a script](docs/practice/script.md) |
+| Prices and odds of past games, for a study of their own | [Price history](docs/practice/price-history.md) |
 | A careful experiment | [Research workflow](docs/practice/research.md) |
 | AI analysts that comment on the results | [Analysts](docs/practice/analysts.md). They cost real money. |
 | A change to the code | [If you change the code](#if-you-change-the-code) |

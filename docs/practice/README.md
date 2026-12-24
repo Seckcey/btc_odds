@@ -17,6 +17,7 @@ Paper records what the market showed and works out what a rule could have done. 
 | **Use** | |
 | Learn the five pages and the words on them | [Every page](dashboard.md) |
 | Test my own recipe | [Test a recipe](dashboard.md#test-a-recipe--testsnew), or [from a script](script.md) |
+| Get the prices and odds of past games for my own study | [Price history](price-history.md) |
 | Look up a recipe | [The 37 recipe keys](recipes.md) and [recipe details](recipe-details.md) |
 | Find out why a game was not counted | [Check a gap between games](quote-coverage.md) |
 | Turn AI analysts on or off | [Analysts](analysts.md) |
@@ -53,6 +54,7 @@ Give the agent the repository and one of these. Both are complete as they are.
 | The 37 practice accounts, and Buy now or wait | With the next full game | Clean prices. Blank at first is normal. |
 | Five-minute favorites | With the next full game | Nothing to set up |
 | Automatic research | With the copy | Many clean games, so an answer can take weeks. No AI account. |
+| Price history | With the copy | Finished recordings. It also reads the ones from before. |
 | Recipe tests | When you start one | A recipe, money and a size. Up to three at once. |
 | Fair test | When you start one | One at a time |
 | AI analysts | Only after you set them up and switch them on | Your own provider keys, a budget and real money |

@@ -85,6 +85,18 @@ def test_an_old_version_that_comes_back_sees_the_whole_key_folder(copy, mount):
     assert (copy / "own.yaml").read_text() == OLD.format(name="x", mount="./../private-feed:/run/market:ro")
 
 
+@pytest.mark.parametrize("version, named", [("  recipe-tests:\n  price-history:\n", True), ("  recipe-tests:\n", False)])
+def test_a_copy_names_price_history_only_if_its_version_has_it(tmp_path, version, named):
+    """A backup of an older version gets the newest settings step. A service without a command would try to start a second recorder."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/compose.yaml").write_text("services:\n" + version)
+    done = bash(between(block("launch", "settings"), "cat > own.yaml", "cat > check.py"), tmp_path)
+    assert done.returncode == 0, done.stderr
+    own = helper("own.yaml", "EOF")
+    line = "  price-history: *program\n"
+    assert own.count(line) == 1 and (tmp_path / "own.yaml").read_text() == (own if named else own.replace(line, ""))
+
+
 @pytest.fixture
 def paper(tmp_path, monkeypatch):
     """The copy's own paper.py, with a website that wants a sign-in and nobody at a keyboard."""

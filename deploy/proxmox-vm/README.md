@@ -181,7 +181,7 @@ cp ../caddy/Caddyfile /usr/local/bin/kalshi-lab ../previous.new/
 docker ps -q --filter label=com.docker.compose.project=kalshi-btc-lab-public | xargs -r docker inspect -f '{{.Config.Image}} {{.Image}}' |
   sed -n '/^kalshi-btc-lab:/p' | sort -u > ../previous.new/images
 [ -z "$(cut -d' ' -f1 ../previous.new/images | uniq -d)" ] || stop "Programs with one image name run different builds. Ask the owner first."
-for name in 0.2.0 site-1 recipe-tests-1 analysts-1; do  # A program that is off now keeps its version too.
+for name in 0.2.0 site-1 recipe-tests-1 price-history-1 analysts-1; do  # A program that is off now keeps its version too.
   id=$(docker image inspect -f '{{.Id}}' "kalshi-btc-lab:$name" 2> /dev/null || true)
   if [ -n "$id" ] && ! grep -q "^kalshi-btc-lab:$name " ../previous.new/images; then echo "kalshi-btc-lab:$name $id" >> ../previous.new/images; fi
 done
@@ -196,10 +196,10 @@ FILE="../backup-$(date -u +%Y%m%d-%H%M%S).tar"
 $SUDO tar -h --exclude=data/raw -C .. -cf "$FILE.part" data -C previous revision
 $SUDO mv "$FILE.part" "$FILE"
 git merge --quiet --no-stat --ff-only "$(cat ../next-version)"
-for name in 0.2.0 site-1 recipe-tests-1; do docker tag kalshi-btc-lab:next "kalshi-btc-lab:$name"; done
+for name in 0.2.0 site-1 recipe-tests-1 price-history-1; do docker tag kalshi-btc-lab:next "kalshi-btc-lab:$name"; done
 if docker image inspect kalshi-btc-lab:analysts-1 > /dev/null 2>&1; then docker tag kalshi-btc-lab:next kalshi-btc-lab:analysts-1; fi
 # Folders that an older installer left out. Docker then made some of them as root, and Research could not start.
-$SUDO install -d -o 1000 -g 1000 -m 700 ../data/{discovery,favorites,recipe-tests,analysts/worker}{,/report} \
+$SUDO install -d -o 1000 -g 1000 -m 700 ../data/{discovery,favorites,recipe-tests,price-history,analysts/worker}{,/report} \
   ../data/{analysts,analysts/control,recipe-tests/inbox,site}
 if [ ! -f ../secrets/site.env ]; then
   # The website gets the same sign-in, its own session secret and no Kalshi key.
@@ -447,3 +447,58 @@ This adds two services beside a running recorder. It restarts nothing that Live 
 8. Check sign-in, fresh prices, and that every other container still has its old start time.
 
 To undo it, see [going back to the old pages](../../docs/practice/operations.md#going-back-to-the-old-pages).
+
+### Add price history
+
+This adds one program without a network, `price-history`, beside a running recorder. [What it saves](../../docs/practice/price-history.md). It reads finished recordings and writes only in its own folder. The recorder, Live and every study keep running, and no rule, key, port or setting changes.
+
+1. Take the release lock and check that CI passed. Write down what runs now:
+   ```bash
+   docker ps -q | xargs docker inspect -f '{{.Name}} {{.Image}} {{.State.StartedAt}}' | sort > ~/before-price-history
+   ```
+2. Build the merged commit on another machine, and copy the file to the server. Don't move any existing tag.
+   ```bash
+   docker build -t kalshi-btc-lab:price-history-1 .
+   docker save kalshi-btc-lab:price-history-1 | gzip > price-history-1.tar.gz
+   ```
+3. On the server, early in a game, load the image. Make the folders **before** anything uses them. Otherwise Docker makes them as root, and the program cannot write.
+   ```bash
+   docker load -i price-history-1.tar.gz
+   sudo install -d -o 1000 -g 1000 -m 700 /srv/kalshi-btc-lab/data/price-history{,/report}
+   ```
+4. Look at what the new version changes in the shared file. The first command must print nothing. Keep the commit that the second one prints, for the way back.
+   ```bash
+   cd /srv/kalshi-btc-lab/app
+   git status --porcelain
+   git rev-parse HEAD
+   git fetch origin
+   git diff HEAD <full reviewed commit> -- deploy/proxmox-vm/compose.public.yaml
+   ```
+   Only the new program and one new line under `site` may show. If there is more, stop and release that part first, because every later restart uses this file. Then take the new version and its helper. This restarts nothing.
+   ```bash
+   git merge --ff-only <full reviewed commit>
+   sudo install -m 755 deploy/proxmox-vm/kalshi-lab /usr/local/bin/kalshi-lab
+   ```
+5. Early in a game, start only this program:
+   ```bash
+   kalshi-lab start price-history
+   ```
+6. Check it after two minutes. The first line must say `healthy none`. The second command must show one new line and nothing else, so every other program still has its old image and start time. In the last one, `at` is recent and `saved` grows.
+   ```bash
+   docker inspect -f '{{.State.Health.Status}} {{.HostConfig.NetworkMode}}' kalshi-btc-lab-public-price-history-1
+   docker ps -q | xargs docker inspect -f '{{.Name}} {{.Image}} {{.State.StartedAt}}' | sort | diff ~/before-price-history -
+   sudo cat /srv/kalshi-btc-lab/data/price-history/report/status.json
+   ```
+   About five minutes after the next game ends, this prints that game:
+   ```bash
+   docker exec kalshi-btc-lab-public-price-history-1 python -m kalshi_btc_lab.price_history.show
+   ```
+   Watch four games. Stop the program if the load stays at 3.0 for five minutes, or if two games in a row have far more late quotes than usual.
+7. Optional: the line **Price history** under **Settings** needs the new website too. This restarts only the website.
+   ```bash
+   docker tag kalshi-btc-lab:site-1 kalshi-btc-lab:site-1-before
+   docker tag kalshi-btc-lab:price-history-1 kalshi-btc-lab:site-1
+   kalshi-lab restart site
+   ```
+
+**The way back.** `kalshi-lab stop price-history` is enough. No other program needs it. **Keep `data/price-history`.** The program goes on from there when you start it again. If you did step 7, run `docker tag kalshi-btc-lab:site-1-before kalshi-btc-lab:site-1` and `kalshi-lab restart site`. To take the files back too, first run `docker rm kalshi-btc-lab-public-price-history-1`, then `git checkout -B main <the commit from step 4>` in the `app` folder, and install its `kalshi-lab` again as in step 4.

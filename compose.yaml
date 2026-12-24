@@ -270,6 +270,7 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/favorites/report:/data/favorites:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker/report:/data/analysts:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/price-history/report:/data/price-history:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/data/analysts-control
     read_only: true
     tmpfs:
@@ -318,6 +319,41 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/recipe-tests/report/status.json').st_mtime < 45"]
       interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # The prices and odds of every game in 30-second steps, made from finished recordings. Reads the recorder's files and never writes to them.
+  price-history:
+    image: kalshi-btc-lab:0.1.0
+    command: ["python", "-m", "kalshi_btc_lab.price_history.worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/raw:/input/raw:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/state:/input/state:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet:/input/quiet:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/quiet-comparisons:/input/trials:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/price-history:/price-history
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 0.50
+    cpu_shares: 128
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/price-history/report/status.json').st_mtime < 120"]
+      interval: 30s
       timeout: 5s
       retries: 3
       start_period: 30s

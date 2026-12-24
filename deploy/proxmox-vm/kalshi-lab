@@ -72,12 +72,12 @@ check_services() {
   local action="$1"
   shift
   if [ "$#" -eq 0 ]; then
-    fail "Name what to ${action}: site, recipe-tests, analysts, caddy or collector."
+    fail "Name what to ${action}: site, recipe-tests, price-history, analysts, caddy or collector."
   fi
   local name
   for name in "$@"; do
     case "${name}" in
-      site|recipe-tests|caddy) ;;
+      site|recipe-tests|price-history|caddy) ;;
       analysts)
         if [ "${action}" != "stop" ]; then
           check_analysts_image
@@ -314,7 +314,7 @@ usage() {
 Usage: kalshi-lab <command>
   status                    Show the containers and disk use
   logs <service>            Follow one service's log
-  start <service>...        Start site, recipe-tests, analysts or caddy
+  start <service>...        Start site, recipe-tests, price-history, analysts or caddy
   stop <service>...         Stop them
   restart <service>...      Start them again from their own image
   reset-password            Change the dashboard sign-in and restart only the website
@@ -348,7 +348,7 @@ case "${cmd}" in
   status)
     compose ps
     echo ""
-    du -sh "${DATA_DIR}/raw" "${DATA_DIR}/state" "${DATA_DIR}/parquet" "${DATA_DIR}/recipe-tests" 2>/dev/null || true
+    du -sh "${DATA_DIR}/raw" "${DATA_DIR}/state" "${DATA_DIR}/parquet" "${DATA_DIR}/recipe-tests" "${DATA_DIR}/price-history" 2>/dev/null || true
     ;;
   logs)
     if [ "$#" -eq 0 ]; then

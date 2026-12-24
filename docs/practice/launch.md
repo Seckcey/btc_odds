@@ -107,7 +107,7 @@ PROJECT=$(basename "$RUN" | tr '[:upper:]' '[:lower:]')
 grep -q '^  recipe-tests:' app/compose.yaml || { echo "This version is too old for these steps. They need 000e71e or a newer one."; exit 1; }
 
 mkdir -p data/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox}
-mkdir -p data/{discovery/report,favorites/report,analysts/control,analysts/worker/report,recipe-tests/report,recipe-tests/inbox,site}
+mkdir -p data/{discovery/report,favorites/report,analysts/control,analysts/worker/report,recipe-tests/report,recipe-tests/inbox,price-history/report,site}
 mkdir -p research analyst-setup private-feed
 touch runtime.env
 
@@ -173,9 +173,12 @@ services:
   discovery: *program
   favorites: *program
   recipe-tests: *program
+  price-history: *program
   site: *program
   analysts: *program
 EOF
+# An older version, such as the one of a backup, has no price history. Naming it anyway would add a broken program.
+grep -q '^  price-history:' app/compose.yaml || sed -i '/^  price-history:/d' own.yaml
 
 cat > check.py <<'PY'
 """Does this copy work, and does it record? It only reads. Run it with: python3 check.py"""
@@ -523,7 +526,7 @@ echo "Website port $(cat site-port)"
 )
 ```
 
-Expect nine services: `collector comparisons discovery favorites lab maker quiet recipe-tests site`. The `collector` is the recorder.
+Expect ten services: `collector comparisons discovery favorites lab maker price-history quiet recipe-tests site`. The `collector` is the recorder. Versions up to `8c73ded` have nine, without `price-history`.
 
 ### 4. Build it and make the sign-in
 
@@ -651,7 +654,7 @@ pc ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
 )
 ```
 
-Expect nine lines that say `healthy`. The ports must start with `127.0.0.1`, which means that only this computer can reach them. The copy starts again by itself after a reboot.
+Expect a line that says `healthy` for each of the ten services. The ports must start with `127.0.0.1`, which means that only this computer can reach them. The copy starts again by itself after a reboot.
 
 Does it stop with `is unhealthy`? Most often the computer was just too busy. Wait two minutes and run the block again. It starts only what is missing. If the same program fails again, [read its messages](operations.md#routine-checks-and-recovery).
 
@@ -722,6 +725,7 @@ To open the pages from anywhere, put an HTTPS proxy in front of the site port. N
 | Next quarter hour | The 57 practice accounts can start to buy. Most games end with no purchase, because the recipes are picky. |
 | 5 minutes before that game closes | Five-minute favorites makes its first decision. |
 | About 3 minutes after it closes | **Games** says whether it was clean. |
+| Up to about 5 minutes after it closes | Its prices and odds are in the [price history](price-history.md). |
 | First day | **Compare** stays thin. Trades are rare. |
 | First weeks | **Research** needs many clean games before it can say anything. "No advantage" is a normal answer. |
 
