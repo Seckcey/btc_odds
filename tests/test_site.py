@@ -105,7 +105,8 @@ def test_every_page_works_with_nothing_at_all_and_says_so(empty):
 def test_an_unreadable_file_is_missing_not_a_crash(empty):
     client, folder = empty
     for name in ("recipe-tests/report/status.json", "recipe-tests/report/game.json", "recipe-tests/report/compare.json", "lab/status.json", "favorites/forward.json",
-                 "maker/results.json", "discovery/brief.json", "discovery/rounds.json", "analysts/index.json", "recipe-tests/report/accounts.json", "lab-inbox/plan.json"):
+                 "maker/results.json", "discovery/brief.json", "discovery/rounds.json", "analysts/index.json", "recipe-tests/report/accounts.json", "lab-inbox/plan.json",
+                 "price-history/status.json"):
         for broken in ("{", "[]", "null", "{}"):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(broken)
@@ -450,6 +451,22 @@ def test_a_wallet_that_cannot_be_opened_says_so(empty):
         page = client.get(address).get_data(as_text=True)
         assert "saved wallet can&#39;t be opened" in page and ">None<" not in page, address
     assert "1 saved test can&#39;t be opened" in client.get("/settings").get_data(as_text=True)
+
+
+@pytest.mark.parametrize("age,more,mark,says", [
+    (None, {}, "Unknown", "It is not installed here, or it has not reported yet."),
+    (0, dict(state="Up to date.", saved=1204, waiting=0), "OK", "Up to date. 1,204 games done, none waiting."),
+    (100, dict(state="Paused, because less than 2 GB is free", saved=1, waiting=1350), "OK", "Paused, because less than 2 GB is free. 1 game done, 1,350 still waiting."),
+    (0, dict(state=None, saved="many"), "OK", "Working."),
+    (125, dict(state="Up to date", saved=5, waiting=0), "Problem", "Stopped reporting 2 minutes ago. Saved games stay.")])
+def test_settings_say_how_far_price_history_is(empty, age, more, mark, says):
+    client, folder = empty
+    if age is not None:
+        (folder / "price-history").mkdir()
+        atomic(folder / "price-history/status.json", dict(more, at=utc_iso(utc_now() - timedelta(seconds=age))))
+    page = client.get("/settings").get_data(as_text=True)
+    shown = re.search(r'<b>Price history</b><span class="\w+">(\w+)</span><p>([^<]+)</p>', page).groups()
+    assert shown == (mark, says)
 
 
 def test_a_test_that_cannot_open_can_still_be_stopped(empty):

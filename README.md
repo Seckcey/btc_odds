@@ -47,6 +47,7 @@ Everything keeps running with the browser closed. Most games end with no purchas
 
 - [Run the tests and find the code](docs/practice/maintenance.md)
 - [Use a copy from a script](docs/practice/script.md), and [all settings, commands and addresses](docs/practice/interfaces.md)
+- [Price history](docs/practice/price-history.md): prices, odds and the distance from the target of every recorded game, in 30-second steps
 - [Recipe details](docs/practice/recipe-details.md): order timing, fees, fills and the limits of each comparison
 - [How to run a careful experiment](docs/practice/research.md) and [the full research protocol](PAPER_RESEARCH.md)
 - [To-do list](docs/practice/TODO.md)

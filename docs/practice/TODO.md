@@ -8,15 +8,16 @@ These are plans for Paper. Nothing on this list changes a running test or places
 
 - [x] [Test one recipe with the same controls as a Live slot](dashboard.md#test-a-recipe--testsnew)
 - [x] [Have Opus 5.6 walk through every page and simplify the tabs](page-review.md)
-- [ ] [Save ticket prices, odds and the distance from the target](#record-price-and-odds-history). Next, as its own release
+- [x] Save ticket prices, odds and the distance from the target. Built as [price history](price-history.md)
+- [ ] [Check the price history on real recordings](#record-price-and-odds-history) before a study uses it: coverage, storage growth and speed
 - [ ] Delete the old pages from the recorder after the new site has run cleanly for a week
-- [x] Shorten the pauses in live prices while the recorder archives a finished game, and stop it from re-reading every trade archive when it starts. Built. It takes effect at the next recorder restart
+- [x] Shorten the pauses in live prices while the recorder archives a finished game, and stop it from re-reading every trade archive when it starts. Built. A copy has it once its recorder runs a version after `8fb62e7`
 
 The first two items have been live since December 22, 2026. See [how to use every page](dashboard.md).
 
 ## Record price and odds history
 
-Use these measurements to discover and compare new 15-minute Bitcoin recipes. Requested December 21, 2026. Collection is still planned.
+Use these measurements to discover and compare new 15-minute Bitcoin recipes. Requested December 21, 2026. Built on December 24 as [price history](price-history.md), which says what each part holds and where its limits are. The request stays here to check the result against. [Still open](#still-to-check): how it does on real recordings.
 
 ### What to save
 
@@ -38,6 +39,13 @@ Keep the history of what one Up contract and one Down contract cost as offers ch
 - Save source time, local receipt time, quote age, longest pause, missing or stale samples, sequence breaks, reconnects, delayed openings, late target publication and each reader’s coverage. Keep failed games in the coverage record.
 - Store the final settlement value, winning side, outcome publication time and simulated returns after costs separately. Join those results later so that a new recipe cannot see the answer early.
 
-### How to check the future work
+### Still to check
 
-Reconstruct a whole game from saved history. For every 30-second sample, show the prices, gap and percentages a person could have known at that instant. Include examples with a late target, a one-sided market and a gap of five seconds or more. If the target is missing, retain the available quotes and leave the target and gap unknown. Never fill an earlier observation with information that arrived later. Verify coverage, storage growth, replay speed and quote recording under heavy activity before using these measurements in a study.
+The tests use invented games. Before any study uses these measurements, check them on the real recordings of a copy. Reconstruct a whole game from saved history. For every 30-second sample, show the prices, gap and percentages a person could have known at that instant. Include examples with a late target, a one-sided market and a gap of five seconds or more. If the target is missing, retain the available quotes and leave the target and gap unknown. Never fill an earlier observation with information that arrived later.
+
+- [ ] **Coverage:** how many games are `clean`, and does that match what [Games](quote-coverage.md) says about the same games?
+- [ ] **Storage growth:** how much it adds in a day.
+- [ ] **Speed:** how long one game takes, how long the old recordings take, and whether the recorder's prices stay as fresh as before meanwhile.
+- [ ] **Heavy activity:** is every quote change of a very busy game in its change file?
+
+Two things are not in it: the odds that kalshi.com displayed, because the recorder doesn't save them, and a model forecast.

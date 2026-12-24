@@ -6,7 +6,7 @@ This page is for an agent or a script on the computer where the copy runs. Readi
 
 A server made with the [installer](../../deploy/proxmox-vm/README.md) keeps the same reports in `/srv/kalshi-btc-lab/data`. It has no `paper.py`, so start tests there in the browser.
 
-- **Read the report files, never the databases.** A script that holds a database open can stop a practice account for a minute. Never write anything into `data`.
+- **Read the report files, never the databases.** A script that holds a database open can stop a practice account for a minute. Only the [price history](price-history.md) is made to be read that way. Never write anything into `data`.
 - Money is text, such as `"100.00"`, so nothing gets rounded. Times in the files are UTC.
 - A missing field or `null` means **unknown**, not zero.
 - Report wins and losses together, with the number of trades and of games that were not counted. A few trades prove nothing.
@@ -79,6 +79,7 @@ A test is `scheduled`, `running`, `stopping` or `settling`. After its end it is 
 | `discovery/report/rounds.json` | Clean and failed games of the last day. [What the reasons mean](quote-coverage.md) |
 | `discovery/report/brief.json` | The automatic study. [How it decides](research.md) |
 | `favorites/report/forward.json` | The 20 five-minute favorites on new games |
+| `price-history/report/status.json` | How many games the [price history](price-history.md) has saved, for a study of your own on past prices and odds |
 | `lab/report/status.json` | Fair tests. [Their other files](operations.md#file-and-database-map) |
 
 ## Start a test

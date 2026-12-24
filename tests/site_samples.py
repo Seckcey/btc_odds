@@ -178,6 +178,12 @@ def failures(data, now):
                                                 count=96, clean=82, failed=14, limit=5, rounds=rounds))
 
 
+def price_history(data, now):
+    (data / "price-history").mkdir(parents=True)
+    atomic(data / "price-history/status.json", dict(at=utc_iso(now), state="Working through older recordings", saved=1204, waiting=96,
+                                                    newest=utc_iso(boundary(now) - PERIOD), oldest=utc_iso(boundary(now) - 1204 * PERIOD)))
+
+
 def legacy(data, now):
     """Everything the current services publish, except the research briefing and analysts."""
     dice = Random(1221)
@@ -188,3 +194,4 @@ def legacy(data, now):
     favorites(data, now)
     maker(data, now)
     failures(data, now)
+    price_history(data, now)

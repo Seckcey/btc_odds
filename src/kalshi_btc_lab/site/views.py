@@ -524,7 +524,22 @@ class Views:
                 rows.append(dict(name=title, ok=False, text=f"{words.count(len(data['unopened']), 'saved test')} can't be opened. It keeps trying, and the other tests go on."))
                 continue
             rows.append(dict(name=title, ok=ok, text="Working." if ok else f"Stopped reporting {self.clock.ago(data.get(key))}. Saved results still show." if data else "Has not reported yet."))
+        rows.append(self.price_history())
         return rows
+
+    def price_history(self):
+        """This program can be installed later than the website, so a missing report is not a problem yet."""
+        data = self.files.read("price-history/status.json")
+        if not data:
+            return dict(name="Price history", ok=None, text="It is not installed here, or it has not reported yet.")
+        if not self.files.fresh(data, 120):
+            return dict(name="Price history", ok=False, text=f"Stopped reporting {self.clock.ago(data.get('at'))}. Saved games stay.")
+        saved, waiting = (data.get(k) if type(data.get(k)) is int else None for k in ("saved", "waiting"))
+        state = data["state"].strip().rstrip(".") if isinstance(data.get("state"), str) else ""
+        text = f"{state or 'Working'}."
+        if saved is not None:
+            text += f" {words.count(saved, 'game')} done" + ("" if waiting is None else f", {waiting:,} still waiting" if waiting else ", none waiting") + "."
+        return dict(name="Price history", ok=True, text=text)
 
 
 def give_places(ready):

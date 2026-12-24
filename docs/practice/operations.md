@@ -48,7 +48,7 @@ To see a program's last messages, load the settings and run `pc logs --tail 80 c
 | Many games fail with `late first book` or `pause` | The clock, the load (`uptime`) and other heavy programs on the computer | Keep the clock in step. Give the copy four cores. Move heavy work elsewhere. |
 | Messages about bad index times, or nearly every game fails | `timedatectl` | A clock that is a second or two off makes good prices look old. Turn on time sync. |
 | Fewer clean games right after a start | How long ago the recorder started | If something is missing or does not add up when the recorder starts, it reads all its old trade files again, which slows prices until it ends. Version `8fb62e7` and older can also do that when nothing is wrong. With months of history it can take over 20 minutes. Wait for the second or third full game. |
-| The disk is filling up | `du -sh data/*` in the copy's folder | Add disk space. Under 2 GB free, Research and the favorites history pause. Nothing deletes old recordings. Never delete them by hand while the copy runs. Ask the owner what to keep. |
+| The disk is filling up | `du -sh data/*` in the copy's folder | Add disk space. Under 2 GB free, Research, the favorites history and the price history pause. Nothing deletes old recordings. Never delete them by hand while the copy runs. Ask the owner what to keep. |
 | The page does not open | The port in `site-port`, and the tunnel | The website has its own port. The recorder's port shows the old pages. |
 | Signing in leads back to the sign-in page | `COOKIE_SECURE` in `runtime.env` | `true` needs an `https` address. For a plain `http` tunnel it must be `false`. |
 | "Too many attempts" at the sign-in | | Wait 15 minutes. Forgot the password? [Change it](#change-the-password). |
@@ -64,12 +64,13 @@ To see a program's last messages, load the settings and run `pc logs --tail 80 c
 | `recipe tests` in the check says that a test can not be opened | `pc logs --tail 80 recipe-tests`, the owner of `data/recipe-tests`, free disk space | It keeps trying by itself. Correct the cause. Never delete or edit the test's file. |
 | Favorites restarts or never reports | Owner of `data/favorites` and its `report` folder, free space, one running copy, a message that the ledger was created under other rules | Correct the ownership of the new folder. Shared broker, fee, order book and reader code count as rules, so an unrelated release can cause this. Restore the previous image, or keep the old folder and point a new one at the new rules. Never delete or edit a ledger to make it start. |
 | Favorites history is waiting or yielding | `favorites/PAUSE`, host load ≥ 3.5, free space under 2 GiB, a game still settling or being sealed | Clear the cause. It pauses around every cutoff so the live test comes first. A game without a result, settlement time or complete recording is decided a day after it closed. An imported market never waits. |
+| Price history stands still, or `waiting` in its report doesn't fall | `state` in `data/price-history/report/status.json`, `price-history/PAUSE`, host load ≥ 3.5, free space under 2 GB | Clear the cause. New games go first. Old recordings wait until the load is lower. [What it saves](price-history.md). |
 | Favorites counts many lost games | **Why some games were left out** on its page | Compare them with [quote coverage](quote-coverage.md). Missing BRTI, targets or books come from the recording. "Nothing proves that the order book feed was still running" means the updates stopped or skipped a number around the cutoff. A quiet market alone does not cause it. Never fill anything in. |
 | Fair test conflicts or waits | Current and pending IDs, rules hash, heartbeat, end and unresolved settlements | Refresh the test list. Let previous work reconcile. Use **Finish** for the active plan. Preserve inbox and ledger together. |
 | Analysts are on with no new briefing | Worker profile, master switch, report age, local schedule, key and allowance | Consult [analyst states](analysts.md). Resolve missing credit with the provider or turn those analysts off. Never retry an uncertain billed call by deleting an attempt. |
 | A result changed after restoring | Revision, image ID, input hashes, clock, overlays, incomplete journals | Stop the restored writer. Compare against the preserved snapshot and original versions. Keep divergences in the log. |
 
-You can pause two background jobs without stopping anything else. Create the empty file `data/discovery/PAUSE` to pause Research, or `data/favorites/PAUSE` to pause the favorites history. Remove your own file to go on. The live favorites test keeps running. To pause the AI analysts, use **Pause all calls** in Settings.
+You can pause three background jobs without stopping anything else. Create the empty file `data/discovery/PAUSE` to pause Research, `data/favorites/PAUSE` to pause the favorites history, or `data/price-history/PAUSE` to pause the price history. Remove your own file to go on. The live favorites test keeps running. To pause the AI analysts, use **Pause all calls** in Settings.
 
 ## Change the password
 
@@ -137,8 +138,9 @@ The star trusts whoever can reach the port. That is only your own computer, as l
 1. The **recorder** (`collector`) finds the current game and saves what Kalshi sends, with the time each message arrived. It also keeps the main database and the old pages.
 2. The **readers** play recipes on those files, each with its own ledger: `quiet` (the first five accounts), `comparisons` (32 more), `maker` (Buy now or wait), `lab` (Fair tests), `favorites` (Five-minute favorites) and `recipe-tests` (your own tests, the current game and the totals). They have no network and never send an order.
 3. **Research** (`discovery`) replays finished games, keeps score and explains why games failed.
-4. The **website** (`site`) reads the reports and shows them. It writes only its sign-ins, your requests and the analyst switches. It has no Kalshi key.
-5. The optional **analysts** read the research summary and call AI providers. They are the only part that costs money.
+4. **Price history** (`price-history`) turns every finished recording into prices and odds in 30-second steps, [for your own studies](price-history.md). No recipe uses it.
+5. The **website** (`site`) reads the reports and shows them. It writes only its sign-ins, your requests and the analyst switches. It has no Kalshi key.
+6. The optional **analysts** read the research summary and call AI providers. They are the only part that costs money.
 
 ```mermaid
 flowchart LR
@@ -146,6 +148,7 @@ flowchart LR
   C --> F[(Recordings)]
   F --> R[Readers with pretend money]
   F --> D[Research]
+  F --> H[(Price history)]
   R --> D
   R --> P[(Reports)]
   D --> P
@@ -169,10 +172,11 @@ The values below come from the [root Compose file](../../compose.yaml). The [ins
 | `discovery` | Background statistical research, network disabled | 768m / 0.50 / 48 | `discovery/report/brief.json` age < 100 s |
 | `favorites` | Five-Minute Favorites live test and history replay, network disabled | 768m / 0.75 / 48 | `favorites/report/forward.json` age < 45 s |
 | `recipe-tests` | Your recipe tests, the current game and comparison totals, network disabled, low CPU priority | 512m / 0.75 / 48 | `recipe-tests/report/status.json` age < 45 s |
+| `price-history` | Prices and odds of finished games in 30-second steps, network disabled, low CPU priority | 512m / 0.50 / 48 | `price-history/report/status.json` age < 120 s |
 | `site` | The five Paper pages. No Kalshi key and no recorder database. Low CPU priority. | 384m / 0.50 / 48 | HTTP `/healthz` on internal port 8000 |
 | `analysts` | Optional `analysts` profile, dedicated egress network, no published port | 384m / 0.25 / 48 | `analysts/worker/report/index.json` age < 100 s |
 
-`quiet`, `comparisons`, `lab` and `recipe-tests` start through [`start_reader`](../../src/kalshi_btc_lab/start_reader.py). It runs the reader unchanged and asks the recorder's database again when SQLite wrongly calls it read-only.
+`quiet`, `comparisons`, `lab` and `recipe-tests` start through [`start_reader`](../../src/kalshi_btc_lab/start_reader.py). It runs the reader unchanged and asks the recorder's database again when SQLite wrongly calls it read-only. `price-history` does that by itself.
 
 Health probes check the service or file modification time. A healthy worker can be publishing “waiting” while it lacks useful data. Confirm the **contents** of reports, not just the container color. The public reverse proxy is a separate service. An offline rehearsal needs neither that proxy nor the analyst profile.
 
@@ -195,6 +199,7 @@ All paths in the first column are inside the copy's `data` folder. The same host
 | `favorites/` | `forward.db` and `history.db`, one ledger per experiment with `meta`, `games` and `entries`. Two lock files and an optional operator `PAUSE`. `report/` holds `forward.json`, `history.json` and one file per wallet in `forward/` and `history/`. The container writes under `/favorites`. The dashboard sees only the report at `/data/favorites`. |
 | `recipe-tests/inbox/` | One `<id>.json` for each requested test and `<id>.stop` for each stop. The website writes them. |
 | `recipe-tests/` and `recipe-tests/report/` | One `<id>.sqlite3` wallet per test, then `status.json`, `game.json`, `compare.json`, `accounts.json` (a copy of the first five accounts, so the website never sees that ledger) and a folder of results per test. |
+| `price-history/` | `samples.sqlite3` holds `games`, `samples` and `columns`. `results.sqlite3` holds `results` and `returns`, apart on purpose, so a study can't see an answer early. `changes/date=YYYY-MM-DD/<ticker>.csv.gz` has every price change of one game. Also `report/status.json` and an optional operator `PAUSE`. [How to read them](price-history.md). |
 | `site/sign-in.sqlite3` | The website's own sessions and lockouts. Private. Losing it only signs people out. |
 | `analysts/control/control.db` | The web server commits `changes`, `ratings`, `reveals` and `reviews`. The optional worker reads the controls at `/control`. |
 | `analysts/worker/` | `state/analysts.db` contains `meta`, `batches`, `jobs`, `attempts` and `proposals`. `report/index.json` and `report/day-YYYY-MM-DD.json` expose a bounded view. The writer retains a lock. The index lists at most 90 daily batches and 100 queued ideas. |
@@ -249,7 +254,7 @@ sha256sum "$FILE" | tee "$FILE.sha256"
 
 Look two minutes later with `check.py` whether it records again. Was the block cut off? Then the copy may be off. Run the block again.
 
-**It leaves out the recordings** in `data/raw`, because they are by far the biggest part. Without them a restored copy keeps all results, accounts and tests, but past games can't be played again. To save them too, copy the finished days to another disk or computer. The copy keeps recording meanwhile, and next time only the new days are sent. First make a folder there. Then run `export RECORDINGS=` with its full path, such as `/mnt/backup/raw` or `me@nas:/backup/raw`.
+**It leaves out the recordings** in `data/raw`, because they are by far the biggest part. Without them a restored copy keeps all results, accounts, tests and the finished [price history](price-history.md), but past games can't be played again. To save them too, copy the finished days to another disk or computer. The copy keeps recording meanwhile, and next time only the new days are sent. First make a folder there. Then run `export RECORDINGS=` with its full path, such as `/mnt/backup/raw` or `me@nas:/backup/raw`.
 
 ```bash
 # step: copy-recordings
@@ -332,7 +337,7 @@ The server's `kalshi-lab` command is [this file](../../deploy/proxmox-vm/kalshi-
 | Command | What it does |
 |---|---|
 | `kalshi-lab status`, `kalshi-lab logs site` | Look only |
-| `kalshi-lab start\|stop\|restart` with `site`, `recipe-tests`, `analysts` or `caddy` | Touches only the names you give |
+| `kalshi-lab start\|stop\|restart` with `site`, `recipe-tests`, `price-history`, `analysts` or `caddy` | Touches only the names you give |
 | `kalshi-lab reset-password` | Saves the new sign-in, signs everyone out and restarts only the website |
 | Anything on `collector`, `set-kalshi-key`, `replay` | Refuses until you stop Apex Live and add `--live-is-stopped` |
 | Anything on a study (`quiet`, `comparisons`, `maker`, `lab`, `favorites`, `discovery`) | Refuses. A restart could move it to another version and end its study. |
