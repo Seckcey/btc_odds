@@ -880,6 +880,8 @@ def test_study_fingerprints_never_move():
     from kalshi_btc_lab.discovery.design import VERSION
     from kalshi_btc_lab.favorites.rules import RULES as favorites
     from kalshi_btc_lab.lab_plan import RULES as lab
-    assert lab == "5e1d4007e479742d37591dd17ec62c7928a15c49709c20156c00249c48bfd70d"
-    assert favorites == "d319a9d45329960f765b0ed32f0e25f34d9ccf4237878b9d3f5989a6c3780d1c"
-    assert VERSION == "e9b5dea44da18615efc86ff69a5db1422ed6be7178add5c0ad9a35607a0250cb"
+    from kalshi_btc_lab.value.rules import RULES as value
+    assert lab == "8b742f5e4eacf5d7bb958f40d87b35b5180c301a505cd23a4717ee1613f4caed"
+    assert favorites == "a9e254c2d91fefa3131a4a5e29a6d056980b7383bbb785649d29709b02819f41"
+    assert VERSION == "bd4b54ae5c233351a95e89f9de30ef3788c76d6ee8e7338b58750953f065c5db"
+    assert value == "c63d2c057b76a03e5dabed038fad6b748899de87226da80410f301ad4f67789e"

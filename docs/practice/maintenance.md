@@ -130,7 +130,7 @@ site_check
 )
 ```
 
-`site_load.py` checks the load. It plays a made-up game as big as a real busy one, about 605,000 price messages, at real speed. Compare the quote age and pauses with and without `recipe-tests`, `site` and visitors. Run it only on an isolated host.
+`site_load.py` checks the load. It plays a made-up game as big as a real busy one, about 605,000 price messages, at real speed. Compare the quote age and pauses with and without `value`, `recipe-tests`, `site` and visitors. For [cheap leaders](dashboard.md#cheap-leaders) it also shows how long after the end of its minute a decision could be read. Run it only on an isolated host.
 
 `price_history_load.py` does the same for [price history](price-history.md). `measure` writes finished games of that size and prints the time, memory and disk space for each one. `beside` compares the age of the recorder's quotes with and without the program at work.
 

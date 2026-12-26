@@ -594,7 +594,7 @@ def test_a_slot_buys_what_papers_file_says(tmp_path, desk):
     ledger.close()
 
 
-DAMAGED = ("{", "[]", "7", "null", json.dumps(dict(ticker=TICKER)), *(json.dumps(told(3)).replace('"clock": 1.0', f'"clock": {number}') for number in ("NaN", "1e999")))
+DAMAGED = ("{", "[]", "7", "null", "[" * 99999, json.dumps(dict(ticker=TICKER)), *(json.dumps(told(3)).replace('"clock": 1.0', f'"clock": {number}') for number in ("NaN", "1e999")))
 
 
 def test_the_reader_takes_a_decision_back_when_the_file_no_longer_shows_it(tmp_path):

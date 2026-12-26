@@ -120,15 +120,26 @@ def spoil_last_page(path):
         assert db.execute("SELECT version FROM cohorts").fetchone() == ("old",)
 
 
-WAYS_BACK = pytest.mark.parametrize("guide, step, where, note", [
-    ("update", "back", ".", "last-backup"), ("../../deploy/proxmox-vm/README", "server-back", "app", "previous/backup")], ids=["copy", "server"])
+WAYS_BACK = pytest.mark.parametrize("guide, where", [("update", "."), ("../../deploy/proxmox-vm/README", "app")], ids=["copy", "server"])
 
 
-def go_back(tmp_path, guide, step, where, note, before, now, spoil=lambda archive: None):
-    """Run the part about Research with a stand-in for Docker. `before` and `now` are the studies in its folder, or a word for something else."""
-    home = tmp_path / "a copy"
-    for folder in (home / "app", home / "previous", home / "data/state"):
+def flip(archive):
+    """One wrong letter in the name of the study. The archive and every page of the database still look fine."""
+    whole = archive.read_bytes()
+    at = whole.rindex(b"old")
+    archive.write_bytes(whole[:at] + b"odd" + whole[at + 3:])
+
+
+def go_back(tmp_path, guide, where, before, now, spoil=lambda archive: None):
+    """Make the backup and run the part about Research, with a stand-in for Docker.
+
+    `before` and `now` are the studies in its folder, or a word for something else.
+    """
+    home, server = tmp_path / "a copy", "server-" if where == "app" else ""
+    for folder in (home / "app", home / "previous", home / "data/state", home / "data/raw"):
         folder.mkdir(parents=True)
+    (home / "previous/revision").write_text("c5f54f613d46\n")
+    (home / "data/raw/prices").write_text("huge")
     for name, what in (("before", before), ("now", now)):
         shutil.rmtree(home / "data/discovery", ignore_errors=True)
         if isinstance(what, list):
@@ -142,10 +153,15 @@ def go_back(tmp_path, guide, step, where, note, before, now, spoil=lambda archiv
                 studies(home / "data/discovery", "old")
                 spoil_last_page(home / "data/discovery/research.db")
         if name == "before" and what != "no backup":
-            subprocess.run(["tar", "-cf", "backup-1.tar", "data"], cwd=home, check=True)
-            (home / note).write_text("../backup-1.tar\n" if where == "app" else "backup-1.tar\n")
-            spoil(home / "backup-1.tar")
-    script = between(block(guide, step), "  # Research never goes on", "\nfi\n")
+            lines = between(block(guide, server + "switch"), "$SUDO rm -f ../backup-*.part" if server else "rm -f backup-*.part", "git merge --quiet" if server else "source ./shell.sh")
+            made = bash("SUDO=\n" + lines, home / where)
+            assert made.returncode == 0, made.stderr
+            archive, = home.glob("backup-*.tar")
+            names = subprocess.run(["tar", "-tf", archive], capture_output=True, text=True, check=True).stdout.split()
+            assert "revision" in names and "data/state/" in names and "data/raw/prices" not in names
+            assert subprocess.run(["sha256sum", "-c", f"{archive.name}.sha256"], cwd=home, capture_output=True).returncode == 0
+            spoil(archive)
+    script = between(block(guide, server + "back"), "  # Research never goes on", "\nfi\n")
     done = bash(f"SUDO= PROJECT=x\nenv() {{ touch '{home}/stopped'; }}\nlab() {{ env; }}\n{script}", home / where)
     assert not (home / "data.new").exists(), done.stdout + done.stderr
     return home, done
@@ -158,9 +174,9 @@ def go_back(tmp_path, guide, step, where, note, before, now, spoil=lambda archiv
     ([], ["new"], True), ("no study", ["new"], True), ([], [], False), ("no study", "no study", False),
     # Without a backup the new version never ran. Without the folder in it, the old version has no Research.
     ("no backup", ["old", "new"], False), ("no folder", ["old", "new"], False)])
-def test_going_back_gives_research_its_earlier_study(tmp_path, guide, step, where, note, before, now, back):
+def test_going_back_gives_research_its_earlier_study(tmp_path, guide, where, before, now, back):
     """An older version refuses a study that a newer one began. So only then does it get its folder from the backup back."""
-    home, done = go_back(tmp_path, guide, step, where, note, before, now)
+    home, done = go_back(tmp_path, guide, where, before, now)
     assert done.returncode == 0, done.stderr
     assert (home / "stopped").exists()
     aside = list(home.glob("discovery-*"))
@@ -178,14 +194,32 @@ def test_going_back_gives_research_its_earlier_study(tmp_path, guide, step, wher
 
 @WAYS_BACK
 @pytest.mark.parametrize("before, spoil", [
-    (["old"], Path.unlink), (["old"], lambda archive: archive.write_bytes(archive.read_bytes()[:-13000])), ("damaged", lambda archive: None),
-    ("one bad page", lambda archive: None)], ids=["backup gone", "backup cut off", "study damaged", "one bad page"])
-def test_going_back_stops_before_it_changes_anything_if_the_earlier_study_cannot_be_read(tmp_path, guide, step, where, note, before, spoil):
-    home, done = go_back(tmp_path, guide, step, where, note, before, ["old", "new"], spoil)
+    (["old"], Path.unlink), (["old"], lambda archive: archive.write_bytes(archive.read_bytes()[:-13000])), (["old"], flip), ("damaged", lambda archive: None),
+    ("one bad page", lambda archive: None)], ids=["backup gone", "backup cut off", "one wrong letter", "study damaged", "one bad page"])
+def test_going_back_stops_before_it_changes_anything_if_the_earlier_study_cannot_be_read(tmp_path, guide, where, before, spoil):
+    home, done = go_back(tmp_path, guide, where, before, ["old", "new"], spoil)
     assert done.returncode == 1 and done.stdout.startswith("Nothing was changed. Research's folder")
     assert not (home / "stopped").exists() and not list(home.glob("discovery-*"))
     with closing(sqlite3.connect(home / "data/discovery/research.db")) as db:
         assert db.execute("SELECT count(*) FROM cohorts").fetchone()[0] == 2
+
+
+@WAYS_BACK
+def test_a_backup_from_before_the_checksums_still_counts(tmp_path, guide, where):
+    home, done = go_back(tmp_path, guide, where, ["old"], ["old", "new"], lambda archive: Path(f"{archive}.sha256").unlink())
+    assert done.returncode == 0 and "back where it was" in done.stdout
+
+
+def test_a_changed_backup_never_replaces_the_data(tmp_path):
+    (tmp_path / "backup-1.tar").write_text("the data")
+    (tmp_path / "last-backup").write_text("backup-1.tar\n")
+    check = between(block("update", "old-data"), "FILE=$(cat last-backup)", "rm -rf data.new")
+    assert bash(check, tmp_path).returncode == 0
+    subprocess.run("sha256sum backup-1.tar > backup-1.tar.sha256", shell=True, cwd=tmp_path, check=True)
+    assert bash(check, tmp_path).returncode == 0
+    (tmp_path / "backup-1.tar").write_text("the date")
+    done = bash(check, tmp_path)
+    assert done.returncode == 1 and done.stdout.startswith("backup-1.tar is damaged or gone.")
 
 
 def test_the_server_remembers_the_backup_that_going_back_needs():

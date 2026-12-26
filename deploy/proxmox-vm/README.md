@@ -193,7 +193,7 @@ trap 'echo "$HALFWAY"' ERR
 lab --profile analysts down --timeout 90 || stop "$HALFWAY"
 $SUDO rm -f ../backup-*.part
 FILE="../backup-$(date -u +%Y%m%d-%H%M%S).tar"
-$SUDO tar -h --exclude=data/raw -C .. -cf "$FILE.part" data -C previous revision
+$SUDO tar -h --exclude=data/raw -C .. -cf - data -C previous revision | $SUDO tee "$FILE.part" | sha256sum | sed "s/-$/$(basename "$FILE")/" > "$FILE.sha256"
 $SUDO mv "$FILE.part" "$FILE"
 echo "$FILE" > ../previous/backup
 git merge --quiet --no-stat --ff-only "$(cat ../next-version)"
@@ -253,7 +253,8 @@ print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fet
   $SUDO mkdir ../data.new
   if [ -s ../previous/backup ]; then  # Without a backup the new version never started.
     BACKUP=$(cat ../previous/backup)
-    NAMES=$($SUDO tar -tf "$BACKUP") &&
+    { [ ! -f "$BACKUP.sha256" ] || (cd .. && $SUDO sha256sum --status -c "$(basename "$BACKUP").sha256"); } &&
+      NAMES=$($SUDO tar -tf "$BACKUP") &&
       { ! grep -q '^data/discovery/' <<< "$NAMES" || $SUDO tar -C ../data.new -xf "$BACKUP" data/discovery; } &&
       EARLIER=$(study ../data.new/data/discovery) ||
       { $SUDO rm -rf ../data.new; stop "Nothing was changed. Research's folder from before the switch can't be read from $BACKUP. Is the file still there, and is there enough free disk space? If you can't solve it, ask the owner."; }

@@ -49,7 +49,7 @@ class Decisions:
                 told = json.loads(self.path.read_bytes())
                 json.dumps(told, allow_nan=False)  # The feed refuses such a number, and the other recipes need the feed.
                 self.told, self.stamp = told, stamp
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             self.told = self.stamp = None
         return self.told
 

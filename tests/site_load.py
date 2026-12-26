@@ -24,6 +24,7 @@ from kalshi_btc_lab import lab_plan
 from kalshi_btc_lab.lab_plan import PERIOD, boundary, read
 from kalshi_btc_lab.recipe_tests import plan as rules
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
+from kalshi_btc_lab.value.recipes import MINUTES
 from site_recorder import Bitcoin, Recorder
 
 DEPTH, TICK = 20, .02
@@ -161,6 +162,10 @@ def watch(data, market, games):
                 ages.append(now.timestamp() - quote["exchange_ms"] / 1000)
             elif (now - opened).total_seconds() > 3:
                 bad += 1
+            # When the cheap leaders had decided, and when somebody else could read it. Saving the decision lies in between.
+            told = read(data / "value/report/now.json") or {}
+            if told.get("ticker") == name and told["minute"] not in cheap:
+                cheap[told["minute"]] = [(when - parse_utc(told["at"])).total_seconds() for when in (parse_utc(told["told"]), utc_now())] + [told["reason"]]
             seen += 1
             if seen % 20 == 0:
                 for folder in ("quiet", "quiet-comparisons/report"):
@@ -168,9 +173,6 @@ def watch(data, market, games):
                     if report.get("ticker") == name:
                         q = report["quality"]
                         worst[folder.split("/")[0]] = dict(samples=report["samples"], gaps=report["gaps"], late=q["delayed"], longest=round(q["longest_pause"], 2))
-                told = read(data / "value/report/now.json") or {}
-                if told.get("ticker") == name:
-                    cheap[told["minute"]] = (parse_utc(told["told"]) - parse_utc(told["at"])).total_seconds(), told["reason"]
                 board = read(data / "recipe-tests/report/game.json") or {}
                 if board.get("quote"):
                     own.append(now.timestamp() * 1000 - board["quote"]["at"])
@@ -179,9 +181,10 @@ def watch(data, market, games):
         at = lambda part: round(ages[min(len(ages) - 1, int(len(ages) * part))], 3) if ages else None
         print(json.dumps(dict(game=name, looks=seen, gap_looks=bad, age=dict(median=at(.5), p95=at(.95), p99=at(.99), most=at(1)), over_1s=sum(a > 1 for a in ages), over_3s=sum(a > 3 for a in ages),
                               readers=dict(worst), site_quote_ms=sorted(own)[len(own) // 2] if own else None,
-                              # Cheap leaders have five seconds after the end of each of 13 minutes. A minute that came too late is missing here.
-                              cheap=dict(minutes=len(cheap), slowest=max((took for took, _ in cheap.values()), default=None),
-                                         skipped=Counter(why for _, why in cheap.values() if why)))), flush=True)
+                              # Apex Live can use a decision for five seconds after the end of its minute.
+                              cheap=dict(decided=max((c[0] for c in cheap.values()), default=None), readable=max((round(c[1], 2) for c in cheap.values()), default=None),
+                                         late=sum(c[1] > 5 for c in cheap.values()), never=[m for m in MINUTES if m not in cheap],
+                                         skipped=Counter(c[2] for c in cheap.values() if c[2])))), flush=True)
 
 
 def visit(address, people):

@@ -206,10 +206,10 @@ mv app previous/
 mv next/app .
 cp next/revision next/image-id .
 PAPER_PARENT=$PAPER_PARENT bash next/settings.sh
-# Everything except the recordings, before the new version touches it.
+# Everything except the recordings, before the new version touches it. Its checksum shows later whether it is still the same.
 rm -f backup-*.part
 FILE="backup-$(date -u +%Y%m%d-%H%M%S).tar"
-tar -h --exclude=data/raw -cf "$FILE.part" data -C previous revision
+tar -h --exclude=data/raw -cf - data -C previous revision | tee "$FILE.part" | sha256sum | sed "s/-$/$FILE/" > "$FILE.sha256"
 mv "$FILE.part" "$FILE"
 echo "$FILE" > last-backup
 source ./shell.sh
@@ -292,7 +292,8 @@ print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fet
   mkdir data.new
   if [ -s last-backup ]; then  # Without a backup the new version never started.
     BACKUP=$(cat last-backup)
-    NAMES=$(tar -tf "$BACKUP") &&
+    { [ ! -f "$BACKUP.sha256" ] || sha256sum --status -c "$BACKUP.sha256"; } &&
+      NAMES=$(tar -tf "$BACKUP") &&
       { ! grep -q '^data/discovery/' <<< "$NAMES" || tar --no-same-owner -C data.new -xf "$BACKUP" data/discovery; } &&
       EARLIER=$(study data.new/data/discovery) ||
       { rm -rf data.new; stop "Nothing was changed. Research's folder from before the switch can't be read from $BACKUP. Is the file still there, and is there enough free disk space? If you can't solve it, ask the owner."; }
@@ -352,6 +353,7 @@ umask 077
 exec 9> .lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
 [ -s last-backup ] || stop "The last switch stopped before its backup, so it never touched the data."
 FILE=$(cat last-backup)
+[ ! -f "$FILE.sha256" ] || sha256sum --status -c "$FILE.sha256" || stop "$FILE is damaged or gone. Don't use it."
 rm -rf data.new
 [ "$(tar -xOf "$FILE" revision)" = "$(cat revision)" ] || stop "$FILE is from another version."
 [ "$(df --output=avail -B1 . | tail -1)" -gt "$(stat -c %s "$FILE")" ] || stop "Not enough free disk space."
