@@ -31,7 +31,7 @@ class LiveQuotes(Quotes):
 
 
 # All of what Paper writes about one minute.
-DECISION = ("rules", "at", "told", "ticker", "open", "close", "kind", "minute", "reason", "facts", "limit", "wants")
+DECISION = ("rules", "at", "told", "ticker", "open", "close", "kind", "minute", "reason", "facts", "limit", "wants", "seal")
 
 
 class Decisions:

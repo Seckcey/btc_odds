@@ -51,10 +51,10 @@ class Game:
         self.decision = None
 
     def learn(self, row, seen):
-        """Remember the price to beat and when it was first on record."""
+        """Remember the price to beat, and when both the price and which side wins above it were first on record."""
         self.row = row
         strike = source.strike_value(row["floor_strike_text"])
-        if strike is not None and self.strike is None:
+        if self.strike is None and strike is not None and row["strike_type"] in YES_ABOVE:
             self.strike, self.seen = float(strike), seen
 
     def before(self, index):

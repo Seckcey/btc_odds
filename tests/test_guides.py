@@ -109,6 +109,17 @@ def studies(folder, *versions):
         db.executemany("INSERT INTO cohorts(version) VALUES(?)", [(version,) for version in versions])
 
 
+def spoil_last_page(path):
+    """The study can still be read, but another table can't."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE games(number)")
+        db.executemany("INSERT INTO games VALUES(?)", [(n,) for n in range(9999)])
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-4096] + b"\xff" * 4096)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT version FROM cohorts").fetchone() == ("old",)
+
+
 WAYS_BACK = pytest.mark.parametrize("guide, step, where, note", [
     ("update", "back", ".", "last-backup"), ("../../deploy/proxmox-vm/README", "server-back", "app", "previous/backup")], ids=["copy", "server"])
 
@@ -126,6 +137,10 @@ def go_back(tmp_path, guide, step, where, note, before, now, spoil=lambda archiv
             (home / "data/discovery").mkdir()
             if what == "damaged":
                 (home / "data/discovery/research.db").write_text("This is no database." * 99)
+            if what == "one bad page":
+                shutil.rmtree(home / "data/discovery")
+                studies(home / "data/discovery", "old")
+                spoil_last_page(home / "data/discovery/research.db")
         if name == "before" and what != "no backup":
             subprocess.run(["tar", "-cf", "backup-1.tar", "data"], cwd=home, check=True)
             (home / note).write_text("../backup-1.tar\n" if where == "app" else "backup-1.tar\n")
@@ -138,7 +153,7 @@ def go_back(tmp_path, guide, step, where, note, before, now, spoil=lambda archiv
 
 @WAYS_BACK
 @pytest.mark.parametrize("before, now, back", [
-    (["old"], ["old", "new"], True), (["old"], ["old"], False), (["old", "old"], "damaged", True), (["old"], "no folder", True),
+    (["old"], ["old", "new"], True), (["old"], ["old"], False), (["old", "old"], "damaged", True), (["old"], "one bad page", True), (["old"], "no folder", True),
     # A young copy whose Research had not begun a study before the update.
     ([], ["new"], True), ("no study", ["new"], True), ([], [], False), ("no study", "no study", False),
     # Without a backup the new version never ran. Without the folder in it, the old version has no Research.
@@ -163,8 +178,8 @@ def test_going_back_gives_research_its_earlier_study(tmp_path, guide, step, wher
 
 @WAYS_BACK
 @pytest.mark.parametrize("before, spoil", [
-    (["old"], Path.unlink), (["old"], lambda archive: archive.write_bytes(archive.read_bytes()[:-13000])), ("damaged", lambda archive: None)],
-    ids=["backup gone", "backup cut off", "study damaged"])
+    (["old"], Path.unlink), (["old"], lambda archive: archive.write_bytes(archive.read_bytes()[:-13000])), ("damaged", lambda archive: None),
+    ("one bad page", lambda archive: None)], ids=["backup gone", "backup cut off", "study damaged", "one bad page"])
 def test_going_back_stops_before_it_changes_anything_if_the_earlier_study_cannot_be_read(tmp_path, guide, step, where, note, before, spoil):
     home, done = go_back(tmp_path, guide, step, where, note, before, ["old", "new"], spoil)
     assert done.returncode == 1 and done.stdout.startswith("Nothing was changed. Research's folder")

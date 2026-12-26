@@ -18,7 +18,7 @@
 {% if not now.facts %}<p>This minute could not be judged. {{ text.SKIPS.get(now.reason, 'Unknown reason') }}.</p>
 {% else %}<p>It costs {{ now.facts.ask|cents }}. The app's two estimates of its chance are {{ (100 * now.facts.chance)|percent }} and {{ (100 * now.facts.second)|percent }}. {{ 'That is cheap.' if now.facts.value else 'That is not cheap enough.' }}</p>
 <p>{% if now.wants %}These rules fit now: {{ now.wants|join(', ') }}.{% else %}No recipe wants to buy now.{% endif %}</p>
-<p class="soft">{% if now.reasons %}What speaks for it: {{ now.reasons|join(', ') }}.{% else %}None of the six reasons speaks for it.{% endif %}</p>{% endif %}</section>
+<p class="soft">{% if now.reasons %}What speaks for it: {{ now.reasons|join(', ') }}.{% else %}No reason speaks for it.{% endif %}</p>{% endif %}</section>
 {% endif %}
 <h2>All 17 accounts</h2>
 <table class="stack"><thead><tr><th scope="col">Recipe</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Finished games</th><th scope="col" class="n">Won</th><th scope="col" class="n">Worst drop</th><th scope="col" class="n">Missed</th></tr></thead><tbody>
@@ -31,7 +31,7 @@
 <details id="reasons"><summary>The six reasons and eight checks</summary>
 {% for title, group in (('Reasons', text.REASONS), ('Checks', text.CHECKS)) %}<h3>{{ title }}</h3><ul>{% for name, meaning in group.values() %}<li><b>{{ name }}.</b> {{ meaning }}</li>{% endfor %}</ul>{% endfor %}</details>
 <details id="coverage"><summary>Why some minutes were left out</summary>
-{% if c.skipped or c.missing %}<ul>{% if c.missing %}<li>Never seen, {{ c.missing|count('game') }}</li>{% endif %}{% for code, n in c.skipped.items() %}<li>{{ text.SKIPS.get(code, code) }}, {{ n|count('minute') }}</li>{% endfor %}</ul>{% else %}<p>None so far.</p>{% endif %}</details>
+{% if c.skipped or c.missing %}<ul>{% if c.missing %}<li>Never seen, {{ c.missing|count('game') }}</li>{% endif %}{% for code, n in c.skipped.items() %}<li>{{ text.SKIPS.get(code, code) }}, {{ n|count('minute') }}</li>{% endfor %}</ul>{% else %}<p>No minute was left out so far.</p>{% endif %}</details>
 <p class="soft">Started {{ report.boundary|full }}.</p>
 {% endif %}
 </div>

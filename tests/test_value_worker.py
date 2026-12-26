@@ -310,10 +310,17 @@ def test_a_worker_that_starts_in_the_middle_waits_for_the_next_game(live):
     assert live.minutes() == [(1, None)]
 
 
-def test_a_price_to_beat_that_comes_late_is_not_used_for_the_minute_before(live):
-    row = live.open(floor_strike_text=None)
-    live.play(row, minutes=[1])
-    live.world.save(row | dict(floor_strike_text="100000"))
+@pytest.mark.parametrize("missing", ["floor_strike_text", "strike_type"])
+def test_a_price_to_beat_that_comes_late_is_not_used_for_the_minute_before(live, missing):
+    """Neither the price nor what it means may come from after the minute."""
+    row = live.open()
+    live.world.save(row | {missing: None})
+    for second in FRAMES[:-2]:
+        live.show(row, 0, second)
+    live.world.save(row)
+    live.look(0, 60.05)
+    for second in FRAMES[-2:]:
+        live.show(row, 0, second)
     live.play(row, minutes=[2])
     assert live.minutes() == [(1, "strike"), (2, None)]
 

@@ -6,6 +6,8 @@
     python tests/site_load.py ask DATA                   Start three four-slot recipe tests at the next game.
     python tests/site_load.py watch DATA MARKET GAMES    Measure the next whole games and print one line for each.
     python tests/site_load.py visit ADDRESS PEOPLE       Keep opening pages. Signs in as the sample user.
+
+The recorder starts with the index prices of the five hours before, so the cheap leaders judge the first game already.
 """
 from collections import Counter
 from datetime import timedelta
@@ -21,7 +23,7 @@ import urllib.request
 from kalshi_btc_lab import lab_plan
 from kalshi_btc_lab.lab_plan import PERIOD, boundary, read
 from kalshi_btc_lab.recipe_tests import plan as rules
-from kalshi_btc_lab.time_utils import utc_iso, utc_now
+from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 from site_recorder import Bitcoin, Recorder
 
 DEPTH, TICK = 20, .02
@@ -86,6 +88,10 @@ class Busy(Bitcoin):
 
 def record(data, messages=605_000):
     recorder, game, handle, second, old = Recorder(data), None, None, 0, []
+    for n in range(20, 0, -1):
+        past = Bitcoin(boundary(utc_now()) - n * PERIOD)
+        recorder.market(past, "finalized")
+        recorder.index(past, range(900))
     while True:
         now = utc_now()
         opened = boundary(now)
@@ -146,7 +152,7 @@ def watch(data, market, games):
         now = utc_now()
         opened = boundary(now) + PERIOD if (now - boundary(now)).total_seconds() > 5 else boundary(now)
         time.sleep(max(0, (opened - utc_now()).total_seconds()))
-        name, ages, bad, worst, seen = Bitcoin(opened).ticker, [], 0, Counter(), 0
+        name, ages, bad, worst, seen, cheap = Bitcoin(opened).ticker, [], 0, Counter(), 0, {}
         own = []
         while utc_now() < opened + PERIOD - timedelta(seconds=1):
             now = utc_now()
@@ -162,6 +168,9 @@ def watch(data, market, games):
                     if report.get("ticker") == name:
                         q = report["quality"]
                         worst[folder.split("/")[0]] = dict(samples=report["samples"], gaps=report["gaps"], late=q["delayed"], longest=round(q["longest_pause"], 2))
+                told = read(data / "value/report/now.json") or {}
+                if told.get("ticker") == name:
+                    cheap[told["minute"]] = (parse_utc(told["told"]) - parse_utc(told["at"])).total_seconds(), told["reason"]
                 board = read(data / "recipe-tests/report/game.json") or {}
                 if board.get("quote"):
                     own.append(now.timestamp() * 1000 - board["quote"]["at"])
@@ -169,7 +178,10 @@ def watch(data, market, games):
         ages.sort()
         at = lambda part: round(ages[min(len(ages) - 1, int(len(ages) * part))], 3) if ages else None
         print(json.dumps(dict(game=name, looks=seen, gap_looks=bad, age=dict(median=at(.5), p95=at(.95), p99=at(.99), most=at(1)), over_1s=sum(a > 1 for a in ages), over_3s=sum(a > 3 for a in ages),
-                              readers=dict(worst), site_quote_ms=sorted(own)[len(own) // 2] if own else None)), flush=True)
+                              readers=dict(worst), site_quote_ms=sorted(own)[len(own) // 2] if own else None,
+                              # Cheap leaders have five seconds after the end of each of 13 minutes. A minute that came too late is missing here.
+                              cheap=dict(minutes=len(cheap), slowest=max((took for took, _ in cheap.values()), default=None),
+                                         skipped=Counter(why for _, why in cheap.values() if why)))), flush=True)
 
 
 def visit(address, people):
@@ -182,7 +194,8 @@ def visit(address, people):
         token = re.search(r'name="csrf_token"\s+value="([a-f0-9]+)"', page).group(1)
         opener.open(address + "/login", urllib.parse.urlencode(dict(username=USER, password=PASSWORD, csrf_token=token)).encode(), timeout=20).read()
         while True:
-            for path in ("/", "/api/game", "/tests/" + "1" * 24, "/compare", "/api/game", "/compare/fair", "/compare/favorites", "/compare/wait", "/games", "/api/game", "/research", "/settings"):
+            for path in ("/", "/api/game", "/tests/" + "1" * 24, "/compare", "/compare/everything", "/api/game", "/compare/fair", "/compare/value",
+                         "/compare/value/yardstick", "/compare/favorites", "/compare/wait", "/games", "/api/game", "/research", "/settings"):
                 started = time.monotonic()
                 try:
                     opener.open(address + path, timeout=20).read()

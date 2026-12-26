@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal as D
+import hashlib
 import json
 
 from ..favorites.recipes import ROUND
@@ -53,12 +54,18 @@ def detail(recipe, rows):
                 total=len(rows), rows=shown)
 
 
+def seal(told):
+    """A checksum over the rest of a decision. Damage to any part of it shows."""
+    return hashlib.sha256(json.dumps({k: v for k, v in told.items() if k != "seal"}, sort_keys=True).encode()).hexdigest()
+
+
 def decision(row, minute, at, now, facts, reason, wanted):
     """What was decided for one minute. The live app buys only what stands here, and only under the same rules."""
-    return dict(
+    told = dict(
         rules=RULES, at=utc_iso(at), told=utc_iso(now), ticker=row["ticker"], open=row["open_time"], close=row["close_time"],
         kind=row["strike_type"], minute=minute, reason=reason, facts=json.loads(facts.text()) if facts else None,
         limit=str(ceiling(facts.ask)) if facts else None, wants={key: str(share) for key, share in wanted.items()})
+    return dict(told, seal=seal(told))
 
 
 def coverage(ledger):

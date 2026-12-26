@@ -242,9 +242,10 @@ lab() { docker compose -p kalshi-btc-lab-public "${FILES[@]}" "$@"; }
 # Does the recorder run the old version already? Then it keeps running.
 if [ "$(docker inspect -f '{{.Image}}' kalshi-btc-lab-collector 2> /dev/null || true)" != "$(cat ../previous/image-id)" ]; then
   # Research never goes on with a study from other rules. If the newer version began one, the folder from before the switch comes back.
-  study() {  # The rules of the newest study in a folder. Nothing if there is no study yet, and an error if nobody can tell.
+  study() {  # The rules of the newest study in a folder. Nothing if there is no study yet, and an error if its file is damaged.
     $SUDO test ! -e "$1/research.db" || $SUDO python3 -c 'import sqlite3, sys
 db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]: sys.exit("This database is damaged: " + sys.argv[1])
 begun = db.execute("SELECT 1 FROM sqlite_master WHERE name=?", ("cohorts",)).fetchone()
 print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone() or ()))' "$1/research.db"
   }

@@ -17,6 +17,7 @@ from kalshi_btc_lab.quiet_trials import TRIALS
 from kalshi_btc_lab.time_utils import parse_utc
 from kalshi_btc_lab.value.facts import Facts
 from kalshi_btc_lab.value.recipes import KEYS as VALUE, MINUTES, STEP, ceiling, to_buy, wishes
+from kalshi_btc_lab.value.report import seal
 from kalshi_btc_lab.value.rules import RULES
 from kalshi_btc_lab.value.words import SKIPS, percent, rule
 from kalshi_btc_lab.walk_forward import _evaluate_spec_entry, _side_entry_audit
@@ -191,26 +192,29 @@ PLAIN = {ODD, UNCHECKED, *NOTES.values(), *SKIPPED.values()}
 def paper_says(told, q, at, now):
     """What Paper knew at the minute `at`, or None and the reason why nobody can buy on it.
 
-    A decision counts only if it is about this minute of this round, was written by now, and says exactly what follows from
-    its facts by the rules that both apps share. So a damaged file can never raise a price or a share.
+    A decision counts only if nothing in it is damaged, it is about this minute of this round, was written by now, and says
+    exactly what follows from its facts by the rules that both apps share.
     """
     try:
         if told["rules"] != RULES:
             return None, NOTES["versions"]
+        if told["seal"] != seal(told):
+            return None, UNCHECKED
         if told["reason"]:
             return None, SKIPPED.get(told["reason"], UNCHECKED)
         facts = Facts.load(told["facts"])
+        above = facts.index - facts.strike
         if (
             told["ticker"] == q["ticker"]
             and [parse_utc(told[k]) for k in ("open", "close", "at")] == [parse_utc(q["open"]), parse_utc(q["close"]), at]
             and at <= parse_utc(told["told"]) <= now
             and facts.minute == told["minute"]
-            and facts.side in ("yes", "no")
+            and facts.lead == dict(yes=above, no=-above)[facts.side]
             and D(told["limit"]) == ceiling(facts.ask)
             and told["wants"] == {key: str(share) for key, share in wishes(facts).items()}
         ):
             return facts, None
-    except (KeyError, TypeError, ValueError, ArithmeticError):
+    except (LookupError, TypeError, ValueError, ArithmeticError):
         pass
     return None, UNCHECKED
 

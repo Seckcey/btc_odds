@@ -22,7 +22,7 @@ from kalshi_btc_lab.time_utils import parse_utc, utc_iso
 from kalshi_btc_lab.value.facts import CHECKS, REASONS, Facts
 from kalshi_btc_lab.value.ledger import Ledger as PaperLedger
 from kalshi_btc_lab.value.recipes import MINUTES, RECIPES as PAPER, Bought, ceiling, wishes
-from kalshi_btc_lab.value.report import Publisher, decision
+from kalshi_btc_lab.value.report import Publisher, decision, seal
 from kalshi_btc_lab.value.rules import RULES
 from kalshi_btc_lab.value.words import SKIPS
 
@@ -34,10 +34,11 @@ def mark(minute, seconds=0):
 ROW = dict(ticker=TICKER, open_time=quote()["open"], close_time=quote()["close"], strike_type="greater_or_equal")
 
 
-def knows(minute, ask="0.90", reasons=6, **more):
-    """Up leads and is cheap, now and two minutes ago, with every reason and check. Most recipes want it at 90 cents."""
-    ask = D(ask)
-    return Facts(**dict(dict(minute=minute, side="yes", bid=ask - D(".02"), ask=ask, mid=ask - D(".01"), index=97210.55, strike=97000.0, lead=210.55,
+def knows(minute, ask="0.90", reasons=6, side="yes", strike=97000.0, **more):
+    """This side leads and is cheap, now and two minutes ago, with every reason and check. Most recipes want it at 90 cents."""
+    ask, sign = D(ask), 1 if side == "yes" else -1
+    index = strike + 210.55 * sign
+    return Facts(**dict(dict(minute=minute, side=side, bid=ask - D(".02"), ask=ask, mid=ask - D(".01"), index=index, strike=strike, lead=(index - strike) * sign,
                              chance=.99, second=.98, edge=.03, cautious=.02, discount=.08, clock=1.0, weekend=True, tight=True, value=True, again=True,
                              reasons=REASONS[:reasons], checks=CHECKS), **more))
 
@@ -46,6 +47,11 @@ def told(minute, facts=None, **damage):
     """What Paper writes about one minute, by its own code."""
     facts = facts or knows(minute)
     return dict(json.loads(json.dumps(decision(ROW, minute, mark(minute), mark(minute, .15), facts, None, wishes(facts)))), **damage)
+
+
+def sealed(note):
+    """The same with a fitting checksum, as if Paper itself had made the mistake."""
+    return dict(note, seal=seal(note))
 
 
 def skipped(minute, reason):
@@ -164,11 +170,35 @@ def test_only_standard_rounds_are_followed():
     dict(wants=dict(yardstick="0.5")), dict(wants={}), dict(wants=None), dict(wants=told(3)["wants"] | dict(yardstick="0.04")),
     *(dict(facts=facts) for facts in (None, {}, [], 7, "facts")),
     *(dict(facts=told(3)["facts"] | wrong) for wrong in (
-        dict(minute=2), dict(side="up"), dict(side=None), dict(ask="0.97"), dict(ask=None), dict(value=False), dict(edge="high"), dict(reasons=7), dict(more=1))),
+        dict(minute=2), dict(side="no"), dict(side="up"), dict(side=None), dict(index=96789.45), dict(strike=97500.0), dict(lead=-210.55), dict(ask="0.97"),
+        dict(ask=None), dict(value=False), dict(edge="high"), dict(reasons=7), dict(reasons=["held"] * 6), dict(reasons=["held"] * 7), dict(more=1))),
 ])
 def test_a_decision_that_does_not_fit_together_never_buys(change):
     assert ask(look(3))[0]
-    assert ask(look(3, value=told(3) | change)) == (None, UNCHECKED)
+    for note in (told(3) | change, sealed(told(3) | change)):
+        assert ask(look(3, value=note)) == (None, UNCHECKED)
+
+
+def test_damage_to_any_single_value_shows():
+    assert ask(look(3, value=told(3, seal=None))) == (None, UNCHECKED)
+    note = told(3)
+    for key in note["facts"]:
+        assert ask(look(3, value=note | dict(facts=note["facts"] | {key: "?"}))) == (None, UNCHECKED)
+        assert ask(look(3, value=note | dict(facts={k: v for k, v in note["facts"].items() if k != key}))) == (None, UNCHECKED)
+    for key in note:
+        assert ask(look(3, value=note | {key: "?"}))[0] is None
+
+
+@pytest.mark.parametrize("facts", [dict(reasons=["held"] * 7), dict(edge=None), dict(side="?")])
+def test_a_damaged_decision_skips_the_minute_and_the_slot_goes_on(desk, facts):
+    start(desk, key="yardstick")
+    for note in (told(3) | dict(facts=told(3)["facts"] | facts), sealed(told(3) | dict(facts=told(3)["facts"] | facts))):
+        at(desk, 3, value=note)
+        desk.tick()
+        assert desk.slots[1]["running"] and desk.statuses[1] == UNCHECKED and not desk.client.sent
+    at(desk, 4)
+    desk.tick()
+    assert len(desk.client.sent) == 1
 
 
 def test_every_side_and_minute_of_a_decision_is_checked():
@@ -564,7 +594,7 @@ def test_a_slot_buys_what_papers_file_says(tmp_path, desk):
     ledger.close()
 
 
-DAMAGED = ("{", "[]", "7", "null", json.dumps(dict(ticker=TICKER)), json.dumps(told(3)).replace("210.55", "NaN"), json.dumps(told(3)).replace("210.55", "1e999"))
+DAMAGED = ("{", "[]", "7", "null", json.dumps(dict(ticker=TICKER)), *(json.dumps(told(3)).replace('"clock": 1.0', f'"clock": {number}') for number in ("NaN", "1e999")))
 
 
 def test_the_reader_takes_a_decision_back_when_the_file_no_longer_shows_it(tmp_path):
