@@ -46,9 +46,9 @@ def _parts(text, names):
     return [found[name] for name in names]
 
 
-def fingerprint(package=PACKAGE):
-    pieces = [json.dumps(protocol(), sort_keys=True)]
-    for module in MODULES:
+def fingerprint(package=PACKAGE, settings=None, modules=MODULES):
+    pieces = [json.dumps(settings or protocol(), sort_keys=True)]
+    for module in modules:
         pieces += [module, _text(package, module)]
     for module, names in PARTS.items():
         pieces += [module, *names, *_parts(_text(package, module), names)]

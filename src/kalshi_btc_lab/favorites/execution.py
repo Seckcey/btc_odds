@@ -182,31 +182,35 @@ def order_for(asks, budget, fee):
     return ((best, limit), None) if best else (None, "no_offers")
 
 
-def attempt(recipe, market, side, cutoff, cash, signal, arrival):
-    """Submit one immediate-or-cancel order at the cutoff and fill it from the book at arrival."""
-    budget = (cash * recipe.percent / 100).quantize(D(".0001"), rounding=ROUND_FLOOR)
-    entry = dict(recipe=recipe.key, state="missed", side=side, budget=str(budget))
-    order, reason = order_for(signal.book.asks_ascending(side), budget, signal.fee)
-    if reason:
-        return dict(entry, reason=reason)
-    count, limit = order
+def fill(key, market, side, at, budget, count, limit, fee, arrival):
+    """Send one immediate-or-cancel order and fill it from the book at arrival."""
     # The broker holds this budget and nothing else, so its own cash checks make overspending impossible.
-    broker = PaperBroker(experiment_id=recipe.key, initial_cash_usd=budget, execution_latency_ms=LATENCY_MS,
-                         order_timeout_ms=TIMEOUT_MS, fee_multiplier=signal.fee, target_roi=None, persist_to_store=False)
-    name = f"{recipe.key}:{market['ticker']}"
+    broker = PaperBroker(experiment_id=key, initial_cash_usd=budget, execution_latency_ms=LATENCY_MS,
+                         order_timeout_ms=TIMEOUT_MS, fee_multiplier=fee, target_roi=None, persist_to_store=False)
+    name = f"{key}:{market['ticker']}"
     sent = broker.submit_order_intent(
         intent_id=name, episode_id=name, ticker=market["ticker"], side=side, side_action="buy", quantity=count,
-        submitted_at_utc=utc_iso(cutoff), reason=recipe.key, limit_price=limit, time_in_force="ioc",
+        submitted_at_utc=utc_iso(at), reason=key, limit_price=limit, time_in_force="ioc",
         market_close_utc=market["close_time"])
     broker.on_book_arrival(arrival.book, sent.arrival_due_utc)
     held = broker.episodes[name]
-    entry.update(limit_price=str(limit), requested=str(count))
+    entry = dict(state="missed", limit_price=str(limit), requested=str(count))
     if not held.total_bought_qty:
         return dict(entry, reason="no_fill")
     if broker.has_active_orders or held.committed_cash_usd > budget:
         raise ArithmeticError("Unreconciled paper order")
     return dict(entry, state="open", quantity=str(held.total_bought_qty), cost=str(held.committed_cash_usd),
                 fees=str(held.total_fees_usd), fills=sent.fills)
+
+
+def attempt(recipe, market, side, cutoff, cash, signal, arrival):
+    """Spend one recipe's share of its cash at the cutoff."""
+    budget = (cash * recipe.percent / 100).quantize(D(".0001"), rounding=ROUND_FLOOR)
+    entry = dict(recipe=recipe.key, state="missed", side=side, budget=str(budget))
+    order, reason = order_for(signal.book.asks_ascending(side), budget, signal.fee)
+    if reason:
+        return dict(entry, reason=reason)
+    return {**entry, **fill(recipe.key, market, side, cutoff, budget, *order, signal.fee, arrival)}
 
 
 def payout(entry, result):
