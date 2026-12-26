@@ -50,7 +50,7 @@ class Busy(Bitcoin):
 
     def wanted(self, into):
         bid, ask = self.quote(into)
-        top = dict(yes=int(bid * 100), no=100 - int(ask * 100))
+        top = dict(yes=max(int(bid * 100), 1), no=min(100 - int(ask * 100), 99))  # In whole cents, and never without offers.
         return {side: {best - i for i in range(DEPTH) if best - i > 0} for side, best in top.items()}
 
     def wrap(self, now, kind, msg, last):
