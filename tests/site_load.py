@@ -181,9 +181,9 @@ def watch(data, market, games):
         at = lambda part: round(ages[min(len(ages) - 1, int(len(ages) * part))], 3) if ages else None
         print(json.dumps(dict(game=name, looks=seen, gap_looks=bad, age=dict(median=at(.5), p95=at(.95), p99=at(.99), most=at(1)), over_1s=sum(a > 1 for a in ages), over_3s=sum(a > 3 for a in ages),
                               readers=dict(worst), site_quote_ms=sorted(own)[len(own) // 2] if own else None,
-                              # Apex Live can use a decision for five seconds after the end of its minute.
+                              # Apex Live can use a decision for five seconds after the end of its minute. This looks 20 times a second, so it sees one a moment late.
                               cheap=dict(decided=max((c[0] for c in cheap.values()), default=None), readable=max((round(c[1], 2) for c in cheap.values()), default=None),
-                                         late=sum(c[1] > 5 for c in cheap.values()), never=[m for m in MINUTES if m not in cheap],
+                                         seen_late=sum(c[1] > 5 for c in cheap.values()), never=[m for m in MINUTES if m not in cheap],
                                          skipped=Counter(c[2] for c in cheap.values() if c[2])))), flush=True)
 
 

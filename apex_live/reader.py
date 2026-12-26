@@ -15,6 +15,7 @@ from kalshi_btc_lab.quiet import Quotes
 from kalshi_btc_lab.quiet_worker import INPUT, Round, Tape, current_market, open_reader, publish
 from kalshi_btc_lab.start_reader import retrying
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
+from kalshi_btc_lab.value.report import seal
 
 OUT = Path("/market")
 
@@ -48,8 +49,10 @@ class Decisions:
             if stamp != self.stamp:
                 told = json.loads(self.path.read_bytes())
                 json.dumps(told, allow_nan=False)  # The feed refuses such a number, and the other recipes need the feed.
+                if told["seal"] != seal(told):
+                    raise ValueError("Not what Paper wrote")
                 self.told, self.stamp = told, stamp
-        except (OSError, ValueError, RecursionError):
+        except (OSError, ValueError, LookupError, TypeError, RecursionError):
             self.told = self.stamp = None
         return self.told
 

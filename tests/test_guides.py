@@ -1,5 +1,6 @@
 """The parts of the guides that decide something about a copy. Other agents run these blocks exactly as they stand."""
 from contextlib import closing
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -123,14 +124,14 @@ def spoil_last_page(path):
 WAYS_BACK = pytest.mark.parametrize("guide, where", [("update", "."), ("../../deploy/proxmox-vm/README", "app")], ids=["copy", "server"])
 
 
-def flip(archive):
+def flip(archive, note):
     """One wrong letter in the name of the study. The archive and every page of the database still look fine."""
     whole = archive.read_bytes()
     at = whole.rindex(b"old")
     archive.write_bytes(whole[:at] + b"odd" + whole[at + 3:])
 
 
-def go_back(tmp_path, guide, where, before, now, spoil=lambda archive: None):
+def go_back(tmp_path, guide, where, before, now, spoil=lambda archive, note: None):
     """Make the backup and run the part about Research, with a stand-in for Docker.
 
     `before` and `now` are the studies in its folder, or a word for something else.
@@ -159,8 +160,10 @@ def go_back(tmp_path, guide, where, before, now, spoil=lambda archive: None):
             archive, = home.glob("backup-*.tar")
             names = subprocess.run(["tar", "-tf", archive], capture_output=True, text=True, check=True).stdout.split()
             assert "revision" in names and "data/state/" in names and "data/raw/prices" not in names
-            assert subprocess.run(["sha256sum", "-c", f"{archive.name}.sha256"], cwd=home, capture_output=True).returncode == 0
-            spoil(archive)
+            note = home / ("previous/backup" if server else "last-backup")
+            assert note.read_text().split() == [hashlib.sha256(archive.read_bytes()).hexdigest(), f"../{archive.name}" if server else archive.name]
+            (home / "backup-0.tar").write_text("An older one lies there too.")
+            spoil(archive, note)
     script = between(block(guide, server + "back"), "  # Research never goes on", "\nfi\n")
     done = bash(f"SUDO= PROJECT=x\nenv() {{ touch '{home}/stopped'; }}\nlab() {{ env; }}\n{script}", home / where)
     assert not (home / "data.new").exists(), done.stdout + done.stderr
@@ -194,8 +197,8 @@ def test_going_back_gives_research_its_earlier_study(tmp_path, guide, where, bef
 
 @WAYS_BACK
 @pytest.mark.parametrize("before, spoil", [
-    (["old"], Path.unlink), (["old"], lambda archive: archive.write_bytes(archive.read_bytes()[:-13000])), (["old"], flip), ("damaged", lambda archive: None),
-    ("one bad page", lambda archive: None)], ids=["backup gone", "backup cut off", "one wrong letter", "study damaged", "one bad page"])
+    (["old"], lambda archive, note: archive.unlink()), (["old"], lambda archive, note: archive.write_bytes(archive.read_bytes()[:-13000])), (["old"], flip),
+    ("damaged", lambda archive, note: None), ("one bad page", lambda archive, note: None)], ids=["backup gone", "backup cut off", "one wrong letter", "study damaged", "one bad page"])
 def test_going_back_stops_before_it_changes_anything_if_the_earlier_study_cannot_be_read(tmp_path, guide, where, before, spoil):
     home, done = go_back(tmp_path, guide, where, before, ["old", "new"], spoil)
     assert done.returncode == 1 and done.stdout.startswith("Nothing was changed. Research's folder")
@@ -206,17 +209,16 @@ def test_going_back_stops_before_it_changes_anything_if_the_earlier_study_cannot
 
 @WAYS_BACK
 def test_a_backup_from_before_the_checksums_still_counts(tmp_path, guide, where):
-    home, done = go_back(tmp_path, guide, where, ["old"], ["old", "new"], lambda archive: Path(f"{archive}.sha256").unlink())
+    home, done = go_back(tmp_path, guide, where, ["old"], ["old", "new"], lambda archive, note: note.write_text(note.read_text().split()[-1] + "\n"))
     assert done.returncode == 0 and "back where it was" in done.stdout
 
 
 def test_a_changed_backup_never_replaces_the_data(tmp_path):
     (tmp_path / "backup-1.tar").write_text("the data")
-    (tmp_path / "last-backup").write_text("backup-1.tar\n")
-    check = between(block("update", "old-data"), "FILE=$(cat last-backup)", "rm -rf data.new")
-    assert bash(check, tmp_path).returncode == 0
-    subprocess.run("sha256sum backup-1.tar > backup-1.tar.sha256", shell=True, cwd=tmp_path, check=True)
-    assert bash(check, tmp_path).returncode == 0
+    check = between(block("update", "old-data"), "FILE=$(awk", "rm -rf data.new") + '\necho "$FILE"'
+    for note in ("backup-1.tar\n", hashlib.sha256(b"the data").hexdigest() + "  backup-1.tar\n"):
+        (tmp_path / "last-backup").write_text(note)
+        assert bash(check, tmp_path).stdout == "backup-1.tar\n"
     (tmp_path / "backup-1.tar").write_text("the date")
     done = bash(check, tmp_path)
     assert done.returncode == 1 and done.stdout.startswith("backup-1.tar is damaged or gone.")
@@ -224,7 +226,7 @@ def test_a_changed_backup_never_replaces_the_data(tmp_path):
 
 def test_the_server_remembers_the_backup_that_going_back_needs():
     switch = block("../../deploy/proxmox-vm/README", "server-switch")
-    assert switch.index("mv ../previous.new ../previous") < switch.index('echo "$FILE" > ../previous/backup') < switch.index("git merge --quiet")
+    assert switch.index("mv ../previous.new ../previous") < switch.index('$FILE" > ../previous/backup') < switch.index("git merge --quiet")
 
 
 @pytest.fixture

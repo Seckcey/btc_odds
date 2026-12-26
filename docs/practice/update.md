@@ -206,12 +206,12 @@ mv app previous/
 mv next/app .
 cp next/revision next/image-id .
 PAPER_PARENT=$PAPER_PARENT bash next/settings.sh
-# Everything except the recordings, before the new version touches it. Its checksum shows later whether it is still the same.
+# Everything except the recordings, before the new version touches it.
 rm -f backup-*.part
 FILE="backup-$(date -u +%Y%m%d-%H%M%S).tar"
-tar -h --exclude=data/raw -cf - data -C previous revision | tee "$FILE.part" | sha256sum | sed "s/-$/$FILE/" > "$FILE.sha256"
+SUM=$(tar -h --exclude=data/raw -cf - data -C previous revision | tee "$FILE.part" | sha256sum)
 mv "$FILE.part" "$FILE"
-echo "$FILE" > last-backup
+echo "${SUM%% *}  $FILE" > last-backup  # With its checksum, which shows later whether it is still the same.
 source ./shell.sh
 EXTRA=()
 if grep -qx analysts previous/running; then EXTRA=(--profile analysts); fi
@@ -291,8 +291,8 @@ print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fet
   rm -rf data.new
   mkdir data.new
   if [ -s last-backup ]; then  # Without a backup the new version never started.
-    BACKUP=$(cat last-backup)
-    { [ ! -f "$BACKUP.sha256" ] || sha256sum --status -c "$BACKUP.sha256"; } &&
+    BACKUP=$(awk '{print $NF}' last-backup)
+    { [ "$(wc -w < last-backup)" = 1 ] || sha256sum --status -c last-backup; } &&  # An older switch noted only the name.
       NAMES=$(tar -tf "$BACKUP") &&
       { ! grep -q '^data/discovery/' <<< "$NAMES" || tar --no-same-owner -C data.new -xf "$BACKUP" data/discovery; } &&
       EARLIER=$(study data.new/data/discovery) ||
@@ -352,8 +352,9 @@ source "${PAPER_PARENT:-$HOME/paper-work}/current/shell.sh"
 umask 077
 exec 9> .lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
 [ -s last-backup ] || stop "The last switch stopped before its backup, so it never touched the data."
-FILE=$(cat last-backup)
-[ ! -f "$FILE.sha256" ] || sha256sum --status -c "$FILE.sha256" || stop "$FILE is damaged or gone. Don't use it."
+FILE=$(awk '{print $NF}' last-backup)
+# An older switch noted only the name, without a checksum.
+[ "$(wc -w < last-backup)" = 1 ] || sha256sum --status -c last-backup || stop "$FILE is damaged or gone. Don't use it."
 rm -rf data.new
 [ "$(tar -xOf "$FILE" revision)" = "$(cat revision)" ] || stop "$FILE is from another version."
 [ "$(df --output=avail -B1 . | tail -1)" -gt "$(stat -c %s "$FILE")" ] || stop "Not enough free disk space."

@@ -193,9 +193,9 @@ trap 'echo "$HALFWAY"' ERR
 lab --profile analysts down --timeout 90 || stop "$HALFWAY"
 $SUDO rm -f ../backup-*.part
 FILE="../backup-$(date -u +%Y%m%d-%H%M%S).tar"
-$SUDO tar -h --exclude=data/raw -C .. -cf - data -C previous revision | $SUDO tee "$FILE.part" | sha256sum | sed "s/-$/$(basename "$FILE")/" > "$FILE.sha256"
+SUM=$($SUDO tar -h --exclude=data/raw -C .. -cf - data -C previous revision | $SUDO tee "$FILE.part" | sha256sum)
 $SUDO mv "$FILE.part" "$FILE"
-echo "$FILE" > ../previous/backup
+echo "${SUM%% *}  $FILE" > ../previous/backup  # With its checksum, which shows later whether it is still the same.
 git merge --quiet --no-stat --ff-only "$(cat ../next-version)"
 for name in 0.2.0 site-1 recipe-tests-1 price-history-1; do docker tag kalshi-btc-lab:next "kalshi-btc-lab:$name"; done
 if docker image inspect kalshi-btc-lab:analysts-1 > /dev/null 2>&1; then docker tag kalshi-btc-lab:next kalshi-btc-lab:analysts-1; fi
@@ -252,8 +252,8 @@ print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fet
   $SUDO rm -rf ../data.new
   $SUDO mkdir ../data.new
   if [ -s ../previous/backup ]; then  # Without a backup the new version never started.
-    BACKUP=$(cat ../previous/backup)
-    { [ ! -f "$BACKUP.sha256" ] || (cd .. && $SUDO sha256sum --status -c "$(basename "$BACKUP").sha256"); } &&
+    BACKUP=$(awk '{print $NF}' ../previous/backup)
+    { [ "$(wc -w < ../previous/backup)" = 1 ] || $SUDO sha256sum --status -c ../previous/backup; } &&  # An older switch noted only the name.
       NAMES=$($SUDO tar -tf "$BACKUP") &&
       { ! grep -q '^data/discovery/' <<< "$NAMES" || $SUDO tar -C ../data.new -xf "$BACKUP" data/discovery; } &&
       EARLIER=$(study ../data.new/data/discovery) ||
