@@ -62,6 +62,8 @@ To see a program's last messages, load the settings and run `pc logs --tail 80 c
 | Discovery is waiting or yielding | `discovery/PAUSE`, both reader timestamps, storage, host load | Clear the cause. A reader outside −2 to +30 seconds of age delays work. At one-minute load ≥ 3.5 the worker yields. It also pauses at 1,790,000,000 bytes in `research.db` or below 2 GiB free. A replay over ten minutes can be excluded. |
 | `recipe-tests` starts again and again, and its messages say `No module named kalshi_btc_lab.start_reader` or `Name the reader to start` | The version of its image. On a server, that is `kalshi-btc-lab:recipe-tests-1`. | The image is older than the Compose file. Give it the image of the same version. The tests are safe, but they miss every game until then. |
 | `recipe tests` in the check says that a test can not be opened | `pc logs --tail 80 recipe-tests`, the owner of `data/recipe-tests`, free disk space | It keeps trying by itself. Correct the cause. Never delete or edit the test's file. |
+| Cheap leaders says **Not enough Bitcoin prices from the last hours** | How long the recorder has been running | A new copy needs about 3¼ hours of Bitcoin prices before the first decision. After a longer outage it needs them again. |
+| Cheap leaders restarts or never reports | Owner of `data/value` and its `report` folder, free space, one running copy, a message that the wallets belong to other rules | Correct the ownership. Were the rules changed? Restore the previous image, or keep the old folder and start a new one. Never delete or edit `wallets.db` to make it start. |
 | Favorites restarts or never reports | Owner of `data/favorites` and its `report` folder, free space, one running copy, a message that the ledger was created under other rules | Correct the ownership of the new folder. Shared broker, fee, order book and reader code count as rules, so an unrelated release can cause this. Restore the previous image, or keep the old folder and point a new one at the new rules. Never delete or edit a ledger to make it start. |
 | Favorites history is waiting or yielding | `favorites/PAUSE`, host load ≥ 3.5, free space under 2 GiB, a game still settling or being sealed | Clear the cause. It pauses around every cutoff so the live test comes first. A game without a result, settlement time or complete recording is decided a day after it closed. An imported market never waits. |
 | Price history stands still, or `waiting` in its report doesn't fall | `state` in `data/price-history/report/status.json`, `price-history/PAUSE`, host load ≥ 3.5, free space under 2 GB | Clear the cause. New games go first. Old recordings wait until the load is lower. [What it saves](price-history.md). |
@@ -136,7 +138,7 @@ The star trusts whoever can reach the port. That is only your own computer, as l
 ## How the parts fit together
 
 1. The **recorder** (`collector`) finds the current game and saves what Kalshi sends, with the time each message arrived. It also keeps the main database and the old pages.
-2. The **readers** play recipes on those files, each with its own ledger: `quiet` (the first five accounts), `comparisons` (32 more), `maker` (Buy now or wait), `lab` (Fair tests), `favorites` (Five-minute favorites) and `recipe-tests` (your own tests, the current game and the totals). They have no network and never send an order.
+2. The **readers** play recipes on those files, each with its own ledger: `quiet` and `comparisons` (two accounts for calm prices each), `value` (Cheap leaders), `favorites` (Five-minute favorites), `maker` (Buy now or wait), `lab` (Fair tests) and `recipe-tests` (your own tests, the current game and the totals). They have no network and never send an order.
 3. **Research** (`discovery`) replays finished games, keeps score and explains why games failed.
 4. **Price history** (`price-history`) turns every finished recording into prices and odds in 30-second steps, [for your own studies](price-history.md). No recipe uses it.
 5. The **website** (`site`) reads the reports and shows them. It writes only its sign-ins, your requests and the analyst switches. It has no Kalshi key.
@@ -165,12 +167,13 @@ The values below come from the [root Compose file](../../compose.yaml). The [ins
 | Compose service | Main job and network | Memory / CPUs / PIDs | Health probe |
 |---|---|---|---|
 | `collector` | The recorder: prices, main database, archive, the older engine and the old pages. The only core service that talks to Kalshi. | 1024m / 1.00 / 256. A copy from the guide has 4096m / 2.00. | HTTP `/healthz` on internal port 8000 |
-| `quiet` | Five initial paper recipes, network disabled | 512m / 0.75 / 64 | `quiet/results.json` age < 30 s |
-| `comparisons` | 25 comparison accounts and seven execution cases, network disabled | 1024m / 0.90 / 64 | `quiet-comparisons/report/results.json` age < 30 s |
+| `quiet` | The accounts `hold` and `later_hold`, network disabled | 512m / 0.75 / 64 | `quiet/results.json` age < 30 s |
+| `comparisons` | The accounts `settle` and `no_stop`, network disabled | 1024m / 0.90 / 64 | `quiet-comparisons/report/results.json` age < 30 s |
 | `lab` | Fair tests and shared wallet, network disabled | 896m / 0.90 / 64 | `lab/report/status.json` age < 45 s |
 | `maker` | Buy now or wait, network disabled | 384m / 0.60 / 64 | `maker/report/results.json` age < 90 s |
 | `discovery` | Background statistical research, network disabled | 768m / 0.50 / 48 | `discovery/report/brief.json` age < 100 s |
 | `favorites` | Five-Minute Favorites live test and history replay, network disabled | 768m / 0.75 / 48 | `favorites/report/forward.json` age < 45 s |
+| `value` | [Cheap leaders](recipes.md#cheap-leaders), network disabled | 512m / 0.75 / 48 | `value/report/results.json` age < 45 s |
 | `recipe-tests` | Your recipe tests, the current game and comparison totals, network disabled, low CPU priority | 512m / 0.75 / 48 | `recipe-tests/report/status.json` age < 45 s |
 | `price-history` | Prices and odds of finished games in 30-second steps, network disabled, low CPU priority | 512m / 0.50 / 48 | `price-history/report/status.json` age < 120 s |
 | `site` | The five Paper pages. No Kalshi key and no recorder database. Low CPU priority. | 384m / 0.50 / 48 | HTTP `/healthz` on internal port 8000 |
@@ -191,14 +194,15 @@ All paths in the first column are inside the copy's `data` folder. The same host
 | `parquet/` | Analytical partitions `books_by_market`, `trades_by_market` and `brti_by_date`. A game is added after it closes. Also the replay and walk-forward summaries and their caches. While the collector runs its fair-value strategy, which needs a Kalshi key and index prices, it does not refresh those two, so use [their commands](interfaces.md#command-line). Keep export manifests consistent with state. |
 | `logs/` | Application log location. Container stdout/stderr also follows the manifest's log rotation. Keep diagnostic excerpts private and scrubbed. |
 | `quiet/` | `practice.sqlite3`, `prices/`, `observations.sqlite3`, `results.json`, and reader lock. Mounted at `/quiet` in Quiet and read-only under `/data/quiet` in the collector. |
-| `quiet-comparisons/` | `trials.sqlite3` and `execution_v2.sqlite3` hold independent ledgers. Some earlier installs have `execution.sqlite3`. Observation evidence and `report/results.json` accompany them. The collector sees only the report at `/data/comparisons`. |
+| `quiet-comparisons/` | `trials.sqlite3` holds the accounts. It and `quiet/practice.sqlite3` also keep the records of recipes that the app no longer has. Installs from before that change have `execution_v2.sqlite3` or `execution.sqlite3` too, which nothing reads now. Observation evidence and `report/results.json` accompany them. The collector sees only the report at `/data/comparisons`. |
 | `maker/` | `maker.sqlite3` stores the cohort start and paired observations in `start` and `pairs`. `report/results.json` feeds the fee page. |
 | `lab/inbox/` | `plan.json`, optional `finish.json` and `submit.lock`. The web server writes requests here. Never synthesize a new plan by editing these files. |
 | `lab/` and `lab/report/` | Worker lock, one `<id>.sqlite3` per test, `status.json`, `recent.json`, then `<id>/plan.json`, `scores.json`, per-recipe and per-slot JSON histories under the report directory. |
 | `discovery/` | `research.db` with `cohorts` and `rounds`, `worker.lock`, optional operator `PAUSE` and `report/brief.json`. The container writes under `/research`. The [coverage report](quote-coverage.md) lives alongside the briefing in `report/rounds.json`. |
 | `favorites/` | `forward.db` and `history.db`, one ledger per experiment with `meta`, `games` and `entries`. Two lock files and an optional operator `PAUSE`. `report/` holds `forward.json`, `history.json` and one file per wallet in `forward/` and `history/`. The container writes under `/favorites`. The dashboard sees only the report at `/data/favorites`. |
+| `value/` | `wallets.db` holds every judged minute, every purchase and every result of the Cheap leaders. The database refuses later changes. `report/` holds `results.json`, `now.json` with the last decision, and one file per recipe in `recipes/`. The website and Apex Live see only the report, at `/data/value` and `/input/value`. |
 | `recipe-tests/inbox/` | One `<id>.json` for each requested test and `<id>.stop` for each stop. The website writes them. |
-| `recipe-tests/` and `recipe-tests/report/` | One `<id>.sqlite3` wallet per test, then `status.json`, `game.json`, `compare.json`, `accounts.json` (a copy of the first five accounts, so the website never sees that ledger) and a folder of results per test. |
+| `recipe-tests/` and `recipe-tests/report/` | One `<id>.sqlite3` wallet per test, then `status.json`, `game.json`, `compare.json`, `accounts.json` (a copy of the accounts `hold` and `later_hold`, so the website never sees that ledger) and a folder of results per test. |
 | `price-history/` | `samples.sqlite3` holds `games`, `samples` and `columns`. `results.sqlite3` holds `results` and `returns`, apart on purpose, so a study can't see an answer early. `changes/date=YYYY-MM-DD/<ticker>.csv.gz` has every price change of one game. Also `report/status.json` and an optional operator `PAUSE`. [How to read them](price-history.md). |
 | `site/sign-in.sqlite3` | The website's own sessions and lockouts. Private. Losing it only signs people out. |
 | `analysts/control/control.db` | The web server commits `changes`, `ratings`, `reveals` and `reviews`. The optional worker reads the controls at `/control`. |
@@ -340,7 +344,7 @@ The server's `kalshi-lab` command is [this file](../../deploy/proxmox-vm/kalshi-
 | `kalshi-lab start\|stop\|restart` with `site`, `recipe-tests`, `price-history`, `analysts` or `caddy` | Touches only the names you give |
 | `kalshi-lab reset-password` | Saves the new sign-in, signs everyone out and restarts only the website |
 | Anything on `collector`, `set-kalshi-key`, `replay` | Refuses until you stop Apex Live and add `--live-is-stopped` |
-| Anything on a study (`quiet`, `comparisons`, `maker`, `lab`, `favorites`, `discovery`) | Refuses. A restart could move it to another version and end its study. |
+| Anything on a study (`quiet`, `comparisons`, `maker`, `lab`, `favorites`, `value`, `discovery`) | Refuses. A restart could move it to another version and end its study. |
 | `kalshi-lab update` | Refuses. Follow the release steps. |
 
 `analysts` starts only when `/srv/kalshi-btc-lab/images.yaml` gives it an image of its own. The helper asks Compose which image would really run and refuses the shared one. That file is a normal Compose file and can pin any service.

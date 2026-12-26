@@ -13,7 +13,7 @@ A server made with the [installer](../../deploy/proxmox-vm/README.md) keeps the 
 
 ## Read the results
 
-This shows every recipe test, and the best practice accounts of the last seven days.
+This shows every recipe test, and the best practice accounts of each group.
 
 ```bash
 # step: results
@@ -49,28 +49,27 @@ for test in tests:
         print(f"    {result['counted']} of {result['expected']} games counted")
 
 compare = report("recipe-tests/report/compare.json")
-print("Practice accounts in the last 7 days")
-for group in compare.get("lists", []):
-    week = group["windows"]["week"]
-    if not week or group["kind"] == "stress":  # Copies with worse prices on purpose. They have no ranking.
-        continue
+week = compare.get("windows", {}).get("week")
+print("The four accounts for calm prices in the last 7 days")
+if week:
     ready = [r for r in week["rows"] if r["trades"] >= compare["bar"]["week"]]
-    print(f"  {group['kind']}, ${group['money']} each, {week['counted']} of {week['games']} games counted")
+    print(f"  {week['counted']} of {week['games']} games counted. Each one started with $2,000")
     if len(ready) < 2:
         print(f"    Too early to compare. {len(ready)} of {len(week['rows'])} have the {compare['bar']['week']} trades that a ranking needs")
     else:
-        for r in ready[:3]:
+        for r in ready:
             print(f"    {r['key']}: made {money(r['net'])} in {r['trades']} trades")
 
-late = report("favorites/report/forward.json")
-print("Five-minute favorites since", late.get("boundary", "-")[:16], "UTC. Each one started with $100")
-for r in sorted(late.get("recipes", []), key=lambda r: -float(r["net"]))[:3]:
-    print(f"    {r['key']}: made {money(r['net'])} in {r['settled']} trades")
+for title, name, start in (("Five-minute favorites", "favorites/report/forward.json", "$100"), ("Cheap leaders", "value/report/results.json", "$2,000")):
+    found = report(name)
+    print(title, "since", (found.get("boundary") or "-")[:16], f"UTC. Each one started with {start}")
+    for r in sorted(found.get("recipes", []), key=lambda r: -float(r["net"]))[:3]:
+        print(f"    {r['key']}: made {money(r['net'])} in {r['settled']} trades")
 PY
 )
 ```
 
-A test is `scheduled`, `running`, `stopping` or `settling`. After its end it is `finished`, `stopped`, `cancelled` or `interrupted`. Compare accounts only within one group, because the groups started with different money.
+A test is `scheduled`, `running`, `stopping` or `settling`. After its end it is `finished`, `stopped`, `cancelled` or `interrupted`. Compare accounts only within one group, because the groups started at different times and with different money.
 
 | More reports in `data/` | What they hold |
 |---|---|
@@ -78,7 +77,10 @@ A test is `scheduled`, `running`, `stopping` or `settling`. After its end it is 
 | `recipe-tests/report/game.json` | The current game |
 | `discovery/report/rounds.json` | Clean and failed games of the last day. [What the reasons mean](quote-coverage.md) |
 | `discovery/report/brief.json` | The automatic study. [How it decides](research.md) |
-| `favorites/report/forward.json` | The 20 five-minute favorites on new games |
+| `favorites/report/forward.json` | The 12 five-minute favorites on new games |
+| `value/report/results.json` | The 17 [cheap leaders](recipes.md#cheap-leaders), and how many minutes could not be judged |
+| `value/report/recipes/<key>.json` | The last games of one cheap leader, with every purchase and its reasons |
+| `value/report/now.json` | What the app thought of the current game after its last full minute |
 | `price-history/report/status.json` | How many games the [price history](price-history.md) has saved, for a study of your own on past prices and odds |
 | `lab/report/status.json` | Fair tests. [Their other files](operations.md#file-and-database-map) |
 
@@ -86,7 +88,7 @@ A test is `scheduled`, `running`, `stopping` or `settling`. After its end it is 
 
 Pretend money only. Still, ask the owner first. Only three tests can run at once, and every test stays in their list for good, even a cancelled one.
 
-Choose the [recipe](recipes.md) (any key except `slow` and `half`), the money, the number of contracts to buy per game (1 to 100) and the days (1, 7 or 30) first, in the same shell. For example, `export RECIPE=lower_settle CASH=250.00 SIZE=10 DAYS=7`. Without that, it starts the values below. A contract costs less than $1 and pays $1 if it wins, so 10 contracts risk up to $10 in every game.
+Choose one of the [four recipes for calm prices](recipes.md#when-prices-are-calm) (`hold`, `later_hold`, `settle` or `no_stop`), the money, the number of contracts to buy per game (1 to 100) and the days (1, 7 or 30) first, in the same shell. For example, `export RECIPE=later_hold CASH=250.00 SIZE=10 DAYS=7`. Without that, it starts the values below. A contract costs less than $1 and pays $1 if it wins, so 10 contracts risk up to $10 in every game.
 
 ```bash
 # step: start-test

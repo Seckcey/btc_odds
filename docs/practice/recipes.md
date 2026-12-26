@@ -1,23 +1,122 @@
-# The 37 accounts and what changes in each test
+# The 33 recipes
 
 [Handbook](README.md) · [Every page](dashboard.md) · [Recipe details](recipe-details.md) · [Run a comparison](research.md)
 
-The IDs below are the stable recipe **keys**, useful in Fair test plans and saved reports. The ledger also records a versioned experiment identifier. Preserve the key, version, cohort and observation window when comparing results. All balances and fills here are simulated.
+Every recipe has a practice account of its own with pretend money. **Compare → Everything** lists all 33. Apex Live offers the same ones, because both apps read the same files.
 
-## The common Quiet market signal
+| Group | Recipes | Starts with | Buys | Sells |
+|---|---:|---:|---|---|
+| [Cheap leaders](#cheap-leaders) | 17 | $2,000 | At the end of a minute, when the leading side costs less than it seems to be worth | Never. It waits for the result. |
+| [Five-minute favorites](#five-minute-favorites) | 12 | $100 | Once, five minutes before the close | Never. It waits for the result. |
+| [When prices are calm](#when-prices-are-calm) | 4 | $2,000 | Once, at 90.5¢ to 95.8¢, while prices hardly move | One of the four aims for 3%. The others wait for the result. |
 
-See [the policy and entry checks](../../src/kalshi_btc_lab/walk_forward.py), [book features](../../src/kalshi_btc_lab/features.py) and [the five initial recipes](../../src/kalshi_btc_lab/quiet.py). A 15-minute round has 900 seconds. The standard entry window begins 180 seconds after the open and requires at least 60 seconds remaining. The late variant begins at 480 seconds. Each side is evaluated against a usable book.
+The names in `code` are the recipe **keys**. Scripts, Fair test plans and saved reports use them. A name on a page can change. A key can't, and it always stands for the same rule. A recipe that is no longer in the app shows as **Removed recipe** in old tests.
 
-| Check | Standard setting |
+## Cheap leaders
+
+The `value` program looks at the game when each of its first 13 minutes ends. The leading side is the one whose price is above 50¢. The program works out how likely that side is to win, from how far Bitcoin is past the price to beat and how fast it moves. Then it compares this chance with the price. [Its code](../../src/kalshi_btc_lab/value/recipes.py) holds the exact rules. **Compare → Cheap leaders** shows what it thinks of the current game.
+
+### When a leader is cheap
+
+| Word | Meaning |
 |---|---|
-| Best ask on the chosen side | 90.5–95.8 cents. The lower band instead uses 85–89 cents. |
-| Spread | At most 0.8 cent, or 1 cent in the lower band |
+| The app's own estimate | The chance that the leader wins. It comes from Bitcoin's moves in the last 5, 15, 60 and 240 minutes and from how busy this time of the week usually is. It knows no Kalshi price. |
+| The second estimate | The same from the last 5 and 15 minutes alone |
+| Worth | The market's price counts for 70% and the app's own estimate for 30%. |
+| Discount | How far **both** estimates are above the price to buy |
+| **Cheap** | Minute 1 to 9, a price of 80¢ to 98.5¢, and worth at least 0.5¢ more than the price and the fee, or a discount of at least 3¢ |
+
+No recipe buys while the buying and the selling price are more than 2¢ apart. The numbers behind the estimate were learned once from Bitcoin prices and never change while the accounts run.
+
+### The seventeen recipes
+
+"Spends" is the share of the account for one game. An open position counts at what it cost.
+
+| Key | Name | Buys when | Spends |
+|---|---|---|---:|
+| `yardstick` | Yardstick | The leader is cheap. Nothing else is checked, so the others have to beat it. | 1.5% |
+| `second_opinion` | Second opinion | Minute 1 to 9, 80¢ to 98.5¢, worth at least 1¢ more than its price and the fee | 2% |
+| `cautious_opinion` | Cautious opinion | The same minutes and prices. The market's price counts for 85%, and it is still worth at least 0.3¢ more. | 2.5% |
+| `big_discount` | Big discount | Minute 1 to 8, 80¢ to 98.5¢, a discount of at least 7¢ | 2.5% |
+| `paused_price` | Paused price | Cheap, **stopped rising** and **new lead** | 2.5% |
+| `cheap_and_paused` | Cheap and paused | Cheap now and two or more minutes ago, **stopped rising** | 2.5% |
+| `still_cheap` | Still cheap | Cheap now and two or more minutes ago, **new lead** | 2.5% |
+| `four_reasons` | Four reasons | Cheap, with at least four of the six reasons | 3% |
+| `five_reasons` | Five reasons | Cheap, with at least five of the six reasons | 3% |
+| `build_up` | Build-up | Cheap, with at least two reasons. It holds 0.75%, 1.5%, 2.25%, 3% or 3.5% in all for two to six reasons. | Up to 3.5%, in up to 4 buys |
+| `in_thirds` | In thirds | Cheap, **new lead**. Again after two or more minutes if that is still true. | 1% each time, up to 3 times |
+| `near_sure` | Near-sure, held | Minute 3 to 9, 90.1¢ to 98.5¢, worth its price and the fee, **good for two minutes** and **new lead** | 3% |
+| `calm_leader` | Calm leader | Minute 3 to 9, 90.1¢ to 98.5¢, worth its price and the fee, no jump in the last two minutes | 4% |
+| `eight_checks` | Eight checks | Minute 3 to 13, 80¢ to 98.5¢, with at least six of the eight checks | 4% |
+| `weekend_shift` | Weekend shift | Cheap, on a weekend in New York, **good for two minutes** or **stopped rising** | 2.5% |
+| `off_guard` | Off guard | Cheap, **market off guard** and **new lead**, and also **good for two minutes** or **stopped rising** | 2.5% |
+| `seventies` | Seventies | Minute 1 to 9, 70¢ to 79.99¢, worth at least 1.5¢ more or a discount of at least 6¢, with at least three reasons | 1% |
+
+### The six reasons
+
+| Key | Name | True when |
+|---|---|---|
+| `held` | Good for two minutes | The same side led two minutes ago and was worth its price and the fee. |
+| `paused` | Stopped rising | Its price is no higher than a minute ago. |
+| `own_lead` | New lead | At the start of the game, Bitcoin had less than 30% of the lead that it has now. |
+| `off_guard` | Market off guard | It is a weekend, or a time that is usually at least 30% busier than average, or a side that cost 80¢ or more after minute 8 lost one of the last two games, or Bitcoin has turned quiet after a jump. |
+| `big_discount` | Big discount | The discount is at least 5¢, and it is worth at least 1¢ more than its price and the fee. |
+| `calm` | No jump | Its price is less than 5¢ above its lowest bid of the last two minutes, or less than 8¢ above the lowest of the last four. |
+
+### The eight checks
+
+| Key | Name | Passes when |
+|---|---|---|
+| `calm` | No jump | Its price is less than 5¢ above its lowest bid of the last two minutes. |
+| `chance` | Good chance | The app's own estimate is at least as high as the price. |
+| `quiet_time` | Quiet time | This time of the week is usually at least 20% quieter than average. |
+| `beats_last_hour` | Beats the last hour | The lead is as large as any move of the last hour that took as long as the time left. |
+| `far_enough` | Far enough | The lead is at least 1.65 times the usual move for the time left, at the speed of the last 5, 15 and 60 minutes. |
+| `never_weak` | Never weak | Its best bid was never below 60¢ since minute 1. |
+| `picking_up` | Picking up | Bitcoin moves faster than in the last hour. |
+| `overpriced` | Too much expected | In the last games, Bitcoin moved no more than the prices expected. This needs four usable games out of the last 16. |
+
+A reason or check that nobody can test does not count. That can only make a recipe buy less.
+
+### Money, orders and missing prices
+
+- **One side per game, and no early sale.** All purchases of a game win or lose together, so they count as one trade.
+- **Orders.** Each one arrives 250 ms after the end of the minute and takes only what is offered then, up to 1¢ above the price that the recipe saw and never above 99¢. The rest is canceled. The fee is the exchange's.
+- **Nothing is traded late.** A minute that the program could not judge within five seconds is skipped. The page counts these minutes and says why.
+- **A new copy waits about 3¼ hours.** The estimate needs 80% of the Bitcoin prices of the last four hours.
+- **Judge them on new games only.** The rules came from past games, so the accounts start at zero with the first full game after the install. They trust the same estimate and see the same games. When it is wrong, many of them lose together.
+
+Apex Live follows this program. It buys what the program decided for the last minute, with its own money. [How that works](../../apex_live/README.md#cheap-leaders).
+
+## Five-minute favorites
+
+Twelve accounts back the leader with exactly five minutes left, if Bitcoin is far enough from the price to beat. The key holds the gap in dollars and the share of the account's cash: `gap150_pct5`, `gap150_pct10`, and `gap250_` and `gap300_` with `pct5`, `pct10`, `pct25`, `pct50` or `pct100`. [What they do and how to read them](recipe-details.md#five-minute-favorites).
+
+## When prices are calm
+
+Four accounts buy 100 contracts at most once per game and start with $2,000. They are also the recipes for **Test a recipe** and the Fair test.
+
+| Key | Name on the pages | Minutes to buy | Entry | Then |
+|---|---|---|---|---|
+| `hold` | Original, then wait | 3 to 14 | Only if a 3% gain after fees is still possible | Waits for the result |
+| `later_hold` | Start later, then wait | 8 to 14 | The same | Waits for the result |
+| `settle` | Wait for the result | 3 to 14 | Without that condition | Waits for the result |
+| `no_stop` | Aim for 3%, no loss limit | 3 to 14 | Only if a 3% gain after fees is still possible | Sells at a 3% gain after fees, after five minutes, or with 15 seconds left |
+
+All four share these entry checks. See [the policy](../../src/kalshi_btc_lab/walk_forward.py), [the book features](../../src/kalshi_btc_lab/features.py), [the first two recipes](../../src/kalshi_btc_lab/quiet.py) and [the other two](../../src/kalshi_btc_lab/quiet_trials.py). Each side is evaluated against a usable book.
+
+| Check | Setting |
+|---|---|
+| Best ask on the chosen side | 90.5–95.8 cents |
+| Spread | At most 0.8 cent |
 | Available depth | At least 250 contracts across the top three bid levels. A full-size entry and liquidation audit prices 100 contracts. |
 | Recent observations | At least 12 usable books in 60 seconds. Volatility at most 0.012, dip at most 0.010 and signed 30-second change at least zero, in price units. |
 | Earlier high and entry friction | Earlier side bid strictly below 0.960 and estimated drag at most 0.045 |
-| Target feasibility | A specified goal must have room after fees. The original 3% family has an additional reachability check. A smaller order does not bypass the common full-size screen. |
+| Time left | At least 60 seconds |
 
-Unless overridden below, these accounts start at $2,000 and try to buy 100 contracts. Early exits aim for 3% **net**, stop at a modeled 20% loss, or try to sell after five minutes or with 15 seconds left. These are sale triggers. They cannot guarantee the target price. A missed entry can leave the account unchanged. A partial exit can leave exposure through settlement. Each account has its own cash, reserves, broker and history. No automatic refill or borrowing occurs.
+A sale is only an attempt. Prices, partial fills and fees can change the result, and a part that isn't sold stays open until the result. Each account has its own cash, broker and history. Nothing is refilled or borrowed.
+
+**In a Fair test** every solo copy gets the chosen budget and the same number of contracts. It checks the price again after 1.25 seconds and then sends a 250 ms immediate-or-cancel order, as Live does. The entry checks above still price the full 100 contracts.
 
 ### Why a loss can cost many wins
 
@@ -34,56 +133,7 @@ This example assumes all contracts fill at 95¢ and ignores fees. They all settl
 
 A **$50 position** describes the total purchase across all tickets. Each winning ticket in these games pays $1. At a price of 50¢, 100 tickets cost $50 and return $100 if they win, a $50 gain before fees. At 95¢, 52 whole tickets cost $49.40 and return $52 if they win, a $2.60 gain before fees. Paying a full $1 per ticket would leave no potential gain at settlement. A spending limit must also leave room for fees. The number of contracts is a different setting from the dollars available in the account.
 
-The Original paper test specifies 100 contracts so you can compare repeated attempts at the same size. This is a choice in the experiment. The size comparisons below vary that choice. Early sales have a different payoff. The Original recipe seeks about $3 in profit per $100 committed and attempts a sale at about $20 in losses per $100 committed. At exactly those two outcomes, seven wins cover one loss. Actual fills, timed exits, fees and settlement matter. Compare **average net win**, **average net loss**, **trade count** and **total net result** alongside the win percentage.
-
-### Five original accounts
-
-| Key | Change |
-|---|---|
-| `original` | Standard window and early sale rules |
-| `later` | Begin in minute eight and retain the early sale rules |
-| `hold` | Standard window. Keep the original 3% entry feasibility screen, then hold for the official result. |
-| `later_hold` | Start later and hold, with the same original feasibility screen |
-| `hundred` | Original with only $100. A loss may leave too little for the next 100-contract buy. |
-
-### Twenty-five comparisons
-
-[Trial definitions](../../src/kalshi_btc_lab/quiet_trials.py) specify these independent comparisons. The existing accounts keep the legacy order timing with 250 ms travel and a 4.5-second timeout, except where noted.
-
-| Keys | Count | What changes |
-|---|---:|---|
-| `goal_1`, `goal_2`, `goal_3`, `goal_4`, `goal_5`, `goal_7` | 6 | Net sale targets of 1%, 2%, 3%, 4%, 5%, 7%. Keep the stop, timer and closing buffer. |
-| `settle` | 1 | No gain target, sale timer or loss trigger. Wait for settlement. Unlike `hold`, this trial removes the 3% target from entry. |
-| `timer_1`, `timer_3`, `timer_5` | 3 | No gain target. Sell after 1, 3 or 5 minutes. Retain the 20% loss rule and closing buffer. |
-| `stop_only` | 1 | Wait for settlement unless the 20% loss rule triggers. |
-| `stop_5`, `stop_10`, `stop_15` | 3 | Keep 3% target and time rules. Try to exit on a 5%, 10% or 15% loss. |
-| `no_stop` | 1 | Keep target and time rules, remove loss trigger. |
-| `lower_3`, `lower_7`, `lower_10` | 3 | Lower band and wider spread limit, then a 3%, 7% or 10% target. Compare with `lower_3` to isolate the target change. |
-| `lower_settle` | 1 | Lower band with no gain target, exit timer or loss trigger. |
-| `slow`, `half` | 2 | Separate stress controls. One delays orders to 1.5 seconds. The other allows half the displayed depth at each price. |
-| `size_5`, `size_10`, `size_25`, `size_100` | 4 | $100 each. Apply the original full-size signal and attempt the named size. |
-
-### Seven execution comparisons
-
-These start together in `execution_v2.sqlite3`. Preserve the first version in `execution.sqlite3` separately. Its results stay outside these totals. Compare like-for-like starting dates.
-
-| Keys | What changes |
-|---|---|
-| `exec_reference` | Same-start control with $2,000, 100 contracts and the legacy fill window |
-| `exec_fast` | $2,000, 100 contracts, immediate-or-cancel at 250 ms without the simulated account check |
-| `exec_check` | $2,000, 100 contracts. Wait 1.25 seconds and recheck before the 250 ms immediate-or-cancel buy. |
-| `exec_5`, `exec_10`, `exec_25`, `exec_100` | $100 each, recheck first, then attempt 5, 10, 25 or 100 contracts |
-
-An immediate order gets one chance at the continuous book at arrival, subject to the limit. The broker cancels the remainder. Sales skip the account recheck. A silence may require waiting for delayed observations before trusting the standing book. A restart or gap can make the arrival unknowable. An uncertain order releases its reservation and that observation is excluded from reliable comparisons. See [execution details](recipe-details.md#would-these-orders-fill-in-time).
-
-## Why identical Fair test results can be correct
-
-[Fair test copies](../../src/kalshi_btc_lab/lab_accounts.py) replace the original size and timing. Every solo copy receives the chosen budget and common quantity. It rechecks after 1.25 seconds and uses a 250 ms immediate-or-cancel order. `slow` uses 1.5 seconds of order travel and `half` uses half depth instead. A full solo panel always has 37 rows. Removing the two stress controls and collapsing equivalent entries gives **23 eligible families**.
-
-- `hundred` collapses into `original` when given the same balance and size.
-- All four `size_*` entries and all seven `exec_*` entries collapse into `goal_3`. Comparing their original cohorts instead shows the size and timing effects.
-- `hold` retains the original eligibility check. `settle` does not. The two are different. The original recipe group also keeps its own entry evaluator.
-- Stress rows remain visible but cannot be picked as slots or as the two primary recipes. The validation code rejects a challenge between members of one normalized family. Shared slots have their own cash, order priority and nominal quantities.
+The practice accounts for calm prices always try 100 contracts, so repeated attempts can be compared. This is a choice in the experiment. Selling early has a different payoff. **Aim for 3%, no loss limit** seeks about $3 in profit per $100 committed, and it can still lose the whole purchase if Bitcoin turns. Compare **average net win**, **average net loss**, **trade count** and **total net result** alongside the win percentage.
 
 ## Following a dollar through the simulator
 
@@ -97,7 +147,7 @@ A shared slot's preflight requirement includes `net_buy_cost(limit, size) + $0.0
 
 ## How Buy now or wait works
 
-The [maker worker](../../src/kalshi_btc_lab/maker_worker.py) finds the first saved purchase attempt per recipe per round, including attempts that missed. It evaluates `settle` at seven contracts and `lower_settle` at three. Both can signal in one market. It starts at the first full eligible round and does not fund either side from a wallet.
+The [maker worker](../../src/kalshi_btc_lab/maker_worker.py) finds the first saved purchase attempt of `settle` in each round, including attempts that missed, and evaluates it at seven contracts. It starts at the first full eligible round and does not fund either side from a wallet.
 
 - **Buy now** takes the available asks after 250 ms, limited by the permitted price and size. Hold filled contracts to settlement.
 - **Wait** posts the highest current same-side bid after the same delay. A crossing order at arrival fails the post-only assumption. Count only eligible opposing volume after resting. Do not count one trade twice. End at ten seconds from the signal or the start of the last minute, whichever is first.
@@ -107,4 +157,4 @@ The paired delta is waiting net minus immediate net, with the simulated maker tr
 
 ## Version and evidence checks
 
-The catalog returned by `GET /api/practice/lab/status` gives `key`, `name`, `version`, `group`, `family`, `desk`, `hold`, entry minute, bounds and exit fields. Compare those fields with the saved run's catalog. The displayed name can change without changing a rule. The [plan digest](../../src/kalshi_btc_lab/lab_plan.py) also covers simulator modules and normalizes line endings. A changed digest can interrupt an open test. [Discovery](../../src/kalshi_btc_lab/discovery/design.py) separately hashes the research protocol. Preserve both identifiers and the image. Never combine historical rows solely because their labels match.
+The catalog returned by `GET /api/practice/lab/status` gives `key`, `name`, `version`, `hold`, the entry minute, the price bounds and the exit fields. Compare those fields with the saved run's catalog. The displayed name can change without changing a rule. The [plan digest](../../src/kalshi_btc_lab/lab_plan.py) also covers simulator modules and normalizes line endings. A changed digest can interrupt an open test. [Discovery](../../src/kalshi_btc_lab/discovery/design.py) separately hashes the research protocol. Preserve both identifiers and the image. Never combine historical rows solely because their labels match.

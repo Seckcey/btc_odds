@@ -84,7 +84,7 @@ check_services() {
         fi
         ;;
       collector) needs_live_stopped ;;
-      quiet|comparisons|maker|lab|favorites|discovery)
+      quiet|comparisons|maker|lab|favorites|value|discovery)
         fail "${name} runs a study. Restarting it here could move it to another version and end that study. See docs/practice/operations.md."
         ;;
       *) fail "There is no service called '${name}'." ;;

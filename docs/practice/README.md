@@ -18,7 +18,7 @@ Paper records what the market showed and works out what a rule could have done. 
 | Learn the five pages and the words on them | [Every page](dashboard.md) |
 | Test my own recipe | [Test a recipe](dashboard.md#test-a-recipe--testsnew), or [from a script](script.md) |
 | Get the prices and odds of past games for my own study | [Price history](price-history.md) |
-| Look up a recipe | [The 37 recipe keys](recipes.md) and [recipe details](recipe-details.md) |
+| Look up a recipe | [The 33 recipes](recipes.md) and [recipe details](recipe-details.md) |
 | Find out why a game was not counted | [Check a gap between games](quote-coverage.md) |
 | Turn AI analysts on or off | [Analysts](analysts.md) |
 | **Research** | |
@@ -51,8 +51,9 @@ Give the agent the repository and one of these. Both are complete as they are.
 | Part | Starts | Needs |
 |---|---|---|
 | Recorder and website | With the copy | The sign-in. A Kalshi key for useful prices. |
-| The 37 practice accounts, and Buy now or wait | With the next full game | Clean prices. Blank at first is normal. |
+| The four accounts for calm prices, and Buy now or wait | With the next full game | Clean prices. Blank at first is normal. |
 | Five-minute favorites | With the next full game | Nothing to set up |
+| Cheap leaders | With the next full game | The Bitcoin prices of the last hours. A new copy has enough after about 3¼ hours. |
 | Automatic research | With the copy | Many clean games, so an answer can take weeks. No AI account. |
 | Price history | With the copy | Finished recordings. It also reads the ones from before. |
 | Recipe tests | When you start one | A recipe, money and a size. Up to three at once. |

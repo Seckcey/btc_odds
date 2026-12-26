@@ -76,7 +76,7 @@ If both versions are the same, there is nothing to do.
 
 ### 2. Prepare the new version
 
-The old version keeps recording during this step. The step also compares the rules of the four studies, so that no running one gets lost.
+The old version keeps recording during this step. The step also compares the rules of every study, so that no running one gets lost without the owner's OK.
 
 ```bash
 # step: prepare
@@ -154,7 +154,13 @@ echo "Ready to switch to $NEW"
 )
 ```
 
-**It says `STOP`?** Then the new version has other rules for a study, and nothing was changed. No version so far did that. Going on would end a running Fair test or recipe test for good, and Research and Five-minute favorites would refuse to start. Read [What changed](#what-changed) and ask the owner. Only with their OK, do what its last line says.
+**It says `STOP`?** Then the new version has other rules for the studies that it names, and nothing was changed. **Every copy on `1c1fbbd` or older gets this once,** because the version after it has a new list of recipes. Going on means:
+
+- **Fair test and recipe tests:** a running one ends for good. Its results so far stay on its page.
+- **Research:** the study in progress closes as interrupted, and a new one begins. Its games stay on record.
+- **Five-minute favorites and Cheap leaders:** the program refuses to start, so its accounts stand still. The version after `1c1fbbd` knows the older favorites and goes on with them, so it doesn't name them.
+
+Read [What changed](#what-changed), tell the owner which studies would end, and ask. Only with their OK, do what its last line says.
 
 ### 3. Switch
 
@@ -216,7 +222,7 @@ echo "Website port $(cat site-port)"
 )
 ```
 
-Expect ten services, all `healthy`. `price-history` is new after `8c73ded`. A busy computer can need longer. The block then tells you to run [the start step](launch.md#6-start). That is no reason to go back.
+Expect eleven services, all `healthy`. `value` is new after `1c1fbbd`, and `price-history` after `8c73ded`. A busy computer can need longer. The block then tells you to run [the start step](launch.md#6-start). That is no reason to go back.
 
 **The pages may have moved.** In versions before `000e71e`, the recorder showed the pages on the port in the `port` file. Now the website has its own port, in the `site-port` file. Point the tunnel, bookmark or proxy at that one. The username and password are the same, and everyone signs in once more.
 
@@ -246,7 +252,11 @@ fi
 ```
 
 - [ ] No line says `PROBLEM`. If a program is still `starting` or `unhealthy`, wait three minutes and check again.
-- [ ] It says `Every study goes on as before.` If it shows lines instead, a study has started, ended or changed since the switch. Find out which, and tell the owner.
+- [ ] It says `Every study goes on as before.` If it shows lines instead, a study has started, ended or changed since the switch. Find out which, and tell the owner. After a `STOP` in step 2 it always shows some. Coming from `1c1fbbd` or older, these are right:
+  - **Research** has another code and the next study number.
+  - **Favorites** has another code and still the old start.
+  - **Cheap leaders** is new.
+  - A **Fair test** or **recipe test** that ran before is gone from the list.
 - [ ] Every page opens. `python3 paper.py` in the copy's folder signs in and opens them all. It takes the password from the file `first-login` or `owner-login`. A copy from an older guide can have neither. Then the owner runs it in a terminal and types the password, or looks at the pages in a browser.
 - [ ] The first game that started after the switch comes back `clean`. Wait until three minutes after it ends and check again. Only when it says `Everything works.` is the update finished.
 
@@ -271,6 +281,21 @@ exec 9> .lock && flock -n 9 || stop "Another step is still running here. Wait un
 [ -d previous ] || stop "There is no earlier version to go back to."
 if [ "$(docker inspect -f '{{.Image}}' "$PROJECT-collector" 2> /dev/null || true)" != "$(cat previous/image-id)" ]; then
   (cd / && env -u COMPOSE_FILE -u COMPOSE_PROFILES docker compose -p "$PROJECT" down --timeout 90)
+  # Research never goes on with a study from other rules. If the newer version began one, the folder from before the switch comes back.
+  study() { python3 -c 'import sqlite3, sys; print(*sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True).execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone())' "$1/research.db" 2> /dev/null || true; }
+  if [ -s last-backup ] && [ -f data/discovery/research.db ]; then
+    rm -rf data.new
+    mkdir data.new
+    tar --no-same-owner -C data.new -xf "$(cat last-backup)" data/discovery || true
+    EARLIER=$(study data.new/data/discovery)
+    if [ -n "$EARLIER" ] && [ "$EARLIER" != "$(study data/discovery)" ]; then
+      ASIDE=discovery-$(date -u +%Y%m%d-%H%M%S)
+      mv data/discovery "$ASIDE"
+      mv data.new/data/discovery data/
+      echo "Research goes on with its study from before the switch. The newer one is in $ASIDE"
+    fi
+    rm -rf data.new
+  fi
 fi
 if [ -d previous/app ]; then
   if [ -d app ]; then mkdir -p next; rm -rf next/app; mv app next/; fi
@@ -298,11 +323,11 @@ pc ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
 )
 ```
 
-Then do step 4 again. The recorder keeps its new memory limit. Any other problem that the old version had is back, and `before.txt` shows it. The data stays as it is, so nothing recorded since the update is lost. To try the update again, repeat step 3.
+Then do step 4 again. The recorder keeps its new memory limit. Any other problem that the old version had is back, and `before.txt` shows it. The data stays as it is, so nothing recorded since the update is lost. Only Research can get its earlier folder back, and it catches up from the recordings. A Fair test or recipe test that the update ended stays ended. To try the update again, repeat step 3.
 
 Does the old version have no `site` program? Then its pages are back on the port in the `port` file, and there is no `paper.py`. So the owner looks at them in a browser. It also has no recipe tests, so any that you started meanwhile stand still.
 
-Does it have no `price-history`? Then that program is gone, and what it saved stays in `data/price-history`. The next update goes on from there and catches up from the recordings.
+Does it have no `price-history` or no `value`? Then that program is gone, and what it saved stays in its folder in `data`. The next update goes on from there. `price-history` catches up from the recordings. For Cheap leaders, the games in between count as missing.
 
 **Only if a database does not open** on the old version either, and only after the owner agrees, put back the data from just before the switch. Everything recorded since then stays in a folder of its own, but the copy no longer uses it.
 
@@ -358,7 +383,7 @@ ls -lh backup-*.tar
 
 ## What changed
 
-All of these keep running studies going. "Version" is the start of the commit in your `revision` file.
+All of these except the last keep running studies going. "Version" is the start of the commit in your `revision` file.
 
 | Version | Released | What is new | What it means for a copy |
 |---|---|---|---|
@@ -368,7 +393,7 @@ All of these keep running studies going. "Version" is the start of the commit in
 | `f976816` | Dec 21 | Opus 5.6 as an analyst | Only matters if the AI analysts are on |
 | `000e71e` | Dec 21 | Five new pages, and [your own recipe tests](dashboard.md#test-a-recipe--testsnew) | Two more programs, `site` and `recipe-tests`. The pages move to their own port. |
 | `a43f566`, `9c02724` | Dec 22 | The recorder no longer counts every saved trade again for each new one | Far fewer late prices. Uses up to 128 MB more memory. |
-| `3cdec63` | Dec 22 | **Compare → Everything** lists all 57 accounts | |
+| `3cdec63` | Dec 22 | **Compare → Everything** lists every account | |
 | After `26088f6` | Dec 22 | [A start page for AI agents](../../AGENTS.md) and new guides. The program is the same. | The recorder may use 4 GB instead of 1 GB, which stops its crashes. New helpers `shell.sh`, `check.py` and `paper.py`. |
 | After `40526a2` | Dec 23 | The update accepts a key mount with a full path, and `paper.py` also finds the password in `owner-login`. The program is the same. | Nothing. A copy on `40526a2` doesn't need an update for this. |
 | After `41e7941` | Dec 23 | `quiet`, `comparisons` and `lab` no longer end when SQLite wrongly calls the recorder's database read-only. They ask again. | Fewer lost games. From then on, a game that such an error would have spoiled counts in the running studies too. These three need the Compose file and the image of the same version. Both update guides switch them together. |
@@ -376,3 +401,4 @@ All of these keep running studies going. "Version" is the start of the commit in
 | After `8fb62e7` | Dec 23 | The recorder pauses for less time while it archives a finished game. A restart reads every old archive again only if something is missing or does not add up. | Should mean more clean games. While the recorder runs its fair-value strategy, which needs a Kalshi key, the replay and walk-forward reports no longer refresh by themselves. [Two commands](interfaces.md#command-line) still make them. |
 | After `01fbb43` | Dec 23 | The home page no longer loses the price to beat for a second when SQLite wrongly calls the recorder's database read-only. It asks again too, and so does **Compare**. | Only what these pages show. It can wait for your next update. |
 | After `8c73ded` | Dec 24 | [Price history](price-history.md): the prices, odds and distance from the target of every game, in 30-second steps, for your own studies | One more program, `price-history`, and one more folder, `data/price-history`. The settings step makes the folder. It also works through the recordings that you already have, when the computer has time. It only reads what the recorder saved. On a server it has an image of its own, `price-history-1`, and [can be added](../../deploy/proxmox-vm/README.md#add-price-history) without restarting anything else. |
+| After `1c1fbbd` | Dec 2026 | A new list of [33 recipes](recipes.md). 17 are new, the [Cheap leaders](recipes.md#cheap-leaders). 16 stay, and 41 are gone. | **Step 2 says `STOP`.** Running Fair tests and recipe tests end, and Research begins a new study. The 16 keep their money, their trades and their start. The records of the other 41 stay in their files, but no page shows them. One more program, `value`, and one more folder, `data/value`. Your own tests and the Fair test can use the [four recipes for calm prices](recipes.md#when-prices-are-calm). |

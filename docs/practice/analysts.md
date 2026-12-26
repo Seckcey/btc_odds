@@ -105,7 +105,7 @@ The [Five-Minute Favorites](dashboard.md#five-minute-favorites) results are avai
 
 1. Open **Compare → Five-minute favorites** and choose **Download the evidence**. It only prepares text. No provider is contacted and nothing is charged.
 2. Give the same pack to each analyst you want to compare, in a tool you already use. Whatever that tool costs is separate from this app and its budget.
-3. The pack contains the rules, six fixed questions, both experiments, all 20 combinations with their starting balance and any bankruptcy, coverage and reasons for lost games. It has simulated balances and leaves out market tickers, credentials, usernames and your ratings. Read it before sharing it outside your own accounts.
+3. The pack contains the rules, six fixed questions, both experiments, all 12 combinations with their starting balance and any bankruptcy, coverage and reasons for lost games. It has simulated balances and leaves out market tickers, credentials, usernames and your ratings. Read it before sharing it outside your own accounts.
 4. Keep the `digest` and `made` time with each answer. Two answers can be compared only when their digests match. Check every quoted figure against the page.
 5. Treat an answer as commentary. It does not enter blind scoring, the idea queue, the ledger or the current study, and it cannot change a wallet.
 

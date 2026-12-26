@@ -13,7 +13,7 @@ from kalshi_btc_lab.auth import hash_password
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "deploy/proxmox-vm/kalshi-lab"
 MANIFESTS = ["compose.yaml", "deploy/proxmox-vm/compose.public.yaml"]
-STUDIES = ("quiet", "comparisons", "maker", "lab", "favorites", "discovery")
+STUDIES = ("quiet", "comparisons", "maker", "lab", "favorites", "value", "discovery")
 pytestmark = pytest.mark.skipif(not shutil.which("bash") or os.name == "nt", reason="Runs on the Linux server")
 
 
@@ -276,6 +276,20 @@ def test_the_new_services_reach_only_what_they_need(name):
         assert f"for name in {' '.join(own)}; do" in BOOTSTRAP.read_text(encoding="utf-8")
         guide = (ROOT / "deploy/proxmox-vm/README.md").read_text(encoding="utf-8")
         assert f"for name in 0.2.0 {' '.join(own)}; do docker tag" in guide and f"for name in 0.2.0 {' '.join(own)} analysts-1; do" in guide
+
+
+@pytest.mark.parametrize("name", MANIFESTS)
+def test_cheap_leaders_only_read_the_recordings_and_publish_a_report(name):
+    value, site, recorder = (service(name, which) for which in ("value", "site", "collector"))
+    for line in ("read_only: true", "cap_drop: [ALL]", "security_opt: [no-new-privileges:true]", 'user: "1000:1000"', "restart: unless-stopped", "network_mode: none"):
+        assert line in value
+    assert not any(word in value for word in ("env_file", "environment:", "ports:", "networks:", "secrets", "keys", "container_name"))
+    mounts = re.findall(r"^      - (\S+?):(/\S+)$", value, re.M)
+    assert [target for _, target in mounts if not target.endswith(":ro")] == ["/value"]
+    assert 'command: ["python", "-m", "kalshi_btc_lab.value.worker"]' in value and "'/value/report/results.json').st_mtime < 45" in value
+    # The pages see the report and never the wallets.
+    for text in (site, recorder):
+        assert "/value/report:/data/value:ro\n" in text and "/value:/" not in text
 
 
 def test_caddy_points_at_the_site():

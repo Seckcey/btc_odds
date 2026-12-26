@@ -10,9 +10,9 @@ Pick one primary comparison. Write the short registration below in a private res
 
 | Record | Example for a first prospective test |
 |---|---|
-| Question | With seven contracts per attempt, does waiting for settlement in the lower ask band improve net dollars versus the standard settlement rule? |
-| Mechanism | A lower purchase price may create room after fees while reducing the chance of a successful settlement. |
-| Arms and unit | `settle` and `lower_settle`. One closed market is one paired opportunity. Use all jointly known rounds, including known skips. |
+| Question | With seven contracts per attempt, does buying only from minute 8 on improve net dollars versus buying from minute 3 on? |
+| Mechanism | With less time left, a leader has fewer chances to lose its lead. But fewer games still offer a purchase, and the price may already say so. |
+| Arms and unit | `settle` and `later_hold`. One closed market is one paired opportunity. Use all jointly known rounds, including known skips. |
 | Primary measure | Sum of challenger net minus baseline net on shared clean rounds. Report each arm's net and idle cash as well. |
 | Fixed plan | Independent $100 wallets, seven contracts, 14 full days. Separate two-slot illustration with $50 per slot, seven per buy, $7 shared cap. |
 | Failure criteria | Predetermine tolerable drawdown and lost-opportunity limits. Reject a nonpositive advantage for this hypothesis. Flag sensitivity to missing data, timing, depth, fees and extreme wins. |
@@ -24,9 +24,9 @@ For a first **offline** investigation, start with [the partial-fill rehearsal](r
 ## Run the manual comparison
 
 1. Check that the copy records: `python3 check.py` in its folder, then **Games** for the games that failed. Look up the entry rules in [Recipes](recipes.md). Register the new test before its first boundary. Collecting history begins immediately on a connected instance. Do not use a warm-up interval as confirmation.
-2. Open **Compare → Fair test → Start a Fair test**. Under **Recipe to try** choose **Lower price, wait for the result** (`lower_settle`). Under **Compare it with** choose **Wait for the result** (`settle`). Enter `100.00` and `7`. The page offers 1, 7 or 30 days. For the 14 days in this example, [send the plan from a script](interfaces.md#fair-test-requests). **Original, then wait** is `hold`, with a different entry rule, so check the keys in the saved plan.
-3. Open **Shared setup** and add one to four slots. For the example select `settle`, then `lower_settle`. Split the money evenly and set each size to seven. Set a $7 spending limit per game. This wallet tests competition. It does not determine the solo challenge. A funded second slot can be blocked by the first even if the first already sold.
-4. Start the test once. Save the returned run ID, digest, UTC start, end, slot order and cap. Confirm the worker reports 39 current accounts for this example. A run with only one slot has 38. Keep the collector, readers and lab running. Closing a tab is safe.
+2. Open **Compare → Fair test → Start a Fair test**. Under **Recipe to try** choose **Start later, then wait** (`later_hold`). Under **Compare it with** choose **Wait for the result** (`settle`). Enter `100.00` and `7`. The page offers 1, 7 or 30 days. For the 14 days in this example, [send the plan from a script](interfaces.md#fair-test-requests). **Original, then wait** is `hold`, which starts earlier, so check the keys in the saved plan. `hold` and `later_hold` also want room for a 3% gain, and `settle` doesn't. Name that second difference in your log.
+3. Open **Shared setup** and add one to four slots. For the example select `settle`, then `later_hold`. Split the money evenly and set each size to seven. Set a $7 spending limit per game. This wallet tests competition. It does not determine the solo challenge. A funded second slot can be blocked by the first even if the first already sold.
+4. Start the test once. Save the returned run ID, digest, UTC start, end, slot order and cap. Confirm the worker reports six current accounts for this example, the four solo copies and the two slots. A run with only one slot has five. Keep the collector, readers and lab running. Closing a tab is safe.
 5. Read the answer at the top, **Your shared setup**, **How every recipe did in this test** and the game-by-game histories. The primary comparison uses all jointly known rounds. Record overlap, opposite directions, both lost, one-sided buys, neither bought, cash blocks, fees, worst round, drawdown, locked cash, missing and pending counts. Compare the full window with the previous day and week without repeatedly picking a new winner.
 6. Wait for completion and settlement. A seven-day test schedules 672 rounds and needs at least 605 jointly known. Fourteen days schedules 1,344 and needs at least 1,210. Each arm needs at least 50 purchases on jointly known rounds. Neither an early stop, an interrupted version, nor a one-day test can receive a challenge verdict. The application labels the sign of the final dollar difference once eligible. It does **not** assign a p-value to this manual challenge.
 
@@ -47,8 +47,8 @@ The networkless discovery service does **not** use a manual slot. It neither con
 | Stage | Code and evidence | Permitted interpretation |
 |---|---|---|
 | Eligibility | [Source](../../src/kalshi_btc_lab/discovery/source.py) checks both readers, market timing, settlement and archived receipts. [Execution](../../src/kalshi_btc_lab/discovery/execution.py) reconstructs book order, timing and the broker. | Conditional on available, usable observations. The outcome is withheld from entry decisions. |
-| Discovery | [Design](../../src/kalshi_btc_lab/discovery/design.py) and [selection](../../src/kalshi_btc_lab/discovery/selection.py) use 144 scheduled openings, 23 distinct eligible families and sizes 3, 7, 15. Fit through period 72 and 108, inspect the following 36 each time, then select after 144. | Exploration only. Same-size duplicates collapse. Slow and half-depth controls sit outside the search. The screening approximation is cheaper than full portfolio execution. |
-| Selection | Rank by net minus drawdown, $0.05 per extra same-round attempt and $0.25 per extra entry with the same start and band. Break ties by plan digest. Exclude the benchmark as winner. Require three purchases. | A best negative score can still be investigated. Fewer than 24 usable training rounds or no eligible plan triggers the preset lower-band settlement comparison. Record this fallback. |
+| Discovery | [Design](../../src/kalshi_btc_lab/discovery/design.py) and [selection](../../src/kalshi_btc_lab/discovery/selection.py) use 144 scheduled openings, the four recipes for calm prices and sizes 3, 7, 15. Fit through period 72 and 108, inspect the following 36 each time, then select after 144. | Exploration only. The slow copy with half the depth sits outside the search. The screening approximation is cheaper than full portfolio execution. |
+| Selection | Rank by net minus drawdown, $0.05 per extra same-round attempt and $0.25 per extra entry with the same start and band. Break ties by plan digest. Exclude the benchmark as winner. Require three purchases. | A best negative score can still be investigated. Fewer than 24 usable training rounds or no eligible plan triggers a preset comparison with seven contracts of `later_hold`. Record this fallback. |
 | Historical check | The next 48 scheduled openings evaluate the frozen choice. Initial discovery plus this check span 48 hours and allow an additional opening for sealing. | A past-data check. It cannot change the winner. A blank installation may have little usable history. |
 | New evidence | [Queue](../../src/kalshi_btc_lab/discovery/queue.py) starts a fresh wallet on a future quarter-hour outside both windows. The first study schedules 14 days. Preserve the selection, seed, frozen calendar and round receipts. | Only the predeclared prospective window determines the automated verdict. Catch-up replays the same sealed calendar. It never fills in a missed market with a new one. |
 
@@ -58,11 +58,20 @@ For example, $12 net less $3.40 drawdown, eight extra attempts and two duplicate
 
 [Five-Minute Favorites](../../PAPER_RESEARCH.md#five-minute-favorites) is a third experiment beside the manual test and the automatic study. It has no verdict and spends none of their statistical budget.
 
-- **History is for ideas.** The rules came after the recordings, and 20 combinations were tried on the same games. Expect the best one to look better than it is.
+- **History is for ideas.** The rules came after the recordings, and many combinations were tried on the same games. Expect the best one to look better than it is.
 - **Forward is the check.** Before looking, write down one combination, the measure and the number of settled games you will wait for. Count games, not wallets. Wallets with the same gap make the same picks, and a larger gap is a subset of a smaller one.
 - **Compare coverage first.** Report judged, unpriced, excluded and missing quarter hours for both experiments. Lost games can be the fast ones.
 - **Look at the shape of losses.** Compare the win rate with the average win, average loss and largest loss. At these prices one loss can erase many wins. A 100 percent share can fall to a budget too small to buy in a single loss.
 - **Ask for outside opinions with the same evidence.** Use the [evidence pack](analysts.md#evaluate-five-minute-favorites) and record its digest.
+
+### Read Cheap leaders separately
+
+[Cheap leaders](../../PAPER_RESEARCH.md#cheap-leaders) is a fourth experiment. It has no verdict either.
+
+- **The rules came from past games.** So nothing before the first full game after the install counts as a check, and the app shows no result for those games.
+- **Write down one recipe,** the measure and the number of finished games you will wait for. Compare it with `yardstick` over the same weeks. That shows whether its extra conditions help.
+- **Seventeen accounts are not seventeen tests.** They share one estimate and the same games. Count games, and expect the best of the seventeen to look better than it is.
+- **Read the skipped minutes.** `coverage` in `value/report/results.json` counts every minute without usable prices, with its reason. Those can be the fast ones.
 
 ## Decide whether the automatic study found anything
 
@@ -75,6 +84,7 @@ Read the [verdict code](../../src/kalshi_btc_lab/discovery/evidence.py) before t
 
 | Observation | What to record next |
 |---|---|
+| **Interrupted by an update** | The study before this one ended because the copy got other rules. It has no result. Start your count at the new study. |
 | Worker unavailable, wrong version, stale report, damaged archive or reader outage | Operational failure. Locate the first lost opening and preserve both good and bad records. Restore the matching version. Do not count it as a market loss. |
 | Catch-up, still collecting or unsettled | Provisional. Record backlog, closings processed and the planned end. |
 | Missing samples, too few buys or untied days, no complete stress comparison | Insufficient evidence. Preserve the attempted study. A new study gets a new preregistration. |

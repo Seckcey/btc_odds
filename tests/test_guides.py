@@ -1,9 +1,11 @@
 """The parts of the guides that decide something about a copy. Other agents run these blocks exactly as they stand."""
+from contextlib import closing
 import importlib.util
 import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 from urllib.error import HTTPError
 
@@ -85,16 +87,67 @@ def test_an_old_version_that_comes_back_sees_the_whole_key_folder(copy, mount):
     assert (copy / "own.yaml").read_text() == OLD.format(name="x", mount="./../private-feed:/run/market:ro")
 
 
-@pytest.mark.parametrize("version, named", [("  recipe-tests:\n  price-history:\n", True), ("  recipe-tests:\n", False)])
-def test_a_copy_names_price_history_only_if_its_version_has_it(tmp_path, version, named):
+@pytest.mark.parametrize("has", [("price-history", "value"), ("price-history",), ()])
+def test_a_copy_names_only_the_programs_that_its_version_has(tmp_path, has):
     """A backup of an older version gets the newest settings step. A service without a command would try to start a second recorder."""
     (tmp_path / "app").mkdir()
-    (tmp_path / "app/compose.yaml").write_text("services:\n" + version)
+    (tmp_path / "app/compose.yaml").write_text("services:\n  recipe-tests:\n" + "".join(f"  {name}:\n" for name in has))
     done = bash(between(block("launch", "settings"), "cat > own.yaml", "cat > check.py"), tmp_path)
     assert done.returncode == 0, done.stderr
     own = helper("own.yaml", "EOF")
-    line = "  price-history: *program\n"
-    assert own.count(line) == 1 and (tmp_path / "own.yaml").read_text() == (own if named else own.replace(line, ""))
+    for name in ("price-history", "value"):
+        line = f"  {name}: *program\n"
+        assert own.count(line) == 1
+        own = own if name in has else own.replace(line, "")
+    assert (tmp_path / "own.yaml").read_text() == own
+
+
+def studies(folder, *versions):
+    folder.mkdir(parents=True)
+    with closing(sqlite3.connect(folder / "research.db")) as db, db:
+        db.execute("CREATE TABLE cohorts(id INTEGER PRIMARY KEY, version TEXT)")
+        db.executemany("INSERT INTO cohorts(version) VALUES(?)", [(version,) for version in versions])
+
+
+WAYS_BACK = [("update", "back", ".", "last-backup"), ("../../deploy/proxmox-vm/README", "server-back", "app", "previous/backup")]
+
+
+@pytest.mark.parametrize("guide, step, where, note", WAYS_BACK, ids=["copy", "server"])
+@pytest.mark.parametrize("before, now, back", [
+    (["old"], ["old", "new"], True), (["old"], ["old"], False), (["old", "old"], None, True), (None, ["old", "new"], False), ("no backup", ["old", "new"], False)])
+def test_going_back_gives_research_its_earlier_study(tmp_path, guide, step, where, note, before, now, back):
+    """An older version refuses a study that a newer one began. So only then does it get its folder from the backup back."""
+    home = tmp_path / "a copy"
+    (home / "app").mkdir(parents=True)
+    (home / "previous").mkdir()
+    (home / "data/state").mkdir(parents=True)
+    if before != "no backup":
+        if before:
+            studies(home / "data/discovery", *before)
+        subprocess.run(["tar", "-cf", "backup-1.tar", "data"], cwd=home, check=True)
+        (home / note).write_text("../backup-1.tar\n" if where == "app" else "backup-1.tar\n")
+    shutil.rmtree(home / "data/discovery", ignore_errors=True)
+    if now:
+        studies(home / "data/discovery", *now)
+    else:
+        (home / "data/discovery").mkdir()
+        (home / "data/discovery/research.db").write_text("damaged")
+    script = between(block(guide, step), "  # Research never goes on", "\nfi\n")
+    done = bash("SUDO=\n" + script, home / where)
+    assert done.returncode == 0, done.stderr
+    aside = list(home.glob("discovery-*"))
+    assert len(aside) == back and ("Research goes on" in done.stdout) == back
+    assert not list(home.glob("data.new"))
+    with closing(sqlite3.connect(home / "data/discovery/research.db")) as db:
+        assert [v for v, in db.execute("SELECT version FROM cohorts ORDER BY id")] == (before if back else now)
+    if back and now:
+        with closing(sqlite3.connect(aside[0] / "research.db")) as db:
+            assert db.execute("SELECT count(*) FROM cohorts").fetchone()[0] == len(now)
+
+
+def test_the_server_remembers_the_backup_that_going_back_needs():
+    switch = block("../../deploy/proxmox-vm/README", "server-switch")
+    assert switch.index("mv ../previous.new ../previous") < switch.index('echo "$FILE" > ../previous/backup') < switch.index("git merge --quiet")
 
 
 @pytest.fixture
