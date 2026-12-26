@@ -253,7 +253,7 @@ fi
 
 - [ ] No line says `PROBLEM`. If a program is still `starting` or `unhealthy`, wait three minutes and check again.
 - [ ] It says `Every study goes on as before.` If it shows lines instead, a study has started, ended or changed since the switch. Find out which, and tell the owner. After a `STOP` in step 2 it always shows some. Coming from `1c1fbbd` or older, these are right:
-  - **Research** has another code and the next study number.
+  - **Research** has another code and the next study number. It still shows the old ones until its program has had a turn. That takes a few minutes, or longer on a busy computer.
   - **Favorites** has another code and still the old start.
   - **Cheap leaders** is new.
   - A **Fair test** or **recipe test** that ran before is gone from the list.

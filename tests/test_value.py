@@ -3,10 +3,15 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal as D
 import math
+from pathlib import Path
+import re
 
+from flask import Flask
 import pytest
 
-from kalshi_btc_lab.value import facts as facts_module, model
+from kalshi_btc_lab.config import LabConfig
+from kalshi_btc_lab.practice_api import register
+from kalshi_btc_lab.value import facts as facts_module, model, words
 from kalshi_btc_lab.value.facts import CHECKS, REASONS, Earlier, Facts, blend, judge, overpriced, upset
 from kalshi_btc_lab.value.model import Index
 from kalshi_btc_lab.value.recipes import KEYS, RECIPES, ZERO, Bought, ceiling, to_buy
@@ -341,3 +346,41 @@ def test_an_order_may_pay_a_cent_more_but_never_a_dollar():
 def test_names_in_the_facts_are_the_ones_the_recipes_ask_for():
     asked = {"paused", "own_lead", "held", "off_guard"}
     assert asked <= set(facts_module.REASONS) and "calm" in facts_module.CHECKS
+
+
+def test_everything_that_a_page_can_show_has_words():
+    assert set(words.DOES) == set(KEYS)
+    assert set(words.REASONS) == set(REASONS) and set(words.CHECKS) == set(CHECKS)
+    package = Path(facts_module.__file__).parent
+    rules = (package / "recipes.py").read_text(encoding="utf-8").split("RECIPES = ", 1)[1].split("Recipe(")[1:]
+    assert set(words.CHECKED) == {text.split('"')[1] for text in rules if "f.checks" in text}
+    # Every reason for a skipped minute or a missed purchase, as written in the code that gives it.
+    code = "".join((package / f"{name}.py").read_text(encoding="utf-8") for name in ("facts", "watch", "execution", "forward"))
+    shared = (package.parent / "favorites" / "execution.py").read_text(encoding="utf-8")
+    found = set(re.findall(r'"((?:book|fee|index|budget|no|strike)_[a-z_]+|brti|strike|late)"', code + shared))
+    assert found - set(words.SKIPS) <= {"no_offers", "strike_value"}, "a reason without words"
+    assert set(words.SKIPS) <= found, "words for a reason that nothing gives"
+    for text in (*(words.rule(key) for key in KEYS), *words.SKIPS.values(), *(w for pair in (*words.REASONS.values(), *words.CHECKS.values()) for w in pair)):
+        assert text[0].isupper() and "_" not in text and "  " not in text
+    assert words.spends("in_thirds") == "It spends 1% of its money each time, up to 3 times per game and at least 2 minutes apart."
+    assert words.spends("build_up") == "It holds 0.75% to 3.5% of its money per game, in up to 4 buys."
+    assert words.spends("yardstick") == "It spends 1.5% of its money per game."
+
+
+def test_scripts_read_the_published_reports_and_nothing_else(tmp_path):
+    app = Flask(__name__)
+    register(app, LabConfig(data_dir=tmp_path, research_dir=None, auth_enabled=False))
+    client, base = app.test_client(), "/api/practice/value"
+    folder = tmp_path / "value" / "recipes"
+    for address in (base, base + "/now", base + "/yardstick"):
+        assert client.get(address).status_code == 503
+    folder.mkdir(parents=True)
+    for name in ("results.json", "now.json", "recipes/yardstick.json"):
+        (tmp_path / "value" / name).write_text(f'{{"file": "{name}"}}', encoding="utf-8")
+    (tmp_path / "value" / "wallets.json").write_text("{}", encoding="utf-8")
+    for address, name in ((base, "results.json"), (base + "/now", "now.json"), (base + "/yardstick", "recipes/yardstick.json")):
+        answer = client.get(address)
+        assert answer.status_code == 200 and answer.get_json() == {"file": name}
+    for key in ("wallets", "results", "hold", "..%2Fresults", "%2e%2e/results.json"):
+        assert client.get(f"{base}/{key}").status_code == 404
+    assert client.post(base).status_code == 405
