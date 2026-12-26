@@ -138,13 +138,13 @@ const set = (name,value) => fs.writeFileSync("/scenarios/" + name, value);
       assert.equal(await page.locator("#aw-rows tr").count(),0);
       await message("What did my recipes choose?", "fresh desk update");
       set("desk","");
-      await find("health","Checks passed");
+      await find("health","All clear");
       await find("cash","$89.35");
       await page.route("**/api/astra/watch",route => route.abort());
       await find("health","Watch offline");
       await find("net","—");
       await page.unroute("**/api/astra/watch");
-      await find("health","Checks passed");
+      await find("health","All clear");
       await page.context().clearCookies();
       await page.waitForURL("**/signin");
     }

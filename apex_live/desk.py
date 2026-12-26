@@ -12,12 +12,15 @@ import time
 import httpx
 
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
+from kalshi_btc_lab.value.recipes import Bought
 
 from .exchange import Exchange, Expired, MARKET, Review, amount, check, within
-from .ledger import Ledger, SLOTS, finish, split
+from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, split
+from .picks import cannot
 from .orders import intent, exit_plan
 from .recipes import (
-    FAVORITES, LATE, RECIPES, candidate, deadline, five_minute, most_it_can_cost, same_target, share_cost,
+    FAVORITES, LATE, NOTES, POOR, QUIET, RECIPES, SELLS, VALUE, candidate, cheap_leader, dollars, five_minute, moment,
+    most_it_can_cost, same_target, share_cost, shortfall,
 )
 
 
@@ -57,7 +60,7 @@ class Desk(Ledger):
         self.heartbeat = None
         self.cursor = 0
         self.due = dict.fromkeys(SLOTS, 0)
-        # A five-minute recipe decides at one moment. It must have been running, with its cash known, by then.
+        # Most recipes decide at a fixed moment. The slot must have been running, with its cash known, by then.
         self.ready = dict.fromkeys(SLOTS, clock())
 
     def worker_ok(self):
@@ -107,6 +110,9 @@ class Desk(Ledger):
         if action == "sync_close":
             with self.writer:
                 return self.manual(slot, reference)
+        if action == "keep_stopped":
+            with self.writer:
+                return self.keep_stopped(slot, revision)
         with self.lock:
             state = self.slots[slot]
             if action in ("stop", "stop_all"):
@@ -145,6 +151,7 @@ class Desk(Ledger):
                     "Refresh and check the open trade before resuming sales.",
                 )
                 check(self.clock() < parse_utc(pos["close"]), "Waiting for settlement.")
+                check(state["recipe"] in RECIPES, REMOVED)
                 self.save(
                     {**state, "running": True, "exits_only": True},
                     {"action": "Resumed exits only", "ticker": reference},
@@ -174,7 +181,7 @@ class Desk(Ledger):
                 check(action == "start")
                 check(self.worker_ok(), "Order worker unavailable. Check Kalshi.")
                 key = recipe or state["recipe"]
-                check(key in RECIPES, "Select a live recipe.")
+                check(key in RECIPES, "Choose a recipe.")
                 size = state["quantity"] if quantity is None else quantity
                 check(type(size) is int and 1 <= size <= 100, "Choose 1 to 100 contracts.")
                 first = not state["funded"]
@@ -186,6 +193,17 @@ class Desk(Ledger):
                     check(budget is None, "Release the old allocation before assigning new cash.")
                     cash = amount(state["cash"], signed=True)
                     check(cash > 0, "No cash left. Release the allocation before starting again.")
+                short = shortfall(key, size, cash)
+                if short and not short["quantity"]:
+                    raise Review(cannot(short))
+                if short:
+                    least, has = dollars(short["need"], up=True), dollars(cash)
+                    raise Review(
+                        f"Not enough cash to buy. {size} contract{'s' if size > 1 else ''} cost{'s' if size == 1 else ''} "
+                        f"{least} or more. This slot has {has}. "
+                        + (f"Choose {short['fits']} contract{'s' if short['fits'] > 1 else ''} or fewer, or give it more cash."
+                           if short["fits"] else "That is too little cash for this recipe.")
+                    )
         available = client.balance()
         with self.lock:
             check(
@@ -338,19 +356,33 @@ class Desk(Ledger):
         if n:
             if pending["reason"] == "buy":
                 debit = gross + fees
+                pos = state["position"]
                 # The authenticated fill is authoritative even if its final fees
                 # exceeded the reservation. Carry the shortfall in this slot alone.
-                check(not state["position"])
                 changed["cash"] = str(amount(state["cash"], signed=True) - debit)
-                changed["position"] = dict(
-                    ticker=ticker,
-                    side=pending["outcome"],
-                    qty=str(n),
-                    cost=str(debit),
-                    proceeds="0",
-                    at=pending["at"],
-                    close=pending["close"],
-                )
+                if "share" in pending:
+                    # This recipe may buy more later, and what it bought so far decides how much.
+                    now = state["round"]
+                    check(now["ticker"] == ticker and now["minute"] == pending["minute"] and bool(now["buys"]) == bool(pos))
+                    buy = dict(minute=pending["minute"], side=pending["outcome"], share=pending["share"])
+                    changed["round"] = dict(now, buys=[*now["buys"], buy])
+                else:
+                    check(not pos)
+                if pos:
+                    check((pos["ticker"], pos["side"], pos["close"]) == (ticker, pending["outcome"], pending["close"]))
+                    changed["position"] = dict(
+                        pos, qty=str(amount(pos["qty"]) + n), cost=str(amount(pos["cost"]) + debit)
+                    )
+                else:
+                    changed["position"] = dict(
+                        ticker=ticker,
+                        side=pending["outcome"],
+                        qty=str(n),
+                        cost=str(debit),
+                        proceeds="0",
+                        at=pending["at"],
+                        close=pending["close"],
+                    )
                 event["action"] = "Bought"
             else:
                 pos = state["position"]
@@ -407,16 +439,47 @@ class Desk(Ledger):
         for i in positions:
             self.statuses[i] = "Settlement verified."
             self.ready[i] = self.clock()
+            if self.slots[i]["recipe"] not in RECIPES:
+                self.statuses[i] = REMOVED
 
     def notice(self, state, message):
         with self.lock:
             if self.slots[state["slot"]] is state:
                 self.statuses[state["slot"]] = message
 
-    def five_minute(self, q, state, now, ranges=None):
+    def keep_stopped(self, slot, revision):
+        """The owner's answer to a slot that stopped by itself. The caller holds the writer, because a change in the middle
+        of a step would make the worker drop another slot's order. From an old page it must not stop a slot that runs again."""
+        with self.lock:
+            state = self.slots[slot]
+            check((revision is None or state["rev"] == revision) and not state["running"] and self.halted[slot],
+                  "This slot changed. Check the latest details and try again.")
+            self.save(state, {"action": "Stopped"})
+            self.statuses[slot] = "Stopped. Check Kalshi for any position you still own."
+
+    def missed(self, state, reason, now):
+        """The price fits, but something else keeps the slot from buying. The status changes again within a moment."""
+        with self.lock:
+            if self.slots[state["slot"]] is state:
+                self.statuses[state["slot"]] = reason
+                self.skipped[state["slot"]] = dict(at=utc_iso(now), reason=reason)
+
+    def told(self, state, reason, now):
+        """Why a recipe with a fixed moment does not buy now."""
+        if reason == POOR:
+            self.missed(state, reason, now)
+        self.statuses[state["slot"]] = reason
+
+    def timed(self, q, state, now, ranges=None):
+        """What a recipe with a fixed moment buys now, or None and the reason."""
+        recipe, cash = RECIPES[state["recipe"]], amount(state["cash"], signed=True)
         since = max(parse_utc(state["since"]), self.ready[state["slot"]])
-        return five_minute(q, RECIPES[state["recipe"]], now, since,
-                           amount(state["cash"], signed=True), state["quantity"], ranges)
+        if recipe.key in FAVORITES:
+            return five_minute(q, recipe, now, since, cash, state["quantity"], ranges)
+        done = entered(state, q["ticker"])
+        bought = [Bought(b["minute"], b["side"], D(b["share"])) for b in done["buys"]]
+        return cheap_leader(q, recipe, now, since, cash, cash + exposure(state["position"]), state["quantity"],
+                            done["minute"], bought, ranges)
 
     def _attempt(self, slot):
         with self.lock:
@@ -449,19 +512,21 @@ class Desk(Ledger):
             return True
         if not state["running"] or (state["exits_only"] and not pos):
             return False
-        q = self.read_quote()
+        # The clock comes after the prices, so nothing they say can look as if it came from the future.
+        q, now = self.read_quote(), self.clock()
         if not fresh(q, now) or parse_utc(q["stamp"]) < parse_utc(state["since"]):
             self.notice(state, "Waiting for a fresh price.")
             return False
         ticker = q["ticker"]
         recipe = RECIPES[state["recipe"]]
         quantity = D(state["quantity"])
-        favorite = recipe.key in FAVORITES
-        cost = share_cost if favorite else most_it_can_cost
+        fixed = recipe.key not in QUIET
+        cost = share_cost if fixed else most_it_can_cost
+        late = LATE if recipe.key in FAVORITES else NOTES["passed"]
 
         def left():
-            """Seconds until a five-minute purchase may no longer leave."""
-            return (deadline(q) - self.clock()).total_seconds()
+            """Seconds until a purchase with a fixed moment may no longer leave."""
+            return (deadline - self.clock()).total_seconds()
 
         def leaving():
             """The same for the order itself. The offers that set its price must still be fresh, and the feed still sound."""
@@ -470,8 +535,9 @@ class Desk(Ledger):
             except FeedUnavailable:
                 return 0
             now = self.clock()
-            sound = fresh(latest, now) and fresh(newest, now) and newest["ticker"] == ticker and newest["five"] == q["five"]
-            return (deadline(q) - now).total_seconds() if sound else 0
+            sound = (fresh(latest, now) and fresh(newest, now) and newest["ticker"] == ticker
+                     and newest.get(signals) == q[signals])
+            return (deadline - now).total_seconds() if sound else 0
 
         with self.lock:
             if self.version != version:
@@ -481,22 +547,29 @@ class Desk(Ledger):
                 return False
             held = self.aggregate(ticker) if self.positions(ticker) else None
             expected = amount(held["qty"]) * (1 if held["side"] == "yes" else -1) if held else D(0)
-            if pos:
-                if pos["ticker"] != ticker or pos["close"] != q["close"]:
-                    return False
+            if pos and (pos["ticker"] != ticker or pos["close"] != q["close"]):
+                return False
+            # Some recipes look once a minute and can buy more than once in a round.
+            begun = entered(state, ticker) if recipe.key in VALUE else None
+            more = pos and begun and len(begun["buys"]) < recipe.buys and not state["exits_only"]
+            buying = not pos or more
+            if not buying:
                 if not exit_plan(q, pos, now, recipe.key):
-                    self.statuses[slot] = "Holding to settlement." if recipe.hold else "Watching for an exit."
+                    self.statuses[slot] = "Watching for an exit." if recipe.key in SELLS else "Holding to settlement."
                     return False
             else:
-                if state["last_market"] == ticker:
+                if state["last_market"] == ticker and not begun:
                     self.statuses[slot] = "This round is done. Waiting for the next one."
                     return False
-                if favorite:
-                    signal, reason = self.five_minute(q, state, now)
+                if fixed:
+                    signal, reason = self.timed(q, state, now)
                     if not signal:
-                        self.statuses[slot] = reason
+                        self.told(state, reason, now)
+                        if more:
+                            self.statuses[slot] = "Holding. It can buy more in this round."
                         return False
-                    side, limit, quantity = signal
+                    side, limit, quantity, *share = signal
+                    signals, deadline = moment(q, recipe.key)
                 else:
                     signal = candidate(q, recipe, quantity)
                     if not signal:
@@ -505,34 +578,34 @@ class Desk(Ledger):
                     side, limit = signal
                 rows = self.recorded(ticker)
                 if (held and held["side"] != side) or any(r["side"] != side for r in rows):
-                    self.statuses[slot] = "Opposite signal. This round already traded the other side."
+                    self.missed(state, "Opposite signal. This round already traded the other side.", now)
                     return False
                 needed = cost(limit, quantity)
                 if needed > amount(state["cash"], signed=True):
-                    self.statuses[slot] = "Not enough slot cash for this size."
+                    self.missed(state, "Not enough slot cash for this size.", now)
                     return False
                 if self.cap and self.spent(ticker) + needed > D(self.cap):
-                    self.statuses[slot] = "Combined round limit reached."
+                    self.missed(state, "Combined round limit reached.", now)
                     return False
                 allocated = sum(max(D(0), amount(s["cash"], signed=True)) for s in self.slots.values())
-        timed = favorite and not pos
+        timed = fixed and buying
         try:
             # Once the purchase can no longer leave, stop asking. Another slot may need to sell.
             with within(left if timed else None):
-                if not pos:
+                if buying:
                     self.due[slot] = time.monotonic() + 1
                     if self.client.balance() < allocated:
-                        self.notice(state, "Combined slot cash exceeds available funds. Check balance.")
+                        self.missed(state, "Combined slot cash exceeds available funds. Check balance.", now)
                         return False
                     market = self.client.market(ticker)
                     check(
                         parse_utc(market["close_time"]) == parse_utc(q["close"])
                         and parse_utc(market["open_time"]) == parse_utc(q["open"])
                     )
-                    if favorite and not same_target(q["five"], market):
+                    if fixed and not same_target(q[signals], market):
                         self.notice(state, "Kalshi shows another price to beat. Not buying now.")
                         return False
-                if not pos and rows and not held:
+                if buying and rows and not held:
                     # A previous slot finished before this entry. Verify the entire flat round.
                     check(not self.client._remaining_fills(dict(qty="0", ticker=ticker, side=side), rows))
                 else:
@@ -540,7 +613,7 @@ class Desk(Ledger):
         except (Expired, httpx.TimeoutException) as exc:
             if not timed or isinstance(exc, httpx.TimeoutException) and left() > 0:
                 raise
-            self.notice(state, LATE)
+            self.notice(state, late)
             return False
         with self.lock:
             if self.version != version or self.slots[slot] is not state:
@@ -554,24 +627,30 @@ class Desk(Ledger):
                 or parse_utc(latest["stamp"]) < parse_utc(q["stamp"])
             ):
                 return False
-            if pos:
+            update = {}
+            if not buying:
                 req = exit_plan(latest, pos, now, recipe.key)
                 if not req:
                     return False
-            elif favorite:
+            elif fixed:
                 # Prices move while the account is checked. Size the order again on the newest offers,
-                # inside the same five seconds. The Bitcoin reading must still be the one that was checked.
-                signal, reason = self.five_minute(latest, state, now, market["price_ranges"])
-                if not signal or latest["five"] != q["five"]:
-                    self.statuses[slot] = reason or "Waiting for a fresh price."
+                # inside the same five seconds. The signal must still be the one that was checked.
+                signal, reason = self.timed(latest, state, now, market["price_ranges"])
+                if not signal or latest.get(signals) != q[signals]:
+                    self.told(state, reason or "Waiting for a fresh price.", now)
                     return False
-                side, limit, quantity = signal
+                side, limit, quantity, *share = signal
                 needed = cost(limit, quantity)
                 if self.cap and self.spent(ticker) + needed > D(self.cap):
-                    self.statuses[slot] = "Combined round limit reached."
+                    self.missed(state, "Combined round limit reached.", now)
                     return False
                 req = intent(ticker, side, quantity, limit, "buy", q["close"], now)
                 req["reserve"] = str(needed)
+                if share:
+                    # This minute counts as used from here on, whatever happens to the order.
+                    minute = q[signals]["minute"]
+                    req.update(minute=minute, share=str(share[0]))
+                    update = dict(round=dict(ticker=ticker, recipe=recipe.key, minute=minute, buys=begun["buys"]))
             else:
                 if (
                     parse_utc(latest["close"]) - now
@@ -582,7 +661,7 @@ class Desk(Ledger):
                 req = intent(ticker, side, quantity, limit, "buy", q["close"], now)
                 req["reserve"] = str(needed)
             self.save(
-                dict(state, pending=req, last_market=ticker),
+                dict(state, pending=req, last_market=ticker, **update),
                 dict(action="Sending order", ticker=ticker, request=req),
             )
             self.due[slot] = time.monotonic() + 0.25
@@ -596,7 +675,7 @@ class Desk(Ledger):
                         dict(self.slots[slot], pending=None),
                         dict(action="Ran out of time. Nothing was sent.", ticker=ticker),
                     )
-                    self.statuses[slot] = LATE
+                    self.statuses[slot] = late
                     return False
                 # Connection setup failed before any request, or the server explicitly rejected it.
                 code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "connection"
@@ -623,12 +702,16 @@ class Desk(Ledger):
 
     def step(self, *, scheduled=False):
         # One exchange write at a time. Prefer outstanding receipts, then sales,
-        # then new entries. Rotate ties so a busy slot cannot starve the others.
+        # then purchases. Rotate ties so a busy slot cannot starve the others.
         with self.writer:
             with self.lock:
                 order = SLOTS[self.cursor :] + SLOTS[: self.cursor]
                 work = sorted(
-                    order, key=lambda i: (not self.slots[i]["pending"], not self.slots[i]["position"])
+                    order,
+                    key=lambda i: (
+                        not self.slots[i]["pending"],
+                        not (self.slots[i]["position"] and self.slots[i]["recipe"] in SELLS),
+                    ),
                 )
             for i in work:
                 if scheduled and self.due[i] > time.monotonic():

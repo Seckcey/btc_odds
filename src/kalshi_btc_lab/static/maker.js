@@ -94,7 +94,7 @@
   put(method, "p", "", "Use one signal per recipe per round. Buy now keeps the original maximum price from that signal. Waiting posts an offer at the best bid, capped by that price. Post-only means the offer waits for a seller instead of buying an existing offer. Both assume 250 milliseconds of order travel time. The waiting offer lasts up to 10 seconds from the signal and ends before the final minute of the round.");
   put(method, "p", "", "Waiting uses an estimated $0 maker trading fee. Balance rounding can still cost a fraction of a cent. Public trades and the number of buyers ahead of us help estimate whether we buy some, all or none of the contracts. We count partial fills at the amount bought. Real order priority, delays, prices and fees can differ. Lower fees alone do not mean a better net result.");
   put(method, "p", "", "The queue estimate uses displayed order depth and public trades. When displayed size shrinks, we estimate that buyers ahead have left. Once our offer is resting, a seller crossing its price can fill it. These are estimates, not guaranteed fills. Missing data is excluded. A late round result may take time to arrive, so its net result stays pending.");
-  put(method, "p", "", "The test begins with the next full round after setup. It tracks two recipes independently. The totals are not spendable cash or a portfolio return. These tests leave all 37 practice accounts alone and never place live orders. Both recipes may act in one round. A missed winner means buying now made money but waiting bought nothing. An avoided loss means buying now lost money but waiting bought nothing.");
+  put(method, "p", "", "The test begins with the next full round after setup. The totals are not spendable cash or a portfolio return. This test leaves the practice accounts alone and never places live orders. A missed winner means buying now made money but waiting bought nothing. An avoided loss means buying now lost money but waiting bought nothing.");
   const stamp = put(root, "p", "maker-stamp", "Updates about every 5 seconds while this panel is visible.");
   stamp.id = "maker-updated";
   let latestData = null, error = false, busy = false, timer = null, controller = null, pageActive = true;
@@ -122,18 +122,18 @@
     fees.textContent = !hasComparisons ? emptyLabel : numeric(total.now?.fees) && numeric(total.wait?.fees) ? signed(Number(total.now.fees) - Number(total.wait.fees)) : "Unknown";
     compared.textContent = count(total.compared);
     outcomes.textContent = counted(total.signals, "signal") + " · " + count(total.pending) + " pending · " + count(total.excluded) + " excluded/unknown · " + tradeoffsText(total);
-    sample.textContent = counted(total.rounds, "distinct finished round") + " · Average net difference per finished signal: " + (hasComparisons ? signed(total.mean) : emptyLabel) + ". Small samples can be misleading. Both recipes can share a round, so comparisons are not independent evidence of future profit.";
+    sample.textContent = counted(total.rounds, "distinct finished round") + " · Average net difference per finished signal: " + (hasComparisons ? signed(total.mean) : emptyLabel) + ". Small samples can be misleading.";
     const reasons = total.exclusions && typeof total.exclusions === "object" && !Array.isArray(total.exclusions) ? Object.entries(total.exclusions) : [];
     exclusions.textContent = reasons.length ? "Why observations were left out: " + reasons.map(([reason, value]) => reason + " (" + count(value) + ")").join(" · ") : Number(total.excluded) > 0 ? "Some observations were left out. Reasons are not available yet." : data.totals ? "No excluded reasons reported." : "Exclusion details are unavailable.";
     const seen = new Set();
     rangesBody.replaceChildren();
     for (const row of data.rows || []) {
-      if (!["settle", "lower_settle"].includes(row.key) || seen.has(row.key)) continue;
+      if (seen.has(row.key)) continue;
       seen.add(row.key);
       if (!rowNodes.has(row.key)) rowNodes.set(row.key, createRow(row.key));
       const ui = rowNodes.get(row.key);
       ui.card.hidden = false;
-      ui.title.textContent = row.name || (row.key === "settle" ? "Hold to the result" : "Lower-price hold to the result");
+      ui.title.textContent = row.name || "Hold to the result";
       ui.caption.textContent = ui.title.textContent + ": immediate purchase and ten-second waiting results";
       ui.size.textContent = count(row.quantity) + " contracts per signal · same signal, same size";
       const rowCompared = numeric(row.compared) && Number(row.compared) > 0;

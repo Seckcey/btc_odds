@@ -65,12 +65,21 @@ def load_market(markets, ticker):
     return dict(row) if row else None
 
 
+def saved(db, *states):
+    """The recorded comparisons of the recipes that still take part."""
+    keys = [r.key for r in RECIPES.values()]
+    query = f"SELECT body FROM pairs WHERE recipe IN ({','.join('?' * len(keys))})"
+    if states:
+        query += f" AND state IN ({','.join('?' * len(states))})"
+    return [row[0] for row in db.execute(query, (*keys, *states))]
+
+
 def register(db, markets, orders, started, now, since_stamp):
     """Freeze the first buy decision, even if the originating paper order never filled."""
     since = parse_utc(started)
     decisions = orders.execute(
         "SELECT ticker,side,experiment_id,submitted_at_utc,limit_price FROM paper_orders "
-        "WHERE experiment_id IN (?,?) AND side_action='buy' AND submitted_at_utc>=? "
+        f"WHERE experiment_id IN ({','.join('?' * len(RECIPES))}) AND side_action='buy' AND submitted_at_utc>=? "
         "ORDER BY submitted_at_utc,intent_id", (*RECIPES, since_stamp)).fetchall()
     next_scan = utc_iso(now - timedelta(minutes=30))
     with db:
@@ -171,10 +180,10 @@ def tick(db, root, home, now, *, replay=compare, cache=None):
     try:
         with closing(open_reader(root)) as markets, closing(trial_reader(root)) as orders:
             cache["since"] = register(db, markets, orders, started, now, cache.get("since", started))
-            pending = db.execute("SELECT body FROM pairs WHERE state IN ('watching','settling')").fetchall()
+            pending = saved(db, "watching", "settling")
             if isinstance(replay, Replay):
                 replay.release_if_orphaned(set(db.execute("SELECT recipe,ticker FROM pairs WHERE state='watching'")))
-            for (body,) in pending:
+            for body in pending:
                 pair = json.loads(body)
                 market = load_market(markets, pair["ticker"])
                 try:
@@ -193,7 +202,7 @@ def tick(db, root, home, now, *, replay=compare, cache=None):
         state = "delayed"
         LOG.warning("Practice source unavailable. Retrying without discarding observations.")
     if cache.get("version") != db.total_changes:
-        records = [json.loads(row[0]) for row in db.execute("SELECT body FROM pairs")]
+        records = [json.loads(body) for body in saved(db)]
         cache["summary"] = report(records, started=started, now=now, ticker=ticker, state=state)
         cache["version"] = db.total_changes
     summary = cache["summary"]

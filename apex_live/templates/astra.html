@@ -33,17 +33,16 @@
   <div class="aw-columns">
     <div class="aw-overview">
       <h3>Desk check</h3>
-      <div id="aw-issues" role="status"></div>
+      <ul id="aw-issues" role="status" aria-label="What needs you"></ul>
       <div id="aw-totals">
         <div><span>Free cash</span><b id="aw-cash">—</b></div>
         <div><span>At risk</span><b id="aw-risk">—</b></div>
-        <div><span>Net after fees</span><b id="aw-net">—</b></div>
+        <div><span>Profit after fees</span><b id="aw-net">—</b></div>
       </div>
       <p id="aw-trades"></p>
       <p id="aw-note"></p>
-      <p id="aw-review"></p>
       <details id="aw-alerts">
-        <summary>Recent alerts <span id="aw-count"></span></summary>
+        <summary>Past alerts <span id="aw-count"></span></summary>
         <ol id="aw-events"></ol>
         <small>Alerts appear here. Email is off.</small>
       </details>
@@ -60,7 +59,7 @@
       </div>
       <form id="aw-ask" method="post" action="/api/astra/ask">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
-        <input id="aw-question" name="question" aria-label="Ask about your recipes" maxlength="320" placeholder="Ask about a slot, fees or the next review…" autocomplete="off" required>
+        <input id="aw-question" name="question" aria-label="Ask about your recipes" maxlength="320" placeholder="Ask about a slot, fees or cash…" autocomplete="off" required>
         <button type="submit">Ask <span aria-hidden="true">↑</span></button>
       </form>
       <small>{{ "Simulated AI" if astra_demo else "Local answers" }} · No credits used · Can’t place orders</small>

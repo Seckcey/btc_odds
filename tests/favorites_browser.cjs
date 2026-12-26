@@ -9,7 +9,7 @@ const assert = require("node:assert/strict");
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
     const now = () => new Date().toISOString();
-    const combos = [150, 200, 250, 300].flatMap(gap => [5, 10, 25, 50, 100].map(percent => ({gap, percent})));
+    const combos = [150, 250, 300].flatMap(gap => (gap === 150 ? [5, 10] : [5, 10, 25, 50, 100]).map(percent => ({gap, percent})));
     const row = ({gap, percent}, changes = {}) => ({
       key: `gap${gap}_pct${percent}`, name: `$${gap} gap · ${percent}% of available cash`, gap, percent, start: "100.0000",
       balance: "100.0000", available: "100.0000", at_risk: "0.0000", net: "0.0000", roi_percent: 0, settled: 0, wins: 0, losses: 0,
@@ -19,7 +19,7 @@ const assert = require("node:assert/strict");
     const history = combos.map(c => row(c));
     const set = (list, key, changes) => Object.assign(list.find(r => r.key === key), changes);
     // As text, "9.5000" sorts above "12.0000". The page must compare them as numbers.
-    set(history, "gap200_pct25", {net: "12.0000", roi_percent: 12, balance: "112.0000", settled: 40, wins: 38, losses: 2, win_rate_percent: 95, average_loss: "-8.0000", largest_loss: "-9.0000", max_drawdown_percent: 9, qualified: 44, entered: 40, missed: 4, missed_reasons: {book_gap: 3, no_fill: 1}});
+    set(history, "gap250_pct25", {net: "12.0000", roi_percent: 12, balance: "112.0000", settled: 40, wins: 38, losses: 2, win_rate_percent: 95, average_loss: "-8.0000", largest_loss: "-9.0000", max_drawdown_percent: 9, qualified: 44, entered: 40, missed: 4, missed_reasons: {book_gap: 3, no_fill: 1}});
     set(history, "gap150_pct5", {net: "9.5000", roi_percent: 9.5, balance: "109.5000", settled: 60, wins: 58, losses: 2, win_rate_percent: 96.67, average_loss: "-2.0000"});
     set(history, "gap300_pct100", {net: "-99.4000", roi_percent: -99.4, balance: "0.6000", available: "0.6000", settled: 8, wins: 7, losses: 1, win_rate_percent: 87.5, average_loss: "-120.0000", missed: 2, qualified: 10, missed_reasons: {budget_too_small: 2}, budget_too_small: 2, status: "budget_too_small"});
     set(history, "gap250_pct100", {net: "-100.0000", roi_percent: -100, balance: "0.0000", available: "0.0000", settled: 3, losses: 3, status: "bankrupt", bankrupt: true, bankrupt_since: "2026-12-20T03:15:05.000000Z", name: "$250 gap · <img src=x>"});
@@ -33,7 +33,7 @@ const assert = require("node:assert/strict");
       history: experiment("history", history), forward: experiment("forward", combos.map(c => row(c)),
         {coverage: {first: null, last: null, expected: 0, missing: 0, games: 0, evaluated: 0, unpriced: 0, excluded: 0, unpriced_reasons: {}, excluded_reasons: {}}})};
     const game = {ticker: "KXBTC15M-TEST-00", opened: "2026-12-20T10:00:00Z", closed: "2026-12-20T10:15:00Z", state: "settled", reason: null, side: "yes", budget: "25.0000",
-      limit_price: "0.80", requested: "30", quantity: "30", cost: "24.3360", fees: "0.3360", payout: "30", settled: "2026-12-20T10:15:05Z", net: "5.6640", price: "100200", strike: "100000", gap: "200", fills: []};
+      limit_price: "0.80", requested: "30", quantity: "30", cost: "24.3360", fees: "0.3360", payout: "30", settled: "2026-12-20T10:15:05Z", net: "5.6640", price: "100250", strike: "100000", gap: "250", fills: []};
     let calls = 0, details = [], failing = false, packs = 0;
     await page.route("**/api/practice/favorites**", r => {
       const path = new URL(r.request().url()).pathname.replace("/api/practice/favorites", "");
@@ -68,15 +68,15 @@ const assert = require("node:assert/strict");
 
     // The experiments stay apart, and the empty one says so.
     const past = root.locator('[data-experiment="history"]'), live = root.locator('[data-experiment="forward"]');
-    assert.match(await past.textContent(), /Ahead so far · \$200 gap · 25% of available cash · \+\$12\.00 \(12\.00%\) after 40 games/);
+    assert.match(await past.textContent(), /Ahead so far · \$250 gap · 25% of available cash · \+\$12\.00 \(12\.00%\) after 40 games/);
     assert.match(await past.textContent(), /150 games judged of 200 quarter hours/);
     assert.match(await live.textContent(), /No qualifying game has settled yet/);
     assert.match(await root.locator("#favorites-both").textContent(), /None yet/);
     assert.equal(await root.locator('[data-mode="history"]').getAttribute("aria-pressed"), "true");
 
     // Sorting compares numbers. Unknown figures stay last both ways.
-    assert.equal((await names()).length, 20);
-    assert.deepEqual((await names()).slice(0, 2), ["gap200_pct25", "gap150_pct5"]);
+    assert.equal((await names()).length, 12);
+    assert.deepEqual((await names()).slice(0, 2), ["gap250_pct25", "gap150_pct5"]);
     assert.equal((await names()).at(-1), "gap250_pct100");
     await compare.getByRole("button", {name: /^Net profit/}).focus();
     await page.keyboard.press("Enter");
@@ -84,9 +84,9 @@ const assert = require("node:assert/strict");
     assert.equal(await compare.locator('th[aria-sort="ascending"]').count(), 1);
     assert.equal(await page.evaluate(() => document.activeElement.id), "favorites-by-net");
     await compare.getByRole("button", {name: "Average loss"}).click();
-    assert.deepEqual((await names()).slice(0, 3), ["gap150_pct5", "gap200_pct25", "gap300_pct100"]);
+    assert.deepEqual((await names()).slice(0, 3), ["gap150_pct5", "gap250_pct25", "gap300_pct100"]);
     await compare.getByRole("button", {name: /^Average loss/}).click();
-    assert.deepEqual((await names()).slice(0, 3), ["gap300_pct100", "gap200_pct25", "gap150_pct5"]);
+    assert.deepEqual((await names()).slice(0, 3), ["gap300_pct100", "gap250_pct25", "gap150_pct5"]);
     await root.getByLabel("Sort by").selectOption("settled");
     assert.equal((await names())[0], "gap150_pct5");
     // Every figure has its own column.
@@ -103,11 +103,11 @@ const assert = require("node:assert/strict");
     assert.match(await cover.textContent(), /No fresh BRTI price known at the cutoff · 15 games/);
 
     // One combination, from the keyboard.
-    await compare.locator("#favorites-open-gap200_pct25").focus();
+    await compare.locator("#favorites-open-gap250_pct25").focus();
     await page.keyboard.press("Enter");
     const detail = root.locator("#favorites-detail");
     await detail.getByRole("img", {name: /Balance after each settled game, from \$100\.00 to \$112\.00/}).waitFor();
-    assert.deepEqual(details, ["/history/gap200_pct25"]);
+    assert.deepEqual(details, ["/history/gap250_pct25"]);
     assert.match(await detail.textContent(), /A break in the order book feed \(3\)/);
     assert.match(await detail.locator("tbody tr").first().textContent(), /Down.*Missed · A break in the order book feed/);
     assert.match(await detail.locator("tbody tr").nth(1).textContent(), /Up.*80¢.*Won.*\+\$5\.66/);
@@ -116,18 +116,18 @@ const assert = require("node:assert/strict");
     await wake();
     await page.waitForTimeout(200);
     assert.equal(details.length, 1);
-    assert.equal(await page.evaluate(() => document.activeElement.id), "favorites-open-gap200_pct25");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "favorites-open-gap250_pct25");
 
     // The other experiment has its own figures and its own games.
     await root.locator('[data-mode="forward"]').click();
     await detail.getByRole("heading", {name: /Forward test/}).waitFor();
     await detail.getByRole("img").waitFor();
-    assert.equal(details.at(-1), "/forward/gap200_pct25");
+    assert.equal(details.at(-1), "/forward/gap250_pct25");
     assert.match(await cover.textContent(), /No game has been counted yet/);
     await root.locator('[data-mode="history"]').click();
 
     // A combination that is ahead in both appears once each side has enough games.
-    set(reply.forward.recipes, "gap200_pct25", {net: "3.0000", roi_percent: 3, settled: 31});
+    set(reply.forward.recipes, "gap250_pct25", {net: "3.0000", roi_percent: 3, settled: 31});
     reply.forward.computed_at = now();
     await wake();
     await root.locator("#favorites-both li").waitFor();
@@ -162,7 +162,7 @@ const assert = require("node:assert/strict");
     failing = true;
     await wake();
     await root.getByText(/could not be loaded.*may be out of date/).waitFor();
-    assert.equal((await names()).length, 20);
+    assert.equal((await names()).length, 12);
     failing = false;
     reply.history = reply.forward = null;
     await wake();

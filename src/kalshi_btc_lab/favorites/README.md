@@ -1,8 +1,8 @@
 # Five-Minute Favorites
 
-Twenty paper wallets answer one question. Does it pay to back the leader five minutes before a 15-minute game closes?
+Twelve paper wallets answer one question. Does it pay to back the leader five minutes before a 15-minute game closes?
 
-The recipes combine a minimum gap between BRTI and the price to beat ($150, $200, $250 or $300) with a share of available cash (5, 10, 25, 50 or 100 percent). Each wallet starts with $100 in history and a separate $100 in forward. Winnings compound. Nothing is borrowed, reset or topped up.
+The recipes combine a minimum gap between BRTI and the price to beat with a share of available cash. At $250 and $300 they try 5, 10, 25, 50 and 100 percent, and at $150 they try 5 and 10 percent. Each wallet starts with $100 in history and a separate $100 in forward. Winnings compound. Nothing is borrowed, reset or topped up.
 
 ## Rules
 
@@ -25,7 +25,7 @@ Restarts resume both files. Every game and its entries are saved in one transact
 
 **Settlement time.** History needs the exchange's own settlement time. If it is missing, or lies before the close, the game is excluded for every wallet as `settlement_time`. The close is not a substitute. The money was not there yet at the close, and using it would let a later purchase spend a win too early. A game without a final result is excluded as `unsettled`. Both wait up to a day for the collector to fill them in. A market that only an old import knows is decided at once, because nothing more can arrive for it.
 
-**Frozen rules.** [rules.py](rules.py) fingerprints the settings, the Favorites decision and wallet code, and the shared code behind them. That is all of `economics`, `orderbook`, `paper_broker`, `quiet_worker` and `time_utils`, and the few functions used from the collector, storage, lab and discovery modules. If any of it changes, even a comment, the worker refuses to open the old wallets. Keep the old folder and use a new one. Reports, reason texts, the page and the evidence pack are not part of the fingerprint.
+**Frozen rules.** [rules.py](rules.py) fingerprints the settings, the Favorites decision and wallet code, and the shared code behind them. That is all of `economics`, `orderbook`, `paper_broker`, `quiet_worker` and `time_utils`, and the few functions used from the collector, storage, lab and discovery modules. If any of it changes, even a comment, the worker refuses to open the old wallets. Keep the old folder and use a new one. The one exception is taking a recipe out. The old code then goes into `EARLIER`, so the other wallets keep their money, games and start date. The entries of the recipe that left stay in the file, and nothing reads them. Reports, reason texts, the page and the evidence pack are not part of the fingerprint.
 
 If the worker is away at a cutoff, or cannot decide within 5 seconds of it, qualifying recipes record a miss. They never trade late.
 
@@ -42,11 +42,11 @@ Open positions count at cost, so `balance` is always the start plus `net`. Drawd
 
 ## Limits
 
-- Paper fills cannot show queue position, hidden liquidity or the effect of the order on the market. Each wallet sees the full displayed depth, so the 20 results cannot be added together. Results at large balances are optimistic.
+- Paper fills cannot show queue position, hidden liquidity or the effect of the order on the market. Each wallet sees the full displayed depth, so the 12 results cannot be added together. Results at large balances are optimistic.
 - A 5 or 10 percent budget often buys only a few contracts, and a small wallet may be unable to buy one.
 - Games with bad recordings are not random. Fast markets may be missing more often.
 - Some quiet games are lost too. After about 2.5 silent seconds the collector asks for a new snapshot. If that uses up a sequence number, the recording cannot prove that no update was lost, and the game counts as `book_unconfirmed`.
-- History was recorded before these rules were chosen, and 20 recipes on the same games will differ by luck. The largest historical return is not evidence by itself. Forward results carry more weight.
+- History was recorded before these rules were chosen, and 12 recipes on the same games will differ by luck. The largest historical return is not evidence by itself. Forward results carry more weight.
 - History needs raw BRTI, a recorded strike and, for a qualifying game, a complete WebSocket book. Older package data has none of these and is excluded.
 - Forward learns results from the collector. After a long collector outage a position can stay open until its market row is final.
 

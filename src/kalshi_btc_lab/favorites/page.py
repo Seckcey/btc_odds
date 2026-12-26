@@ -4,7 +4,7 @@ FAVORITES_PAGE = """
 <section id="favorites" class="glance-section" aria-labelledby="favorites-title" hidden>
   <span class="lab-kicker">PAPER ONLY · AUTOMATIC RESEARCH</span>
   <h2 id="favorites-title">Five-Minute Favorites</h2>
-  <p>Does it pay to back the leader five minutes before a game closes? Twenty separate $100 paper wallets try it. Each one waits for a different gap between Bitcoin and the price to beat and spends a different share of its cash. Nothing here can place a real order.</p>
+  <p>Does it pay to back the leader five minutes before a game closes? Twelve separate $100 paper wallets try it. Each one waits for a different gap between Bitcoin and the price to beat and spends a different share of its cash. Nothing here can place a real order.</p>
   <p id="favorites-status" role="status">Waiting for the first results…</p>
   <div id="favorites-glance"></div>
   <div id="favorites-both"></div>
@@ -19,7 +19,7 @@ FAVORITES_PAGE = """
     <h3 id="favorites-rules-title">How does it work?</h3>
     <ol>
       <li>At exactly 5:00 left, take the newest Bitcoin index price (BRTI) that had already arrived. It must be at most 3 seconds old.</li>
-      <li>Compare it with the price to beat. Above it means Up. Below it means Down. A wallet joins only when the gap reaches its minimum of $150, $200, $250 or $300. An exact match counts.</li>
+      <li>Compare it with the price to beat. Above it means Up. Below it means Down. A wallet joins only when the gap reaches its minimum of $150, $250 or $300. An exact match counts.</li>
       <li>Spend 5, 10, 25, 50 or 100 percent of the cash available in that wallet on whole contracts, fees included. The order arrives a quarter second later. It fills only from the offers shown at that moment, and the rest is canceled. A quiet market is fine. If the next update does not show that the price feed was still running, the game counts as missed.</li>
       <li>Hold until Kalshi’s official result. There is no early sale, stop or second try.</li>
     </ol>
@@ -27,7 +27,7 @@ FAVORITES_PAGE = """
       <summary>Why are there two experiments?</summary>
       <p><strong>History replay</strong> works through every recorded game from before the forward test began, in order. It uses only what had been received by each cutoff. The rules were picked after these games were recorded, so a good past can be luck.</p>
       <p><strong>Forward test</strong> judges each new game as it happens. It started with the first full game after setup. A cutoff that the worker did not see counts as missed. It never buys late. These results carry more weight.</p>
-      <p>Each experiment has its own 20 wallets. Never add the two together, and never add the wallets together, because they bet on the same games.</p>
+      <p>Each experiment has its own 12 wallets. Never add the two together, and never add the wallets together, because they bet on the same games.</p>
     </details>
     <details>
       <summary>What do the words mean?</summary>

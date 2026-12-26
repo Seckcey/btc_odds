@@ -8,7 +8,7 @@ import sqlite3
 from ..time_utils import parse_utc, utc_iso
 from .execution import payout
 from .recipes import RECIPES, START
-from .rules import RULES
+from .rules import EARLIER, RULES
 
 # The triggers make saved evidence final. An open entry can be paid once, and nothing else can ever change.
 SCHEMA = """
@@ -55,15 +55,17 @@ class Ledger:
             self.db.executemany("INSERT OR IGNORE INTO meta VALUES(?,?)", dict(
                 mode=mode, rules=RULES, boundary=utc_iso(boundary), created=utc_iso(now)).items())
         meta = {r["key"]: r["value"] for r in self.db.execute("SELECT key,value FROM meta")}
-        if meta["mode"] != mode or meta["rules"] != RULES:
+        if meta["mode"] != mode or meta["rules"] not in (RULES, *EARLIER):
             self.db.close()
             raise RulesChanged(f"{mode} ledger was created under other rules")
         self.mode, self.created = mode, meta["created"]
         self.boundary = parse_utc(meta["boundary"])
         # Balances are always the start plus recorded payouts minus recorded costs. Nothing else can move them.
+        # A recipe that was taken out keeps its entries on file but has no wallet any more.
         self.cash = {r.key: START for r in RECIPES}
         for row in self.db.execute("SELECT recipe,cost,payout FROM entries WHERE state!='missed'"):
-            self.cash[row["recipe"]] += D(row["payout"] or 0) - D(row["cost"])
+            if row["recipe"] in self.cash:
+                self.cash[row["recipe"]] += D(row["payout"] or 0) - D(row["cost"])
         self.version = 0
 
     def close(self):
@@ -109,13 +111,15 @@ class Ledger:
                 self.db.execute("UPDATE entries SET state='settled',payout=?,settled=? "
                                 "WHERE recipe=? AND ticker=? AND state='open'", (str(amount), utc_iso(at), recipe, ticker))
         for recipe, amount in paid.items():
-            self.cash[recipe] += amount
+            if recipe in self.cash:
+                self.cash[recipe] += amount
         self.version += bool(paid)
 
     def entries(self):
-        """Every qualifying opportunity, oldest game first."""
+        """Every qualifying opportunity of the wallets above, oldest game first."""
         return [dict(r) for r in self.db.execute(
-            "SELECT e.*,g.opened,g.closed,g.signal FROM entries e JOIN games g USING(ticker) ORDER BY g.opened,e.ticker")]
+            "SELECT e.*,g.opened,g.closed,g.signal FROM entries e JOIN games g USING(ticker) ORDER BY g.opened,e.ticker")
+                if r["recipe"] in self.cash]
 
     def tally(self):
         """Counts of games by state and reason."""

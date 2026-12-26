@@ -119,8 +119,7 @@ def test_taker_fee_and_maker_fee_are_distinct_and_settlement_includes_fees():
 
 
 @pytest.mark.parametrize("side", ["yes", "no"])
-@pytest.mark.parametrize("key,size", [("settle", 7), ("lower_settle", 3)])
-def test_compare_respects_original_ceiling_and_bid(monkeypatch, tmp_path, side, key, size):
+def test_compare_respects_original_ceiling_and_bid(monkeypatch, tmp_path, side):
     before = book(side, asks=((".60", "7"), (".80", "100")))
     standing = book(side, asks=((".60", "2"), (".61", "100")))
     seen = []
@@ -129,12 +128,11 @@ def test_compare_respects_original_ceiling_and_bid(monkeypatch, tmp_path, side, 
         seen.append(args)
         return before, standing, [print_at(side, qty="100")], []
     monkeypatch.setattr(maker, "observe", observe)
-    pair = maker.compare(tmp_path, signal(side, key))
+    pair = maker.compare(tmp_path, signal(side))
     assert D(pair["limit"]) == D(".80")
     assert D(pair["bid"]) == D(".50")
-    assert D(pair["now"]["qty"]) == size
-    assert D(pair["now"]["gross"]) == D("1.2") + (size - 2) * D(".61")
-    assert D(pair["wait"]["qty"]) == size
+    assert D(pair["now"]["qty"]) == D(pair["wait"]["qty"]) == 7
+    assert D(pair["now"]["gross"]) == D("1.2") + 5 * D(".61")
     assert pair["now"]["net"] is pair["wait"]["net"] is None
     assert seen[0][0:2] == (tmp_path, TICKER)
     assert seen[0][-3:] == (NOW, ARRIVAL, DEADLINE)
@@ -174,7 +172,7 @@ def record(key="settle", state="settled", qty="7", net="1", wait_qty="0", wait_n
 
 def test_summary_separates_pending_excluded_missed_wins_avoided_losses_and_partials():
     records = [record(net="2"), record(net="-3"),
-               record(key="lower_settle", qty="2", net=".8", wait_qty="1", wait_net=".4"),
+               record(qty="2", net=".8", wait_qty="1", wait_net=".4"),
                record(state="pending", net=None, wait_net=None),
                dict(key="settle", state="excluded")]
     original = deepcopy(records)
@@ -189,15 +187,14 @@ def test_summary_separates_pending_excluded_missed_wins_avoided_losses_and_parti
     assert records == original
 
 
-def test_report_groups_recipes_and_shows_latest_pending_without_counting_as_settled():
-    records = [record(), record(key="lower_settle", qty="3", net="-1"),
+def test_report_shows_latest_pending_without_counting_as_settled():
+    records = [record(), record(qty="3", net="-1"),
                record(state="pending", net=None, wait_net=None, at=NOW + timedelta(seconds=1))]
     report = maker.report(records, started=utc_iso(NOW), now=NOW, ticker=TICKER, state="running")
-    rows = {row["key"]: row for row in report["rows"]}
-    assert set(rows) == {"settle", "lower_settle"}
-    assert rows["settle"]["quantity"] == 7 and rows["lower_settle"]["quantity"] == 3
-    assert rows["settle"]["latest"]["state"] == "pending"
-    assert rows["settle"]["compared"] == rows["settle"]["pending"] == 1
+    [row] = report["rows"]
+    assert row["key"] == "settle" and row["quantity"] == 7
+    assert row["latest"]["state"] == "pending"
+    assert row["compared"] == 2 and row["pending"] == 1
     assert report["mode"] == "practice" and report["totals"]["compared"] == 2
     empty = maker.report([], started=None, now=NOW, ticker=None, state="waiting")
     assert all(row["latest"] is None for row in empty["rows"])

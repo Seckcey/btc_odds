@@ -9,12 +9,12 @@ import math
 from pathlib import Path
 import random
 
-from ..lab_plan import ALL, RULES, STRESS, catalog
+from ..lab_plan import ALL, RULES
 
 TRAIN, HOLD, FORWARD = 144, 48, 14 * 96
 BUDGETS = (50, 100, 150, 250, 500, 600, 1000)
 SIZES = (3, 7, 15)
-FAMILIES = tuple(dict.fromkeys(r["family"] for r in catalog() if r["desk"]))
+FAMILIES = tuple(ALL)
 BASE = dict(slots=[["settle", 7]], cap=7, allocation=100)
 JANUARY = datetime(2027, 1, 1, 8, tzinfo=timezone.utc)
 
@@ -38,20 +38,14 @@ def signal_group(key):
 
 
 def proposals(number):
-    """Deduplicate equal-sized controls. Include both priorities and mixed entry bands."""
+    """Every recipe alone, then random mixes of two to four in both orders."""
     rng = random.Random(number)
     for k in FAMILIES:
         for size in SIZES:
             yield dict(slots=[[k, size]], cap=max(size, 7), allocation=100)
     for count in (2, 3, 4):
-        for i in range(32):
+        for _ in range(32):
             keys = rng.sample(FAMILIES, count)
-            if i % 2 == 0:
-                # Deliberately include a complementary entry band, not just varied exits.
-                other = [k for k in FAMILIES if k not in keys and
-                         ALL[k].entry.min_ask != ALL[keys[0]].entry.min_ask]
-                if other:
-                    keys[-1] = rng.choice(other)
             cap = rng.choice([7, 15, 24])
             slots = [[k, rng.choice([s for s in SIZES if s <= cap])] for k in keys]
             allocation = rng.choice([80, 100])
@@ -64,7 +58,7 @@ def protocol(number):
     # Plan before seeing any outcomes. At least an all-wins sequence must
     # be capable of passing the shrinking per-study significance cutoff.
     days = max(FORWARD // 96, math.ceil(math.log2(2 / alpha)))
-    return dict(version=VERSION, recipes={k: r.digest for k, r in ALL.items() if k not in STRESS},
+    return dict(version=VERSION, recipes={k: r.digest for k, r in ALL.items()},
                 baseline=BASE, no_trade=0, budgets=BUDGETS, sizes=SIZES, seed=number,
                 train=TRAIN, hold=HOLD, forward=days * 96, primary=100, stress_ms=1500,
                 depth="0.5", check_ms=1250, normal_ms=250, alpha=alpha)

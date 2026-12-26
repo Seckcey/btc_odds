@@ -107,7 +107,7 @@ PROJECT=$(basename "$RUN" | tr '[:upper:]' '[:lower:]')
 grep -q '^  recipe-tests:' app/compose.yaml || { echo "This version is too old for these steps. They need 000e71e or a newer one."; exit 1; }
 
 mkdir -p data/{raw,state,parquet,logs,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox}
-mkdir -p data/{discovery/report,favorites/report,analysts/control,analysts/worker/report,recipe-tests/report,recipe-tests/inbox,price-history/report,site}
+mkdir -p data/{discovery/report,favorites/report,value/report,analysts/control,analysts/worker/report,recipe-tests/report,recipe-tests/inbox,price-history/report,site}
 mkdir -p research analyst-setup private-feed
 touch runtime.env
 
@@ -172,13 +172,16 @@ services:
   maker: *program
   discovery: *program
   favorites: *program
+  value: *program
   recipe-tests: *program
   price-history: *program
   site: *program
   analysts: *program
 EOF
-# An older version, such as the one of a backup, has no price history. Naming it anyway would add a broken program.
-grep -q '^  price-history:' app/compose.yaml || sed -i '/^  price-history:/d' own.yaml
+# An older version, such as the one of a backup, doesn't have these. Naming one anyway would add a broken program.
+for name in price-history value; do
+  grep -q "^  $name:" app/compose.yaml || sed -i "/^  $name:/d" own.yaml
+done
 
 cat > check.py <<'PY'
 """Does this copy work, and does it record? It only reads. Run it with: python3 check.py"""
@@ -201,6 +204,9 @@ SERVER = (RUN / "secrets").is_dir()  # The server installer uses other names.
 SETTINGS = RUN / ("secrets/runtime.env" if SERVER else "runtime.env")
 COMPOSE = RUN / ("app/deploy/proxmox-vm/compose.public.yaml" if SERVER else "app/compose.yaml")
 NAME, DATA, GAME = RUN.name.lower(), RUN / "data", timedelta(minutes=15)
+# Every program that runs a study, and where its rules have their code.
+RULES = (("lab", "lab_plan", "RULES"), ("discovery", "discovery.design", "VERSION"), ("favorites", "favorites.rules", "RULES"),
+         ("recipe-tests", "recipe_tests.plan", "RULES"), ("value", "value.rules", "RULES"))
 MINE = ("--filter", f"label=com.docker.compose.project={NAME}{'-public' if SERVER else ''}", "--filter", "label=com.docker.compose.oneoff=False")
 problems, proven = [], False
 try:
@@ -272,29 +278,32 @@ def research():
 
 
 def studies():
-    """The name of each study, the code of its rules, and what is running now."""
-    fair, late, tests = (report(n) for n in ("lab/report/status.json", "favorites/report/forward.json", "recipe-tests/report/status.json"))
+    """The name of each study, the code of its rules, and what is running now. In the order of RULES."""
+    fair, late, tests, cheap = (report(n) for n in ("lab/report/status.json", "favorites/report/forward.json",
+                                                    "recipe-tests/report/status.json", "value/report/results.json"))
     plans = [r for r in fair.get("runs", []) if r["id"] == fair["id"] and not fair["finished"]]
     study = research()
     mine = [t["plan"] for t in tests.get("tests", []) if not t["finished"]]
     return [("Fair test", fair.get("rules"), [f"{p['id']} {since(p['start'])}" for p in plans]),
             ("Research", study and study["version"], [f"study {study['id']} {since(study['start'])}" if "id" in study else "its file can not be read now"] if study else []),
             ("Favorites", late.get("rules"), [since(late["boundary"])] if late.get("boundary") else []),
-            ("Recipe tests", tests.get("rules"), sorted(f"{p['id']} {since(p['start'])}" for p in mine))]
+            ("Recipe tests", tests.get("rules"), sorted(f"{p['id']} {since(p['start'])}" for p in mine)),
+            ("Cheap leaders", cheap.get("rules"), [since(cheap["boundary"])] if cheap.get("boundary") else [])]
 
 
 def codes(image):
-    """The codes of the four rule sets in an image, and "-" for a study that it doesn't have."""
+    """The code of each rule set in an image, then older codes that it goes on with. Only "-" for a study that it doesn't have."""
     ask = ("from importlib import import_module as get\n"
-           "for name, code in (('lab_plan', 'RULES'), ('discovery.design', 'VERSION'), ('favorites.rules', 'RULES'), ('recipe_tests.plan', 'RULES')):\n"
-           "    try: print(getattr(get('kalshi_btc_lab.' + name), code))\n"
-           "    except ImportError: print('-')")
-    found = run("docker", "run", "--rm", "--network", "none", image, "python", "-c", ask)
-    return found if len(found) == 4 else sys.exit(f"The rules in {image} could not be read.")
+           f"for _, name, code in {RULES}:\n"
+           "    try: rules = get('kalshi_btc_lab.' + name)\n"
+           "    except ImportError: print('-')\n"
+           "    else: print(getattr(rules, code), *getattr(rules, 'EARLIER', ()))")
+    found = [line.split() for line in run("docker", "run", "--rm", "--network", "none", image, "python", "-c", ask)]
+    return found if len(found) == len(RULES) else sys.exit(f"The rules in {image} could not be read.")
 
 
 def fits(image):
-    """Can every study go on with the program in this image? Only if the codes of its rules stay the same.
+    """Can every study go on with the program in this image? Only if it knows the codes of the rules that are here now.
 
     The old codes come from the programs that are here now and from the reports. A report alone can be missing for a moment."""
     new, here = codes(image), {}
@@ -302,14 +311,15 @@ def fits(image):
         service, its = line.split()
         here[service] = its
     known, ends, none = {}, [], []
-    for i, (service, (title, code, running)) in enumerate(zip(("lab", "discovery", "favorites", "recipe-tests"), studies())):
+    for i, (title, code, running) in enumerate(studies()):
+        service = RULES[i][0]
         old = {code}
         if service in here:
             if here[service] not in known:
                 known[here[service]] = codes(here[service])
-            old = (old | {known[here[service]][i]}) - {"unreadable"}
+            old = (old | {known[here[service]][i][0]}) - {"unreadable"}
         old -= {None, "-"}
-        if any(c[:12] != new[i][:12] for c in old):
+        if any(c[:12] not in [n[:12] for n in new[i]] for c in old):
             ends.append(title + (f" ({', '.join(running)})" if running else ""))
         elif not old and service != "discovery" and any(p.suffix in (".db", ".sqlite3") for p in (DATA / service).glob("*")):
             ends.append(f"{title} (nothing says which rules it had)")
@@ -416,9 +426,9 @@ if shut and "recipe-tests" in needed:
     say("recipe tests", f"{', '.join(shut)} can not be opened. Read the messages of the program recipe-tests", False)
 
 print("\nStudies, with the code of their rules")
-for title, code, running in studies():
-    if running and title == "Recipe tests" and "recipe-tests" not in needed:
-        running.append("standing still, because this version has no recipe tests")
+for (service, *_), (title, code, running) in zip(RULES, studies()):
+    if running and service not in needed:
+        running.append("standing still, because this version has no program for it")
     print(f"  {title:<13}", (code or "-")[:12], ", ".join(running) or "none is running")
 
 try:
@@ -451,7 +461,7 @@ from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_ope
 
 RUN = Path(__file__).resolve().parent
 SITE = "http://127.0.0.1:" + (RUN / "site-port").read_text().strip()
-PAGES = ("/", "/tests/new", "/compare", "/compare/everything", "/compare/fair", "/compare/favorites", "/compare/wait",
+PAGES = ("/", "/tests/new", "/compare", "/compare/everything", "/compare/value", "/compare/fair", "/compare/favorites", "/compare/wait",
          "/games", "/research", "/settings", "/round")
 
 
@@ -513,8 +523,8 @@ if __name__ == "__main__":
     paper = sign_in()
     links = paper.page("/compare")
     for path in PAGES:
-        if path == "/compare/everything" and f'"{path}"' not in links:
-            continue  # Versions before 3cdec63 don't have it.
+        if path in ("/compare/everything", "/compare/value") and f'"{path}"' not in links:
+            continue  # An older version doesn't have it.
         paper.page(path)
         print("ok ", path)
     paper.leave()
@@ -526,7 +536,7 @@ echo "Website port $(cat site-port)"
 )
 ```
 
-Expect ten services: `collector comparisons discovery favorites lab maker price-history quiet recipe-tests site`. The `collector` is the recorder. Versions up to `8c73ded` have nine, without `price-history`.
+Expect eleven services: `collector comparisons discovery favorites lab maker price-history quiet recipe-tests site value`. The `collector` is the recorder, and `value` runs the [Cheap leaders](recipes.md#cheap-leaders). Versions up to `1c1fbbd` have no `value`, and versions up to `8c73ded` no `price-history` either.
 
 ### 4. Build it and make the sign-in
 
@@ -654,7 +664,7 @@ pc ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
 )
 ```
 
-Expect a line that says `healthy` for each of the ten services. The ports must start with `127.0.0.1`, which means that only this computer can reach them. The copy starts again by itself after a reboot.
+Expect a line that says `healthy` for each of the eleven services. The ports must start with `127.0.0.1`, which means that only this computer can reach them. The copy starts again by itself after a reboot.
 
 Does it stop with `is unhealthy`? Most often the computer was just too busy. Wait two minutes and run the block again. It starts only what is missing. If the same program fails again, [read its messages](operations.md#routine-checks-and-recovery).
 
@@ -722,10 +732,11 @@ To open the pages from anywhere, put an HTTPS proxy in front of the site port. N
 | When | What happens |
 |---|---|
 | First minute | Prices arrive. **My tests** shows the current game. |
-| Next quarter hour | The 57 practice accounts can start to buy. Most games end with no purchase, because the recipes are picky. |
-| 5 minutes before that game closes | Five-minute favorites makes its first decision. |
+| Next quarter hour | The 33 practice accounts can start to buy. Many games end with no purchase, because the recipes are picky. |
+| 5 minutes before that game closes | **Five-minute favorites** makes its first decision. |
 | About 3 minutes after it closes | **Games** says whether it was clean. |
 | Up to about 5 minutes after it closes | Its prices and odds are in the [price history](price-history.md). |
+| About 3¼ hours later | **Cheap leaders** makes its first decision. It needs the Bitcoin prices of the last hours first. Until then its page says so for every minute. |
 | First day | **Compare** stays thin. Trades are rare. |
 | First weeks | **Research** needs many clean games before it can say anything. "No advantage" is a normal answer. |
 

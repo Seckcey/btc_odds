@@ -6,7 +6,7 @@ Paper plays Kalshi's 15-minute Bitcoin games with pretend money. It never sends 
 
 The screenshots here use invented prices and results.
 
-![My tests with one game running and three tests](images/my-tests.png)
+![My tests with the current game and two running tests](images/my-tests.png)
 
 ## The words
 
@@ -35,6 +35,8 @@ Below it, each test shows what it is doing now, its money and when it ends. Open
 4. Read the example. It uses Kalshi's real fee and shows the win and the loss in dollars.
 5. Choose **Start the test**. It begins with the next game.
 
+You can test the [four recipes for calm prices](recipes.md#when-prices-are-calm). The cheap leaders and the five-minute favorites need no test, because each has an account that always runs.
+
 Up to three tests can run at once, for 1, 7 or 30 days. **Stop after this game** lets a bought contract finish. **Run again** opens the form with the same settings.
 
 The rules match a Live slot. A test sends at most one buy order per slot in each game. It never buys Up and Down in the same game. The full cost, the fee and Live's small rounding cushion must fit. The cushion is only set aside and never charged. A late start, an old price or an unusual fee means it skips.
@@ -55,28 +57,29 @@ A test sees the same offers Live sees, but it doesn't take them away from anyone
 
 ## Compare · `/compare`
 
-![Every recipe ranked by money made after fees](images/compare.png)
+![Everything, the list of all 33 recipes, with the best return first](images/compare.png)
 
 | Section | Question | Address |
 |---|---|---|
 | Ranking | Which recipe made the most? | `/compare` |
-| Everything | How is each of the 57 recipes doing? | `/compare/everything` |
+| Everything | How is each of the 33 recipes doing? | `/compare/everything` |
 | Fair test | Does one recipe beat another with the same money and games? | `/compare/fair` |
 | Five-minute favorites | Does backing the leader late pay? | `/compare/favorites` |
+| Cheap leaders | Does buying a cheap leader pay? | `/compare/value` |
 | Buy now or wait | Is it better to buy now or name a lower price? | `/compare/wait` |
 
 ### Ranking
 
-This ranks the 37 always-on practice accounts. Recipes that started with different money are in separate lists. A game counts only when every ranked recipe in that list could see clean prices, so the list is fair. A recipe needs 10 trades for the last day, or 50 for longer, before it gets a rank, and two recipes must qualify before anyone gets one. **Worst trade** is the biggest single loss. Choose a recipe to see its rules and last trades.
+This ranks the four recipes that you can test yourself. A game counts only when all four could see clean prices, so the list is fair. A recipe needs 10 trades for the last day, or 50 for longer, before it gets a rank, and two recipes must qualify before anyone gets one. **Worst trade** is the biggest single loss. Choose a recipe to see its rules and last trades.
 
 ### Everything
 
-One list with every recipe: the 37 always-on practice accounts and the 20 five-minute favorites. Choose a heading to sort by it, and again to flip the order. On a phone, use **Sort by** and **Flip the order**. It opens with the best return first.
+One list with every recipe: the 17 cheap leaders, the 12 five-minute favorites and the four for calm prices. Choose a heading to sort by it, and again to flip the order. On a phone, use **Sort by** and **Flip the order**. It opens with the best return first.
 
 - **Return** and **Biggest drop** are shares of the starting money, so a $100 account and a $2,000 account can sit side by side.
 - **Last 24 hours** and **Last 7 days** add up finished trades only.
 - A dash means there is not enough to measure yet. Dashes stay at the end whichever way you sort.
-- Five-minute favorites count new games only.
+- Five-minute favorites and cheap leaders count new games only.
 
 The accounts started on different days with different money, so this list never picks a winner. Use **Ranking** or a **Fair test** for that.
 
@@ -91,7 +94,17 @@ A Fair test gives all recipes the same money over the same games and picks one w
 
 ### Five-minute favorites
 
-Twenty $100 accounts back the leader with exactly five minutes left. Each uses a different gap and share of its money. **New games** and **Older recorded games** are separate experiments, so never add them together. A combination is worth attention when it is ahead in both with at least 30 finished games in each. **Download the evidence** saves a text file for an AI analyst. It sends nothing. See [how to use it](analysts.md#evaluate-five-minute-favorites).
+Twelve $100 accounts back the leader with exactly five minutes left. Each uses a different gap and share of its money. **New games** and **Older recorded games** are separate experiments, so never add them together. A combination is worth attention when it is ahead in both with at least 30 finished games in each. **Download the evidence** saves a text file for an AI analyst. It sends nothing. See [how to use it](analysts.md#evaluate-five-minute-favorites).
+
+### Cheap leaders
+
+Seventeen $2,000 accounts buy the leading side when it costs less than it seems to be worth, and wait for the result. After every minute up to the 13th, the app works out how likely the leader is to win, from how far and how fast Bitcoin moves. [Every rule, reason and check](recipes.md#cheap-leaders).
+
+- **The card at the top** shows the current game: who leads, what that side costs, the app's two estimates and which recipes want to buy.
+- **Compare every recipe with Yardstick.** It buys every cheap leader. A recipe that stays behind it adds nothing.
+- **Choose a recipe** for its rule, its money and its games, with the reasons that the app saw at each purchase.
+- **They win and lose together,** because all of them trust the same estimate. A good run is one clue and not seventeen.
+- A recipe needs 30 finished games before it gets a place in the list.
 
 ### Buy now or wait
 

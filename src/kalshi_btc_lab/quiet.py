@@ -34,7 +34,7 @@ class Recipe:
     key: str
     name: str
     entry: WalkForwardPolicySpec
-    hold: bool = False
+    hold: bool = True
     start: Decimal = Decimal("2000")
 
     @property
@@ -49,13 +49,10 @@ class Recipe:
         return f"quiet_{self.key}_{self.digest}"
 
 
-# The hold pairs use exactly the same entry screens, including target reachability.
+# Both buy only where a 3% gain after fees is still possible, and then wait for the result.
 RECIPES = (
-    Recipe("original", "Quiet market · Original", ORIGINAL),
-    Recipe("later", "Quiet market · Start later", LATE),
-    Recipe("hold", "Quiet market · Wait for the result", ORIGINAL, True),
-    Recipe("later_hold", "Quiet market · Start later and wait", LATE, True),
-    Recipe("hundred", "Original · $100 practice account", ORIGINAL, start=Decimal("100")),
+    Recipe("hold", "Quiet market · Wait for the result", ORIGINAL),
+    Recipe("later_hold", "Quiet market · Start later and wait", LATE),
 )
 
 
@@ -121,12 +118,11 @@ class Account:
         self.broker = PaperBroker(
             experiment_id=self.id, store=store, initial_cash_usd=recipe.start,
             spec_hash=recipe.digest, execution_latency_ms=LATENCY_MS, order_timeout_ms=TIMEOUT_MS,
-            target_roi=None if recipe.hold else recipe.entry.target_roi,
+            target_roi=None,
         )
         self.state = "waiting"
         self.ticker = None
         self.skipped_cash = False
-        self.exit_attempts = 0
 
     def on_quote(self, market: dict, book: OrderBookState, ts: datetime, fee: Decimal, row: dict | None) -> None:
         broker, recipe = self.broker, self.recipe
@@ -138,7 +134,6 @@ class Account:
         if ticker != self.ticker:
             self.ticker = ticker
             self.skipped_cash = False
-            self.exit_attempts = sum(o.episode_id == eid and o.side_action == "sell" for o in broker.orders.values())
             self.state = "watching"
         if fee != broker.fee_multiplier:
             broker.set_fee_multiplier(fee)
@@ -165,40 +160,11 @@ class Account:
             self.state = "buying"
             return
 
-        ep, meta = broker.episodes[eid], broker.episode_meta[eid]
+        meta = broker.episode_meta[eid]
         if meta["state"] != "open":
             self.state = meta["state"]
-            return
-        if broker.active_orders_for_episode(eid):
-            return
-        self.state = "holding"
-        if recipe.hold or not ep.open_quantity:
-            return
-        bids = book.bids_descending(ep.side)
-        if not bids or ts + timedelta(milliseconds=LATENCY_MS) >= close:
-            return
-        value = ep.evaluate_liquidation(bids)
-        deadline = min(
-            parse_utc(meta["opened_at_utc"]) + timedelta(seconds=recipe.entry.max_hold_seconds),
-            close - timedelta(seconds=recipe.entry.close_buffer_seconds),
-        )
-        if value["target_met"]:
-            reason = "target_3pct"
-        elif value["fully_fillable"] and Decimal(value["net_return"]) <= recipe.entry.loss_stop_net_roi:
-            reason = "loss_stop"
-        elif ts >= deadline:
-            reason = "time_deadline"
-        elif ep.total_sold_qty > ZERO and meta.get("pending_exit_reason"):
-            reason = meta["pending_exit_reason"]
-        else:
-            return
-        self.exit_attempts += 1
-        broker.submit_order_intent(
-            intent_id=f"{eid}:exit:{self.exit_attempts}", episode_id=eid, ticker=ticker, side=ep.side,
-            side_action="sell", quantity=ep.open_quantity, submitted_at_utc=stamp,
-            reason=reason, market_close_utc=market["close_time"],
-        )
-        self.state = "selling"
+        elif not broker.active_orders_for_episode(eid):
+            self.state = "holding"
 
     def settle(self, market: dict, now: datetime) -> None:
         result = normalized_terminal_market_result(market)

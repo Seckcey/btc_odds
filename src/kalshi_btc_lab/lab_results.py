@@ -103,7 +103,7 @@ def old_totals(root, markets, now):
                 ) if t in closes and closes[t] and start < closes[t] <= end}
         except sqlite3.Error:
             observations[group] = {}
-    for filename in ("quiet/practice", "trials/trials", "trials/execution_v2"):
+    for filename in ("quiet/practice", "trials/trials"):
         path = (root / (filename + ".sqlite3")).as_uri() + "?mode=ro"
         with closing(sqlite3.connect(path, uri=True, timeout=.2)) as db:
             db.execute("PRAGMA query_only=ON")

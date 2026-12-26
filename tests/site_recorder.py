@@ -18,8 +18,9 @@ SWING = 5.2  # Dollars Bitcoin typically moves in a second, before the square ro
 
 
 def steps(best, size):
-    """Three prices deep, a cent apart."""
-    return [[str(best - D(i) / 100), size] for i in range(3) if best - D(i) / 100 > 0]
+    """Three prices deep, as fine as the exchange allows there."""
+    step = D(".001") if best > D(".9") or best < D(".1") else D(".01")
+    return [[str(best - i * step), size] for i in range(3) if best - i * step > 0]
 
 
 class Bitcoin:
@@ -43,8 +44,12 @@ class Bitcoin:
         last = self.path[max(int(second) - 19, 0):int(second) + 1]
         gap = sum(last) / len(last) - self.target
         chance = .5 * (1 + erf(gap / (SWING * 1.1 * sqrt(left)) / sqrt(2)))
-        bid = min(max(int(chance * 100), 1), 98)
-        return D(bid) / 100, D(bid + 1) / 100
+        if .1 <= chance <= .9:
+            bid = D(int(chance * 100)) / 100
+            return bid, bid + D(".01")
+        # Near the ends the exchange quotes in tenths of a cent, and the recipes only buy where both prices are that close.
+        bid = D(min(max(int(chance * 1000), 1), 990)) / 1000
+        return bid, bid + D(".003") if chance > .5 else min(bid + D(".003"), D(".1"))
 
     def frame(self, second, seq, size="400"):
         at = self.opened + timedelta(seconds=second)
@@ -76,10 +81,15 @@ class Recorder:
                 db.execute(f"INSERT OR REPLACE INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
 
     def index(self, game, seconds):
-        rows = [(int((game.opened + timedelta(seconds=s)).timestamp() * 1000), utc_iso(game.opened + timedelta(seconds=s + .3)), str(game.path[s])) for s in seconds]
+        rows = []
+        for second in seconds:
+            at, price = game.opened + timedelta(seconds=second), str(game.path[second])
+            sent = int(at.timestamp() * 1000)
+            told = dict(type="cfbenchmarks_value", msg=dict(index_id="BRTI", data=json.dumps(dict(value=price, time=sent))))
+            rows.append((sent, utc_iso(at + timedelta(seconds=.3)), price, json.dumps(told)))
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.executemany("INSERT INTO brti_observations(index_id,source_ts_ms,received_at_utc,value,avg_60s_value,avg_60s_window_size,channel,raw_json) "
-                           "VALUES('BRTI',?,?,?,NULL,0,'cfbenchmarks_value','{}')", rows)
+            db.executemany("INSERT OR IGNORE INTO brti_observations(index_id,source_ts_ms,received_at_utc,value,avg_60s_value,avg_60s_window_size,channel,raw_json) "
+                           "VALUES('BRTI',?,?,?,NULL,0,'cfbenchmarks_value',?)", rows)
 
     def run(self, stop, paused=lambda: False):
         """Record at real speed until told to stop."""

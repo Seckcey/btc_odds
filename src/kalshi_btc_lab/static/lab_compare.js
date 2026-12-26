@@ -3,7 +3,7 @@ const PracticeCompare = (() => {
   "use strict";
   const {el,esc,dollars,sign,units,stamp,gain,direction,clean,states,label,rule} = PracticeResults;
   const reason = x => ({market_settlement:"The round settled", time_deadline:"The time limit arrived",
-    loss_stop:"The loss trigger fired", unobserved_entry:"The order price went missing"}[x] ||
+    unobserved_entry:"The order price went missing"}[x] ||
     (x?.startsWith("target_") ? "The profit target was reached" : "The position closed"));
   function choices(node, rows, keep) {
     const saved = keep ? node.value : "";
@@ -43,8 +43,8 @@ const PracticeCompare = (() => {
     const key = el("left").value, other = el("right").value;
     const x = a.scores[key].all, y = a.scores[other].all;
     const names = [key,other].map(k => a.catalog.find(r => r.key === k));
-    const differences = Object.entries({minute:"start minute",goal:"profit target",loss:"loss trigger",minutes:"exit time",hold:"holding to settlement",low:"minimum entry price",high:"maximum entry price",entry_goal:"room for profit at entry"}).filter(([k])=>names[0][k] !== names[1][k]).map(([,text])=>text);
-    const heading = a.groups[key] === a.groups[other] ? "Both use the same rules in this test." :
+    const differences = Object.entries({minute:"start minute",goal:"profit target",minutes:"exit time",hold:"holding to settlement",low:"minimum entry price",high:"maximum entry price",entry_goal:"room for profit at entry"}).filter(([k])=>names[0][k] !== names[1][k]).map(([,text])=>text);
+    const heading = key === other ? "Pick two different recipes to compare them." :
       "Different rules include " + (differences.join(", ") || "the full-size entry screen or simulated fills") + ".";
     const notes = [x,y].map((r,i) => "<p><b>"+esc(label(names[i]))+"</b> · "+esc(rule(names[i],a.plan.size))+
       " Cash skips "+(r.states.cash||0)+" · missed orders "+(r.states.miss||0)+" · held or pending "+r.pending+".</p>");
@@ -126,7 +126,7 @@ const PracticeCompare = (() => {
         choices(el("round"),matches,keep);
         const slot = b.plan.slots[+m.slice(-1)-1], recipe = b.catalog.find(r => r.key === slot.key);
         if (el("round").value !== old) clear();
-        el("version").textContent = label(recipe)+" · "+slot.size+" per order · recipe version "+recipe.version +
+        el("version").textContent = label(recipe)+" · "+slot.size+" per order"+(recipe ? " · recipe version "+recipe.version : "") +
           (el("round").value ? ". Only completed, well-recorded rounds appear." : ". No reliable matching rounds yet.");
         el("actual").querySelector('[type="submit"]').disabled = !el("round").value;
       } catch {

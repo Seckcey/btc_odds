@@ -72,4 +72,4 @@ def search(rows, number):
     if winner and fold["observed"] >= 24:
         return history, winner["plan"], "Highest discovery score" if winner["score"] > 0 else "Below cash after penalties"
     # A fixed comparison keeps collecting while the training sample is sparse.
-    return history, dict(slots=[["lower_settle", 7]], cap=7, allocation=100), "Insufficient training data · preset comparison"
+    return history, dict(slots=[["later_hold", 7]], cap=7, allocation=100), "Insufficient training data · preset comparison"

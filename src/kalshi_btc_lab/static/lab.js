@@ -41,11 +41,10 @@
     el("submit").disabled = saving || used > cents;
   }
   function setup(items) {
-    const options = items.filter(x => x.desk).map(r => [r.key,label(r)]);
-    const defaults = ["settle","lower_settle","goal_3","original"];
-    const unique = options.filter(([key]) => items.find(r=>r.key===key).family === key);
-    select(el("base"),unique,defaults[0]);
-    const candidates = () => select(el("challenger"),unique.filter(([key]) => key !== el("base").value),
+    const options = items.map(r => [r.key,label(r)]);
+    const defaults = ["settle","no_stop","later_hold","hold"];
+    select(el("base"),options,defaults[0]);
+    const candidates = () => select(el("challenger"),options.filter(([key]) => key !== el("base").value),
       el("challenger").value || defaults[1]);
     candidates();
     el("base").onchange = candidates;
@@ -94,12 +93,14 @@
   }
   function showBoard(next, active) {
     const same = next.plan.id === board?.plan.id;
-    board = next;
+    // An older test can hold recipes that no longer exist.
+    const now = new Set(status.catalog.map(r => r.key));
+    board = {...next, catalog:next.catalog.filter(r => now.has(r.key))};
     cache.clear();
     el("run").hidden = false;
     if (!same) {
       const list = board.catalog.map(r => [r.key,label(r)]);
-      const slots = board.plan.slots.map((s,i)=>["slot"+(i+1),"Slot "+(i+1)+" · "+list.find(([k])=>k===s.key)[1]]);
+      const slots = board.plan.slots.map((s,i)=>["slot"+(i+1),"Slot "+(i+1)+" · "+label(board.catalog.find(r=>r.key===s.key))]);
       select(el("detail"),[...list,...slots],board.plan.baseline);
       select(el("match"),slots);
       select(el("left"),list,board.plan.baseline);
@@ -196,7 +197,7 @@
   };
   el("continue").onclick = () => { el("confirm").hidden=true; };
   el("archive").onchange = () => {el("run").hidden=el("finish").hidden=el("confirm").hidden=true; el("message").textContent=""; refresh();};
-  for (const id of ["sort","group","filter"]) el(id).onchange = () => table(board);
+  for (const id of ["sort","filter"]) el(id).onchange = () => table(board);
   el("table").onclick = e => {
     const key = e.target.closest("button")?.dataset.key;
     if (key) {

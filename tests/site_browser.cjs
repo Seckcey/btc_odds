@@ -5,9 +5,10 @@
 const pw = require("playwright");
 const assert = require("node:assert/strict");
 const [, , engine = "chromium", part = "pages", kind = "desktop", look = "light"] = process.argv;
-const site = "http://127.0.0.1:8110", DONE = "d0".repeat(12), SOLO = "50".repeat(12), PAIR = "2a".repeat(12), phone = kind === "phone";
-const PAGES = [["my-tests", "/"], ["new-test", "/tests/new"], ["test", "/tests/" + PAIR], ["finished-test", "/tests/" + DONE], ["compare", "/compare"], ["everything", "/compare/everything"], ["recipe", "/compare/recipes/settle"],
-  ["fair", "/compare/fair"], ["favorites", "/compare/favorites"], ["favorite", "/compare/favorites/forward/gap200_pct10"], ["wait", "/compare/wait"], ["games", "/games"], ["game", null],
+const site = "http://127.0.0.1:8110", DONE = "d0".repeat(12), SOLO = "50".repeat(12), PAIR = "2a".repeat(12), OLD = "0d".repeat(12), phone = kind === "phone";
+const PAGES = [["my-tests", "/"], ["new-test", "/tests/new"], ["test", "/tests/" + PAIR], ["finished-test", "/tests/" + DONE], ["old-test", "/tests/" + OLD], ["compare", "/compare"], ["everything", "/compare/everything"], ["recipe", "/compare/recipes/settle"],
+  ["fair", "/compare/fair"], ["favorites", "/compare/favorites"], ["favorite", "/compare/favorites/forward/gap250_pct10"],
+  ["cheap-leaders", "/compare/value"], ["cheap-leader", "/compare/value/build_up"], ["wait", "/compare/wait"], ["games", "/games"], ["game", null],
   ["research", "/research"], ["settings", "/settings"], ["round", "/round"]];
 
 // Runs inside the page. Opens everything folded, then measures each piece of text against what is really behind it.
@@ -103,7 +104,7 @@ function measure() {
       await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.className), "skip");
       await page.keyboard.press("Enter");
       await press("a.act[href='/tests/new']"); await page.keyboard.press("Enter"); await at("/tests/new");
-      await press("#key1"); await page.keyboard.type("Wait for 95"); await press("#cash1"); await page.keyboard.press("Control+a"); await page.keyboard.type("50");
+      await press("#key1"); await page.keyboard.type("Wait for the"); await press("#cash1"); await page.keyboard.press("Control+a"); await page.keyboard.type("50");
       await press("#size1"); await page.keyboard.press("Control+a"); await page.keyboard.type("0");
       await press("#start"); await page.keyboard.press("Enter");
       await page.waitForSelector("#wrong:not([hidden])");
@@ -145,7 +146,7 @@ function measure() {
       await page.goto(site + "/compare/everything");
       const list = () => page.locator("#everything tbody tr").evaluateAll(rows => rows.map(r => ({name: r.querySelector("th a").textContent, trades: Number(r.querySelector("[data-label=Trades]").textContent)})));
       const same = (a, b) => assert.deepEqual(a.map(r => r.name), b.map(r => r.name)), refreshed = await list();
-      assert.equal(refreshed.length, 57);
+      assert.equal(refreshed.length, 33);
       // The headings a phone hides are not keyboard stops there.
       assert.equal(await page.locator("#everything thead a:visible").count(), kind === "phone" ? 0 : 9);
       if (kind === "phone") { await page.selectOption("#sort", "trades"); await page.waitForURL(/sort=trades/); }
@@ -157,7 +158,7 @@ function measure() {
       assert(fewest.every((r, i) => !i || fewest[i - 1].trades <= r.trades), "fewest trades first");
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await page.waitForTimeout(600);
       same(await list(), fewest);
-      notes.push("sort all 57 recipes: " + most[0].name + " traded most, " + fewest[0].name + " least");
+      notes.push("sort all 33 recipes: " + most[0].name + " traded most, " + fewest[0].name + " least");
       await page.goto(site + "/compare/fair");
       // When the page moves on to another test, the parts below it come along.
       await page.evaluate(() => { document.querySelector("[data-whole]").dataset.whole = "another"; window.before = true; document.dispatchEvent(new Event("visibilitychange")); });

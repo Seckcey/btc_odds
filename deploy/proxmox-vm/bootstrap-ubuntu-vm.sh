@@ -127,7 +127,7 @@ ${SUDO} ufw allow 443/udp
 ${SUDO} ufw --force enable
 
 echo "==> Preparing /srv/kalshi-btc-lab directory layout..."
-${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,favorites/report,discovery/report,analysts/worker/report,analysts/control,recipe-tests/report,recipe-tests/inbox,price-history/report,site} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
+${SUDO} mkdir -p "${BASE_DIR}" "${DATA_DIR}"/{raw,state,parquet,logs,research,quiet/prices,quiet-comparisons/report,maker/report,lab/report,lab/inbox,favorites/report,value/report,discovery/report,analysts/worker/report,analysts/control,recipe-tests/report,recipe-tests/inbox,price-history/report,site} "${SECRETS_DIR}" "${KEYS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R "${TARGET_USER}:${TARGET_GROUP}" "${BASE_DIR}" "${SECRETS_DIR}" "${CADDY_DIR}"
 ${SUDO} chown -R 1000:1000 "${DATA_DIR}" "${KEYS_DIR}"
 ${SUDO} chmod 700 "${SECRETS_DIR}" "${KEYS_DIR}"

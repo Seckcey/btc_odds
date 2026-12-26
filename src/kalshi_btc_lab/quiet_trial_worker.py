@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 
 from .practice_health import PracticeHealth
-from .quiet_trials import EXECUTION_TRIALS, TRIALS, TrialAccount, TrialQuotes, comparison
+from .quiet_trials import TRIALS, TrialAccount, TrialQuotes
 from .quiet_worker import INPUT, Round, Tape, current_market, open_reader, publish, rotate_accounts, settle_open
 from .storage import OperationalStore
 from .time_utils import utc_iso, utc_now
@@ -44,15 +44,12 @@ def run():
     with (HOME / "runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         store = OperationalStore(HOME / "trials.sqlite3")
-        execution_store = OperationalStore(HOME / "execution_v2.sqlite3")
         health = PracticeHealth(HOME)
         db = open_reader(INPUT)
         tape = Tape()
         try:
             start = utc_now()
-            originals = [TrialAccount(r, store, start) for r in TRIALS]
-            execution = [TrialAccount(r, execution_store, start) for r in EXECUTION_TRIALS]
-            accounts = originals + execution
+            accounts = [TrialAccount(r, store, start) for r in TRIALS]
             current, refresh = None, 0
             while True:
                 reporting = time.monotonic() >= refresh
@@ -77,24 +74,20 @@ def run():
                     tape.drain(current, INPUT / "raw", Path("/tmp/gap.json"))
                 if reporting:
                     now = utc_now()
-                    ticker = current.book.ticker if current else None
-                    quality = health.observe(current, now)
                     publish(report / "results.json", {
                         "mode": "practice", "as_of": utc_iso(now),
-                        "ticker": ticker, "execution_version": 2,
+                        "ticker": current.book.ticker if current else None,
                         "last_quote": utc_iso(current.last) if current and current.last else None,
                         "samples": current.samples if current else 0,
                         "gaps": current.gaps if current else 0,
-                        "quality": quality,
-                        "accounts": health.annotate(originals, comparison(originals, current_ticker=ticker, health=health)),
-                        "execution": health.annotate(execution, comparison(execution, current_ticker=ticker, health=health)),
+                        "quality": health.observe(current, now),
+                        "accounts": health.annotate(accounts, [a.scoreboard() for a in accounts]),
                     })
                 time.sleep(.035 if current else .5)
         finally:
             tape.close()
             db.close()
             health.close()
-            execution_store.close()
             store.close()
 
 

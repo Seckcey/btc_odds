@@ -105,7 +105,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=256m \
 )
 ```
 
-The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `start_reader quiet_worker`, `start_reader quiet_trial_worker`, `start_reader lab_worker`, `start_reader recipe_tests.worker`, `maker_worker`, `feed_quality`, `favorites.worker`, `price_history.worker` and `analysts.worker`. [`start_reader`](../../src/kalshi_btc_lab/start_reader.py) runs the named worker unchanged and asks the recorder's database again when SQLite wrongly calls it read-only. Without it, the first three end at that error, and a recipe test doesn't count the game. `price_history.worker` asks again by itself. `python -m kalshi_btc_lab.price_history.show` prints a saved game and only reads. [Its options and files](price-history.md). The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
+The worker entry points run as Python modules under `kalshi_btc_lab`. Compose supplies the required paths. The suffixes are `start_reader quiet_worker`, `start_reader quiet_trial_worker`, `start_reader lab_worker`, `start_reader recipe_tests.worker`, `maker_worker`, `feed_quality`, `favorites.worker`, `value.worker`, `price_history.worker` and `analysts.worker`. [`start_reader`](../../src/kalshi_btc_lab/start_reader.py) runs the named worker unchanged and asks the recorder's database again when SQLite wrongly calls it read-only. Without it, the first three end at that error, and a recipe test doesn't count the game. `price_history.worker` asks again by itself. `python -m kalshi_btc_lab.price_history.show` prints a saved game and only reads. [Its options and files](price-history.md). The `discovery` service runs `feed_quality`. This starts a background reporter for `report/rounds.json` and calls the same `discovery.worker.run()` for research. Running the old entry point alone produces no new coverage report. Do not run a second module on an occupied ledger. The server-specific wrapper commands are described in the [VM guide](../../deploy/proxmox-vm/README.md).
 
 ## The Paper site
 
@@ -114,10 +114,11 @@ The [site](../../src/kalshi_btc_lab/site/app.py) has its own sign-in database an
 | Method and address | What it does |
 |---|---|
 | GET `/`, `/tests/new`, `/tests/<id>` | My tests, the new test form (`?from=<id>` copies a test, `?recipe=<key>` picks a recipe) and one test (`?page=2` for older games) |
-| GET `/compare`, `/compare/recipes/<key>` | Ranked recipes. `period` is `day`, `week` or `all`. `group` picks the list. |
-| GET `/compare/everything` | All 57 practice accounts in one list. `sort` is `name`, `return`, `net`, `day`, `week`, `trades`, `won`, `drop` or `fee`. `back=1` flips the order. |
+| GET `/compare`, `/compare/recipes/<key>` | The four ranked recipes. `period` is `day`, `week` or `all`. |
+| GET `/compare/everything` | All 33 practice accounts in one list. `sort` is `name`, `return`, `net`, `day`, `week`, `trades`, `won`, `drop` or `fee`. `back=1` flips the order. |
 | GET `/compare/fair` | Fair tests. `run` picks a saved one, `period` the window and `detail` a recipe. |
 | GET `/compare/favorites`, `/compare/favorites/<forward\|history>/<key>` | Five-minute favorites. `games=old` shows the recorded games. |
+| GET `/compare/value`, `/compare/value/<key>` | Cheap leaders, and one of them with its games |
 | GET `/compare/wait`, `/games`, `/games/<ticker>`, `/research`, `/settings`, `/round` | The other pages |
 | GET `/api/game?since=<ms>&test=<id>` | The current game, prices newer than `since`, and what tests bought. Prices older than 5 seconds are left out. |
 | POST `/api/tests/preview` | Checks a setup and returns the cost, win and loss. Saves nothing. |
@@ -149,7 +150,7 @@ Use one to four slots, whole sizes from 1 to 100, and 1, 7 or 30 days. `cap` may
 | `/api/practice`, `/api/practice/comparisons`, `/api/practice/maker` | Same |
 | `/api/practice/lab/…` and `POST /api/practice/lab` | Same |
 | `/api/practice/research`, `/api/practice/research/rounds` | Same |
-| `/api/practice/favorites/…` | Same |
+| `/api/practice/favorites/…`, `/api/practice/value/…` | Same |
 | `/api/practice/analysts/…` | Same |
 | `/api/current-round` | `/api/game` |
 | `/api/status` | `/settings`, System check. Raw fields stay in the recorder. |
@@ -172,16 +173,19 @@ This section describes the recorder's own pages. The `/api/practice` addresses w
 | `/api/coverage-audit` | Latest historical import audit, storage and export status |
 | `/api/observations?limit=50` | Recent book observations, public trades and health events. Clamp to 1–200. Invalid limit defaults to 50. |
 | `/api/replay-summary`, `/api/walk-forward` | Cached historical reports only. Both request `allow_compute=False`. While the recorder runs its fair-value strategy, only the `run-replay` and `walk-forward-study` commands refresh them. A new copy that has seen at most ten games makes a report that does not exist yet when it is asked for. |
-| `/api/practice` | First five accounts, freshness and quality. Missing file yields empty accounts and null timestamp. |
-| `/api/practice/comparisons` | 25 `accounts` and seven `execution` rows for execution version 2. A missing report can omit the execution array. |
+| `/api/practice` | The first two accounts for calm prices (`hold` and `later_hold`), freshness and quality. Missing file yields empty accounts and null timestamp. |
+| `/api/practice/comparisons` | The other two, `settle` and `no_stop` |
 | `/api/practice/maker` | Pair summaries and queue sensitivity. Missing output becomes an empty offline response. |
 | `/api/practice/research` | Atomic statistical briefing. Missing file returns 503. Read only. |
 | `/api/practice/research/rounds` | [Quote coverage](quote-coverage.md) for closed games. Read-only summary with one entry per failed round. No parameters, raw price frames, account results or changes to the study. |
-| `/api/practice/favorites` | [Five-Minute Favorites](dashboard.md#five-minute-favorites). `history` and `forward` are separate objects with `online`, `state`, `coverage` and 20 `recipes`. Either is null before its first report or when its file is damaged. Also returns `protocol`, `reasons` and the display threshold `minimum`. |
-| `/api/practice/favorites/<history\|forward>/<recipe>` | Balance line and the newest 200 opportunities for a key such as `gap200_pct25`. An unknown experiment or key returns 404. A missing report returns 503. |
+| `/api/practice/favorites` | [Five-Minute Favorites](dashboard.md#five-minute-favorites). `history` and `forward` are separate objects with `online`, `state`, `coverage` and 12 `recipes`. Either is null before its first report or when its file is damaged. Also returns `protocol`, `reasons` and the display threshold `minimum`. |
+| `/api/practice/favorites/<history\|forward>/<recipe>` | Balance line and the newest 200 opportunities for a key such as `gap250_pct25`. An unknown experiment or key returns 404. A missing report returns 503. |
 | `/api/practice/favorites/evidence` | Plain text [evidence pack](analysts.md#evaluate-five-minute-favorites) with aggregates from both experiments. Contacts no provider. Returns 503 before any report exists. |
+| `/api/practice/value` | [Cheap leaders](dashboard.md#cheap-leaders): `rules`, `boundary`, `coverage` and 17 `recipes`. Returns 503 before the first report. |
+| `/api/practice/value/<key>` | Balance line and the newest games of one, such as `yardstick`, with every purchase. An unknown key returns 404. |
+| `/api/practice/value/now` | The last judged minute: the game, the minute, what the app knew and which recipes want to buy. Apex Live reads the same file, never this address. |
 | `/api/practice/lab/status` | Current run ID, saved runs, rules hash, catalog, closure state and current balances/reservations when a plan exists |
-| `/api/practice/lab/recent` | Recent totals for the original recipe list |
+| `/api/practice/lab/recent` | Recent totals for the four recipes for calm prices |
 | `/api/practice/lab/<run>/<name>` | Use a 24-character lowercase hex run ID with `scores`, a recipe key or `slot1` through `slot4`. Older catalog keys are validated against saved scores. Unknown route names return 404. An accepted name with no published file returns 503. |
 
 For the generic `GET /api/practice/lab/<name>` route, only `status` and `recent` are valid without a run ID. Other names return 404. If a valid report is still missing, expect 503.
@@ -201,16 +205,16 @@ Use the owner session and its current `X-Practice-CSRF` header. [`paper.py`](scr
   "cap": "7.00",
   "days": 7,
   "baseline": "settle",
-  "challenger": "lower_settle",
+  "challenger": "later_hold",
   "slots": [
     {"key": "settle", "cash": "50.00", "size": 7},
-    {"key": "lower_settle", "cash": "50.00", "size": 7}
+    {"key": "later_hold", "cash": "50.00", "size": 7}
   ]
 }
 ```
 
 - Use integer `days` of 1, 7, 14 or 30 and integer sizes from 1 to 100. The top-level size standardizes the comparisons. The ordered list of one to four slots uses individual sizes. Their total cash cannot exceed the budget.
-- Read `catalog` from the lab status for the current revision. Use desk-eligible keys and different families for the comparison. See the [recipe catalog](recipes.md) and [plan validator](../../src/kalshi_btc_lab/lab_plan.py).
+- Read `catalog` from the lab status for the current revision. The baseline and the challenger must be two different recipes. See the [recipe catalog](recipes.md) and [plan validator](../../src/kalshi_btc_lab/lab_plan.py).
 - A 202 response returns the saved plan with ID, rules fingerprint, creation time, start and end. The start is the next quarter-hour at least 10 seconds away. The worker picks up that plan asynchronously. Reconcile with status before doing anything after a timeout.
 - To finish early, post only `{"finish":"0123456789abcdef01234567"}` with the **actual** active run ID. A 202 includes the effective end. It will be at least the plan start and otherwise the next round boundary. Previously opened positions may still be awaiting settlement. An accepted stop preserves history.
 - A 400 indicates a malformed or invalid plan, 403 a missing or wrong CSRF token, 409 a busy, stale, mismatched or reconciling lab or an invalid finish, and 503 a storage problem. Refresh and inspect the test list before resubmitting.

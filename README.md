@@ -21,7 +21,7 @@ Apex Odds Paper records Kalshi's 15-minute Bitcoin games (`KXBTC15M`) and tests 
 | Page | What it answers |
 |---|---|
 | **My tests** | How is the current game going, and how are my own recipes doing? Up to three tests run at once. |
-| **Compare** | Which of the 57 practice accounts did best? Does one recipe beat another with the same money and games? |
+| **Compare** | Which of the 33 practice accounts did best? Does one recipe beat another with the same money and games? |
 | **Games** | Which games had bad prices, and why? |
 | **Research** | Has the app found a better mix of recipes by itself? |
 | **Settings** | Is every part working? Are the optional AI analysts on? |

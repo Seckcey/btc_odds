@@ -21,7 +21,7 @@
 {% endfor %}
 {% if fair %}
 <article class="test">
-  <div class="row"><h3><a href="/compare/fair?run={{ fair.id }}">Fair test, {{ fair.plan.challenger|played }} against {{ fair.plan.baseline|played }}</a></h3>{{ bits.net(fair.net) }}</div>
+  <div class="row"><h3><a href="/compare/fair?run={{ fair.id }}">Fair test, {{ fair.plan.challenger|recipe }} against {{ fair.plan.baseline|recipe }}</a></h3>{{ bits.net(fair.net) }}</div>
   <p>{% if not fair.online %}The Fair test stopped reporting. These are its last saved numbers.{% elif fair.stopping %}Stopping early. Open trades still finish.{% else %}Running until {{ fair.plan.end|full }}.{% endif %}</p>
   <p class="soft">Your shared setup, {{ fair.rounds|count('game') }} so far.{% if fair.locked %} Another {{ fair.locked|money }} was spent on trades whose results never arrived.{% endif %}</p>
 </article>
@@ -38,7 +38,7 @@
 {% for t in done %}
 <article class="test">
   <div class="row"><h3><a href="/tests/{{ t.id }}">{{ t.title }}</a></h3>{{ bits.net(t.net) }}</div>
-  <p class="soft">{{ t.label }} {{ t.end|day }} after {{ t.games|count('game') }} and {{ t.trades|count('trade') }}. <a href="/tests/new?from={{ t.id }}">Run again<span class="sr"> with {{ t.title }}</span></a></p>
+  <p class="soft">{{ t.label }} {{ t.end|day }} after {{ t.games|count('game') }} and {{ t.trades|count('trade') }}.{% if t.again %} <a href="/tests/new?from={{ t.id }}">Run again<span class="sr"> with {{ t.title }}</span></a>{% endif %}</p>
 </article>
 {% endfor %}
 {% endif %}

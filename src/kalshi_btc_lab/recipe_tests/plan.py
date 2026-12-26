@@ -7,11 +7,10 @@ import hashlib
 from pathlib import Path
 import re
 
-from ..economics import minimum_exit_grid_bid, net_buy_cost
-from ..lab_plan import ALL, PERIOD, RULES as LAB_RULES, STRESS, atomic, boundary, read
+from ..economics import net_buy_cost
+from ..lab_plan import ALL as RECIPES, PERIOD, RULES as LAB_RULES, atomic, boundary, read
 from ..time_utils import parse_utc, utc_iso, utc_now
 
-RECIPES = {key: r for key, r in ALL.items() if key not in STRESS}  # The 35 that Live can run.
 RUN_ID = re.compile(r"[a-f0-9]{24}")
 DAYS = (1, 7, 30)
 MOST_SLOTS = 4
@@ -75,22 +74,15 @@ def cushion(size):
     return D(".01") + D(size) * D(".0001")
 
 
-def room(spec, price, size):
-    """The same check the recipe makes: can a later sale still reach its goal after fees?"""
-    return spec.target_roi is None or minimum_exit_grid_bid(net_buy_cost(price, D(size)), D(size), target_roi=spec.target_roi) is not None
-
-
 def preview(key, cash, size, cap):
     """What one full buy could cost, win and lose, using the exchange's fee formula."""
     spec = RECIPES[key].entry
     low, high = D(str(spec.min_ask)), D(str(spec.max_ask))
-    price = D(".95") if low <= D(".95") <= high else high
-    while price > low and not room(spec, price, size):  # Show a price this recipe would really buy at.
-        price = max(low, price - D(".01"))
+    price = D(".95")  # Every recipe here buys at this price, and a goal of 3% is still possible.
     tickets = price * size
     cost = net_buy_cost(price, D(size))
     need = cost + cushion(size)
-    block = "goal" if not room(spec, price, size) else "cash" if need > D(cash) else "cap" if cap and need > D(cap) else None
+    block = "cash" if need > D(cash) else "cap" if cap and need > D(cap) else None
     return dict(price=price, tickets=tickets, fee=cost - tickets, cost=cost, cushion=cushion(size), need=need,
                 win=D(size) - cost, back=D(size), block=block, low=low, high=high)
 

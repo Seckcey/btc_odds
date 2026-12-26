@@ -102,17 +102,24 @@
     }
     const problem = data.issues.length > 0 || !s;
     root.dataset.state = problem ? "alert" : !s.feeds ? "waiting" : "ok";
-    text("health", !data.checked ? "Watch offline" : problem ? "Check the desk" :
-         !s.feeds ? "Waiting for prices" : "Checks passed");
+    text("health", !data.checked ? "Watch offline" : problem ? s ? data.issues.length + (data.issues.length === 1 ? " needs you" : " need you") : "Check the desk" :
+         !s.feeds ? "Waiting for prices" : "All clear");
     text("time", data.checked ? "Checked " + at(data.checked) : "No current update");
-    text("issues", data.issues.join(" "));
+    const issueKey = JSON.stringify(data.issues);
+    if (by("issues").dataset.shown !== issueKey) {
+      by("issues").dataset.shown = issueKey;
+      by("issues").replaceChildren(...data.issues.map(issue => {
+        const row = document.createElement("li");
+        row.textContent = issue;
+        return row;
+      }));
+    }
     for (const key of ["cash","risk","net"]) text(key,s?.[key] ?? "—");
     by("net").className = !s ? "" : s.net.startsWith("-") ? "negative" : "positive";
     text("trades", s ? s.running + " running · " + s.count + " open · " + s.pending + " pending" +
          (s.pending ? " (" + s.reserved + " reserved)" : "") + " · " + s.wins + " of " + s.trades + " won" : "");
     text("note", !s ? "" : s.together ? "At least two picks are on the same side this round. They can lose together." :
          s.count ? "Open trades can still change the result." : "No open trades right now.");
-    text("review",s ? (s.due ? "Review due · " : "7-day review · ") + s.review : "");
     const key = JSON.stringify([!!data.checked,data.notices]);
     if (noticeKey !== key) {
       noticeKey = key;
@@ -124,7 +131,7 @@
       });
       if (!items.length) {
         const empty = document.createElement("li");
-        empty.textContent = data.checked ? "No alerts recorded." : "Alert history is unavailable.";
+        empty.textContent = data.checked ? "No past alerts." : "Alert history is unavailable.";
         items.push(empty);
       }
       by("events").replaceChildren(...items);

@@ -45,7 +45,7 @@ def _view(facts, cap):
         slot=int(key), recipe=s["recipe"], basis=s["basis"], available=s["cash"],
         net=s["net"], fees=s["fees"], trades=s["trades"], wins=s["wins"],
         budget=s["basis"], funded=True, running=False, position=None,
-        pending=False, pending_side=None, pending_qty=None, exposure="0", reserved="0", quantity=0
+        pending=False, selling=False, pending_side=None, pending_qty=None, exposure="0", reserved="0", quantity=0
     ) for key, s in facts.items()])
 
 

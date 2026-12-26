@@ -46,9 +46,9 @@ def _parts(text, names):
     return [found[name] for name in names]
 
 
-def fingerprint(package=PACKAGE):
-    pieces = [json.dumps(protocol(), sort_keys=True)]
-    for module in MODULES:
+def fingerprint(package=PACKAGE, settings=None, modules=MODULES):
+    pieces = [json.dumps(settings or protocol(), sort_keys=True)]
+    for module in modules:
         pieces += [module, _text(package, module)]
     for module, names in PARTS.items():
         pieces += [module, *names, *_parts(_text(package, module), names)]
@@ -56,3 +56,6 @@ def fingerprint(package=PACKAGE):
 
 
 RULES = fingerprint()
+# Rules that a saved wallet may have started under. Each differs from the next only in recipes that were taken out. The
+# others decide, fill and pay exactly as before, so their wallets go on.
+EARLIER = ("d319a9d45329960f765b0ed32f0e25f34d9ccf4237878b9d3f5989a6c3780d1c",)

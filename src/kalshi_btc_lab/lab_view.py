@@ -36,7 +36,7 @@ LAB_PAGE = """
     <p>Each order must fit the available cash and round limit including estimated fees and a rounding allowance of 1¢ plus $0.0001 per contract. Only actual purchases and fees count afterward.</p>
     <div id="lab-slots"></div>
     <p id="lab-balance" role="status"></p>
-    <p>Starts at the next full round. With under 10 seconds left, we allow one more round for setup. The original 37 accounts keep running unchanged.</p>
+    <p>Starts at the next full round. With under 10 seconds left, we allow one more round for setup. The practice accounts keep running unchanged.</p>
     <button id="lab-submit" class="lab-primary" type="submit">Start a practice test</button>
     <button id="lab-cancel" type="button">Cancel</button>
     <p id="lab-plan-error" role="alert"></p>
@@ -78,20 +78,15 @@ LAB_PAGE = """
           <option value="robust">Without 3 best rounds</option>
           <option value="name">Recipe name</option>
         </select></label>
-        <label>Recipe group<select id="lab-group">
-          <option value="">All 37</option><option value="first">First five</option><option value="goals">Profit goals</option>
-          <option value="time">When to sell</option><option value="loss">Loss triggers</option><option value="lower">Lower prices</option>
-          <option value="fills">Simulated stress</option><option value="size">Order size</option><option value="execution">Order timing</option>
-        </select></label>
-        <label>Evidence<select id="lab-filter"><option value="">Show everyone</option><option value="ready">Enough data to rank</option><option value="early">Needs more data</option><option value="cash">Skipped for cash</option><option value="one">One per matching rule</option></select></label>
+        <label>Evidence<select id="lab-filter"><option value="">Show everyone</option><option value="ready">Enough data to rank</option><option value="early">Needs more data</option><option value="cash">Skipped for cash</option></select></label>
       </div>
       <p id="lab-explain"></p>
       <div class="lab-table" id="lab-table" tabindex="0" role="region" aria-label="Sortable recipe results"></div>
       <details><summary>How to read the numbers</summary>
-        <p>All copies start with the same cash. The default comparison ranks by gain after fees divided by the starting amount. Ties favor the smaller drop from a previous high. The table also shows the dollar result. The two stress tests stay separate.</p>
+        <p>All copies start with the same cash. The default comparison ranks by gain after fees divided by the starting amount. Ties favor the smaller drop from a previous high. The table also shows the dollar result.</p>
         <p>A week or more needs 50 clean trades. The day view and shorter completed tests need at least 24 hours and 10 clean trades. Both need at least 90% of rounds known. These display rules still leave uncertainty. A hot day can be luck. The six-hour view is always a preview.</p>
         <p>“Without best 3” removes the three largest winning rounds. A dash means too few wins or no other trades. “1¢ worse” subtracts one cent per contract bought. Both keep later decisions unchanged. Drop measures the largest slide from an earlier high after fees.</p>
-        <p>All copies try once at the price available after an estimated 1¼-second check and ¼-second order trip. Partial purchases count. Size and timing variations can become identical. Two extra practice cases test slower orders or half the visible supply. Real fills can differ.</p>
+        <p>All copies try once at the price available after an estimated 1¼-second check and ¼-second order trip. Partial purchases count. Real fills can differ.</p>
       </details>
     </section>
     <section id="lab-desk" class="card lab-pane" hidden>

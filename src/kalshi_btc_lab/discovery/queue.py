@@ -16,6 +16,7 @@ from .source import Unusable, first_delay, screen
 
 LIMIT = 1_800_000_000
 LENGTH = dict(discovery=TRAIN, holdout=HOLD, forward=FORWARD)
+INTERRUPTED = "Interrupted by an update"
 
 
 def connect(home):
@@ -37,15 +38,15 @@ def connect(home):
 
 def cohort(db, now):
     last = db.execute("SELECT * FROM cohorts ORDER BY id DESC LIMIT 1").fetchone()
-    if last and not last["verdict"]:
-        if last["version"] != VERSION:
-            raise RuntimeError("Protocol changed during a trial")
+    if last and not last["verdict"] and last["version"] == VERSION:
         return dict(last)
     number = last["id"] + 1 if last else 1
     # Only a first installation uses a historical seed. Never recycle evidence.
-    start = (parse_utc(last["forward"]) + PERIOD * json.loads(last["protocol"])["forward"] if last else
-             boundary(now) - PERIOD * (TRAIN + HOLD + 1))
+    seen = db.execute("SELECT max(opened) FROM rounds").fetchone()[0]
+    start = parse_utc(seen) + PERIOD if seen else boundary(now) - PERIOD * (TRAIN + HOLD + 1)
     with db:
+        # A trial cannot go on under other rules. Its rounds stay on file, and the next trial starts after them.
+        db.execute("UPDATE cohorts SET verdict=? WHERE verdict IS NULL", (encode(dict(verdict=INTERRUPTED)),))
         db.execute("INSERT INTO cohorts(id,version,protocol,start) VALUES(?,?,?,?)",
                    (number, VERSION, encode(protocol(number)), utc_iso(start)))
     return dict(db.execute("SELECT * FROM cohorts WHERE id=?", (number,)).fetchone())

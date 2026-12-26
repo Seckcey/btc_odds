@@ -107,7 +107,7 @@ This is for a server that runs **only Paper**. If Apex Live runs there too, or `
 
 Everything recorded stays. The new version is built while the old one records. The switch takes about three minutes and costs one or two games. Run the blocks as the account that installed the server.
 
-**1. Prepare.** This changes no running program. It says `STOP` if the new version has other rules for a study, because a running one would then end. No version so far did that. If it happens, ask the owner. Only with their OK, do what its last line says.
+**1. Prepare.** This changes no running program. It says `STOP` if the new version has other rules for a study, because a running one would then end. [Every server on `1c1fbbd` or older gets this once](../../docs/practice/update.md#2-prepare-the-new-version). Read there what it means, and ask the owner. Only with their OK, do what its last line says.
 
 Does the [check](#does-it-work) say that `discovery` is starting again and again? Go on. An older installer left out its folders, and the switch adds them.
 
@@ -193,13 +193,14 @@ trap 'echo "$HALFWAY"' ERR
 lab --profile analysts down --timeout 90 || stop "$HALFWAY"
 $SUDO rm -f ../backup-*.part
 FILE="../backup-$(date -u +%Y%m%d-%H%M%S).tar"
-$SUDO tar -h --exclude=data/raw -C .. -cf "$FILE.part" data -C previous revision
+SUM=$($SUDO tar -h --exclude=data/raw -C .. -cf - data -C previous revision | $SUDO tee "$FILE.part" | sha256sum)
 $SUDO mv "$FILE.part" "$FILE"
+echo "${SUM%% *}  $FILE" > ../previous/backup  # With its checksum, which shows later whether it is still the same.
 git merge --quiet --no-stat --ff-only "$(cat ../next-version)"
 for name in 0.2.0 site-1 recipe-tests-1 price-history-1; do docker tag kalshi-btc-lab:next "kalshi-btc-lab:$name"; done
 if docker image inspect kalshi-btc-lab:analysts-1 > /dev/null 2>&1; then docker tag kalshi-btc-lab:next kalshi-btc-lab:analysts-1; fi
 # Folders that an older installer left out. Docker then made some of them as root, and Research could not start.
-$SUDO install -d -o 1000 -g 1000 -m 700 ../data/{discovery,favorites,recipe-tests,price-history,analysts/worker}{,/report} \
+$SUDO install -d -o 1000 -g 1000 -m 700 ../data/{discovery,favorites,value,recipe-tests,price-history,analysts/worker}{,/report} \
   ../data/{analysts,analysts/control,recipe-tests/inbox,site}
 if [ ! -f ../secrets/site.env ]; then
   # The website gets the same sign-in, its own session secret and no Kalshi key.
@@ -221,7 +222,7 @@ kalshi-lab status
 
 **3. Check** with the block under [Does it work?](#does-it-work) After an update it also compares the studies. Open the web address too, and sign in.
 
-**4. Go back,** only if the switch stopped halfway or the new version does not work. The data stays as it is. You can run this block again if it fails. If the AI analysts are on, pause them first, as in step 2. Before they go on, look at the chosen models in Settings. A version before `f976816` doesn't know Opus 5.6. Afterwards do step 3 again.
+**4. Go back,** only if the switch stopped halfway or the new version does not work. The data stays as it is, except that Research gets its folder from before the switch back if the new version began another study. You can run this block again if it fails. If the AI analysts are on, pause them first, as in step 2. Before they go on, look at the chosen models in Settings. A version before `f976816` doesn't know Opus 5.6. Afterwards do step 3 again.
 
 ```bash
 # step: server-back
@@ -240,7 +241,34 @@ if [ -f ../images.yaml ]; then FILES+=(-f ../images.yaml); fi
 lab() { docker compose -p kalshi-btc-lab-public "${FILES[@]}" "$@"; }
 # Does the recorder run the old version already? Then it keeps running.
 if [ "$(docker inspect -f '{{.Image}}' kalshi-btc-lab-collector 2> /dev/null || true)" != "$(cat ../previous/image-id)" ]; then
+  # Research never goes on with a study from other rules. If the newer version began one, the folder from before the switch comes back.
+  study() {  # The rules of the newest study in a folder. Nothing if there is no study yet, and an error if its file is damaged.
+    $SUDO test ! -e "$1/research.db" || $SUDO python3 -c 'import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]: sys.exit("This database is damaged: " + sys.argv[1])
+begun = db.execute("SELECT 1 FROM sqlite_master WHERE name=?", ("cohorts",)).fetchone()
+print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone() or ()))' "$1/research.db"
+  }
+  $SUDO rm -rf ../data.new
+  $SUDO mkdir ../data.new
+  if [ -s ../previous/backup ]; then  # Without a backup the new version never started.
+    BACKUP=$(awk '{print $NF}' ../previous/backup)
+    { [ "$(wc -w < ../previous/backup)" = 1 ] || $SUDO sha256sum --status -c ../previous/backup > /dev/null; } &&  # An older switch noted only the name.
+      NAMES=$($SUDO tar -tf "$BACKUP") &&
+      { ! grep -q '^data/discovery/' <<< "$NAMES" || $SUDO tar -C ../data.new -xf "$BACKUP" data/discovery; } &&
+      EARLIER=$(study ../data.new/data/discovery) ||
+      { $SUDO rm -rf ../data.new; stop "Nothing was changed. Research's folder from before the switch can't be read from $BACKUP. Is the file still there, and is there enough free disk space? If you can't solve it, ask the owner."; }
+  fi
   lab --profile analysts down --timeout 90
+  if $SUDO test -d ../data.new/data/discovery && { ! NOW=$(study ../data/discovery) || [ "$NOW" != "$EARLIER" ]; }; then
+    if $SUDO test -d ../data/discovery; then
+      ASIDE=../discovery-$(date -u +%Y%m%d-%H%M%S)
+      $SUDO mv ../data/discovery "$ASIDE"
+      echo "Research is back where it was before the switch. What it did since then is in $ASIDE"
+    fi
+    $SUDO mv ../data.new/data/discovery ../data/
+  fi
+  $SUDO rm -rf ../data.new
 fi
 git checkout -q -B main "$(cat ../previous/revision)"
 while read -r name _; do docker tag "$name-before" "$name"; done < ../previous/images
@@ -399,7 +427,7 @@ This adds one networkless paper service, `favorites`, and a new dashboard page. 
 
 **Rollback.** Stop only `favorites`. Its paper wallets hold nothing real, and any cutoff missed while it is stopped is recorded as a miss. Then restore the previous collector image and manifest and recreate only `collector`, after the same restart checks. If only the new service is at fault, leave the collector alone. The page then says that its figures are out of date. **Keep `data/favorites`.** Starting the same version again resumes both ledgers. Deleting them would start a different experiment and lose the forward record.
 
-A release that changes the favorites rules cannot open these ledgers, and the service will refuse to start. The shared broker, fees, order book and practice reader are [part of those rules](../../src/kalshi_btc_lab/favorites/README.md#two-experiments). Before a release that touches them, either leave `favorites` on its current image or move to a new folder on purpose and keep the old one. Compare `rules` in `data/favorites/report/forward.json` with `python -c "from kalshi_btc_lab.favorites.rules import RULES; print(RULES)"` in the new image.
+A release that changes the favorites rules cannot open these ledgers, and the service will refuse to start, unless its rules name the older code in `EARLIER`. The shared broker, fees, order book and practice reader are [part of those rules](../../src/kalshi_btc_lab/favorites/README.md#two-experiments). Before a release that touches them, either leave `favorites` on its current image or move to a new folder on purpose and keep the old one. Compare `rules` in `data/favorites/report/forward.json` with `python -c "from kalshi_btc_lab.favorites.rules import RULES; print(RULES)"` in the new image.
 
 ### Fair tests upgrade
 

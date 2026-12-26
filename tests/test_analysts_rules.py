@@ -134,9 +134,8 @@ def test_requests_match_the_documented_contents():
 
 
 @pytest.mark.parametrize("family,mechanism,fits", [
-    ("settle", "avoid_exit_fees", True), ("settle", "mixed_entries", False), ("settle", "limit_losses", False),
-    ("settle", "lower_entry", False), ("settle", "reuse_cash", False), ("settle", "later_entry", False),
-    ("lower_settle", "lower_entry", True), ("timer_1", "avoid_exit_fees", False), ("timer_1", "reuse_cash", True)])
+    ("settle", "avoid_exit_fees", True), ("settle", "reuse_cash", False), ("settle", "later_entry", False),
+    ("later_hold", "later_entry", True), ("no_stop", "avoid_exit_fees", False), ("no_stop", "reuse_cash", True)])
 def test_mechanism_must_describe_the_recipe(family, mechanism, fits):
     answer = one_idea(None, family=family)
     answer["ideas"][0]["mechanism"] = mechanism

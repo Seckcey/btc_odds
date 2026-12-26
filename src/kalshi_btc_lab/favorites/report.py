@@ -31,17 +31,17 @@ def profit(entry):
     return D(entry["payout"]) - D(entry["cost"])
 
 
-def curve(entries):
+def curve(entries, start=START):
     """The balance after each settlement."""
-    balance, points = START, []
+    balance, points = start, []
     for e in settled(entries):
         balance += profit(e)
         points.append((e["settled"], balance))
     return points
 
 
-def score(recipe, entries, cash):
-    """One comparison row. Open positions count at cost until the official result."""
+def totals(entries, cash, start=START):
+    """The numbers of one account. Open positions count at cost until the official result."""
     done = settled(entries)
     results = [profit(e) for e in done]
     wins, losses = [r for r in results if r > 0], [r for r in results if r < 0]
@@ -49,8 +49,8 @@ def score(recipe, entries, cash):
     missed = Counter(e["reason"] for e in entries if e["state"] == "missed")
     at_risk = sum((D(e["cost"]) for e in held), ZERO)
     net = sum(results, ZERO)
-    peak, drop, drop_percent = START, ZERO, 0.0
-    for _, balance in curve(entries):
+    peak, drop, drop_percent = start, ZERO, 0.0
+    for _, balance in curve(entries, start):
         peak = max(peak, balance)
         drop = max(drop, peak - balance)
         drop_percent = max(drop_percent, percent(peak - balance, peak))
@@ -61,9 +61,8 @@ def score(recipe, entries, cash):
     sized = [e for e in entries if e["budget"] is not None]
     stuck = bool(sized) and sized[-1]["reason"] == "budget_too_small"
     return dict(
-        key=recipe.key, name=recipe.name, gap=recipe.gap, percent=recipe.percent,
-        start=money(START), balance=money(cash + at_risk), available=money(cash), at_risk=money(at_risk),
-        net=money(net), roi_percent=percent(net, START),
+        start=money(start), balance=money(cash + at_risk), available=money(cash), at_risk=money(at_risk),
+        net=money(net), roi_percent=percent(net, start),
         settled=len(done), wins=len(wins), losses=len(losses), win_rate_percent=percent(len(wins), len(done)),
         average_win=money(sum(wins, ZERO) / len(wins)) if wins else None,
         average_loss=money(sum(losses, ZERO) / len(losses)) if losses else None,
@@ -75,6 +74,18 @@ def score(recipe, entries, cash):
         missed=sum(missed.values()), missed_reasons=dict(sorted(missed.items())),
         budget_too_small=missed["budget_too_small"], bankrupt=bankrupt, bankrupt_since=done[-1]["settled"] if bankrupt and done else None,
         status="bankrupt" if bankrupt else "budget_too_small" if stuck else "active")
+
+
+def score(recipe, entries, cash):
+    """One comparison row."""
+    return dict(key=recipe.key, name=recipe.name, gap=recipe.gap, percent=recipe.percent, **totals(entries, cash))
+
+
+def thinned(points):
+    """A balance line with a bounded number of points. The newest one always stays."""
+    points = [(at, money(balance)) for at, balance in points]
+    shown = points[::-(-len(points) // POINTS) or 1]
+    return shown if not points or shown[-1] == points[-1] else shown + [points[-1]]
 
 
 def coverage(ledger):
@@ -105,12 +116,7 @@ def grouped(ledger):
 
 
 def detail(recipe, entries, mode):
-    """The newest opportunities, and a balance line thinned to a bounded number of points."""
-    points = [(at, money(balance)) for at, balance in curve(entries)]
-    step = -(-len(points) // POINTS) or 1
-    shown = points[::step]
-    if points and shown[-1] != points[-1]:
-        shown.append(points[-1])
+    """The newest opportunities and the balance line."""
     rows = []
     for e in reversed(entries[-RECENT:]):
         signal = json.loads(e["signal"])
@@ -118,7 +124,7 @@ def detail(recipe, entries, mode):
                                             "limit_price", "requested", "quantity", "cost", "fees", "payout", "settled")},
                          fills=json.loads(e["fills"] or "[]"), price=signal["price"], strike=signal["strike"],
                          gap=signal["gap"], net=money(profit(e)) if e["state"] == "settled" else None))
-    return dict(mode=mode, key=recipe.key, name=recipe.name, start=money(START), curve=shown,
+    return dict(mode=mode, key=recipe.key, name=recipe.name, start=money(START), curve=thinned(curve(entries)),
                 total=len(entries), rows=rows)
 
 

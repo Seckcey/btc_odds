@@ -104,6 +104,41 @@ services:
         max-size: "2m"
         max-file: "2"
 
+  # Cheap leaders. Decides once a minute while a game runs. Its report folder also tells Apex Live what it decided.
+  value:
+    image: kalshi-btc-lab:0.1.0
+    command: ["python", "-m", "kalshi_btc_lab.value.worker"]
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    depends_on:
+      collector:
+        condition: service_healthy
+    volumes:
+      - ${KALSHI_DATA_ROOT:-./var/data}/raw:/input/raw:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/state:/input/state:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/value:/value
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 0.75
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/value/report/results.json').st_mtime < 45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+
   lab:
     image: kalshi-btc-lab:0.1.0
     command: ["python", "-m", "kalshi_btc_lab.start_reader", "lab_worker"]
@@ -269,6 +304,7 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/maker/report:/data/maker:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/favorites/report:/data/favorites:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/value/report:/data/value:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker/report:/data/analysts:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/price-history/report:/data/price-history:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/data/analysts-control
@@ -391,6 +427,7 @@ services:
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/report:/data/lab:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/discovery/report:/data/discovery:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/favorites/report:/data/favorites:ro
+      - ${KALSHI_DATA_ROOT:-./var/data}/value/report:/data/value:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/worker/report:/data/analysts:ro
       - ${KALSHI_DATA_ROOT:-./var/data}/analysts/control:/data/analysts-control
       - ${KALSHI_DATA_ROOT:-./var/data}/lab/inbox:/data/lab-inbox

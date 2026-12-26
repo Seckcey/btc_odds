@@ -170,15 +170,14 @@ def ledgers(recorder):
     for name in totals.LEDGERS:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         stores[name] = OperationalStore(root / (name + ".sqlite3"))
+    where = {key: "quiet/practice" if key in ("hold", "later_hold") else "trials/trials" for key in ALL}
     for key, recipe in ALL.items():
-        name = "quiet/practice" if key in ("original", "hold", "later", "later_hold", "hundred") else "trials/execution_v2" if key.startswith("exec_") else "trials/trials"
-        stores[name].get_or_init_cohort_forward_start(recipe.experiment_id, recipe.digest, utc_iso(OPEN + timedelta(minutes=1)))
+        stores[where[key]].get_or_init_cohort_forward_start(recipe.experiment_id, recipe.digest, utc_iso(OPEN + timedelta(minutes=1)))
 
-    def trade(key, i, net, state="closed", reason="settled"):
-        name = "quiet/practice" if key == "original" else "trials/trials"
-        with closing(sqlite3.connect(root / (name + ".sqlite3"))) as db, db:
+    def trade(key, i, net, state="closed", reason="settled", account=None):
+        with closing(sqlite3.connect(root / (where[key] + ".sqlite3"))) as db, db:
             db.execute("INSERT INTO paper_episodes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-                f"{key}{i}", ALL[key].experiment_id, games[i][0], "yes", state, utc_iso(games[i][1]), utc_iso(games[i][1]), "10",
+                f"{account or key}{i}", account or ALL[key].experiment_id, games[i][0], "yes", state, utc_iso(games[i][1]), utc_iso(games[i][1]), "10",
                 str(10 + net), "0", "0", reason, "{}"))
     clean = [(t, 100, 0, 1.0, 0) for t, _ in games]
     observe(root / "quiet/observations.sqlite3", clean)
@@ -192,26 +191,24 @@ def test_only_games_every_ranked_recipe_could_see(ledgers):
     root, games, trade = ledgers
     for i in (0, 2, 3, 4, 5, 6):
         trade("settle", i, 1)
-        trade("original", i, 2)
-    trade("goal_1", 6, 0, "open", None)  # Unknown for one recipe, so left out for all.
-    trade("goal_2", 5, 0, "closed", "unobserved_entry")
-    trade("goal_3", 7, 1)  # Settled in the end, but nobody saw what became of its sale.
+        trade("hold", i, 2)
+    trade("later_hold", 6, 0, "open", None)  # Unknown for one recipe, so left out for all.
+    trade("later_hold", 5, 0, "closed", "unobserved_entry")
+    trade("no_stop", 7, 1)  # Settled in the end, but nobody saw what became of its sale.
+    trade("settle", 2, 0, "open", None, account="trial_goal_1_0123456789abcdef")  # A removed recipe holds nobody up.
     with closing(sqlite3.connect(root / "trials/trials.sqlite3")) as db, db:
         db.execute("INSERT INTO paper_orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-            "sale", ALL["goal_3"].experiment_id, "goal_37", games[7][0], "yes", "sell", "10", "0", ".9", "cancelled_unobserved",
-            utc_iso(games[7][1]), utc_iso(games[7][1]), utc_iso(games[7][1]), "loss_stop", "{}"))
+            "sale", ALL["no_stop"].experiment_id, "no_stop7", games[7][0], "yes", "sell", "10", "0", ".9", "cancelled_unobserved",
+            utc_iso(games[7][1]), utc_iso(games[7][1]), utc_iso(games[7][1]), "time_deadline", "{}"))
     observe(root / "quiet/observations.sqlite3", [(games[4][0], 100, 1, 1.0, 0)])
     observe(root / "trials/observations.sqlite3", [(games[3][0], 100, 0, 5.0, 0)])
     result = totals.compare(root, OPEN + timedelta(minutes=15 * 20, seconds=5))
-    first = next(x for x in result["lists"] if x["kind"] == "recipes" and x["money"] == 2000)["windows"]["all"]
+    first = result["windows"]["all"]
     rows = {r["key"]: r for r in first["rows"]}
     # Game 0 opened before the accounts began. 3 and 4 had breaks. 5, 6 and 7 are unknown for someone. Only game 2 is left.
-    assert rows["settle"]["trades"] == rows["original"]["trades"] == 1 and D(rows["original"]["net"]) == 2
-    assert first["games"] == 19 and first["counted"] == 14 and rows["goal_3"]["trades"] == 0 and first["rows"][0]["key"] == "original"
-    assert sorted((x["kind"], x["money"], len(x["windows"]["all"]["rows"])) for x in result["lists"]) == [
-        ("recipes", 100, 5), ("recipes", 2000, 23), ("stress", 2000, 3), ("timing", 100, 4), ("timing", 2000, 3)]
-    day = next(x for x in result["lists"] if x["kind"] == "recipes" and x["money"] == 100)["windows"]["day"]
-    assert day["counted"] == 17 and all(r["trades"] == 0 for r in day["rows"])
+    assert rows["settle"]["trades"] == rows["hold"]["trades"] == 1 and D(rows["hold"]["net"]) == 2
+    assert first["games"] == 19 and first["counted"] == 14 and rows["no_stop"]["trades"] == 0 and first["rows"][0]["key"] == "hold"
+    assert rows.keys() == ALL.keys() and not first["missing"] and result["windows"]["day"]["counted"] == 14
 
 
 def test_totals_run_once_a_game_and_retry_after_trouble(ledgers, tmp_path, monkeypatch):

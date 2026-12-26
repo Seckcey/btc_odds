@@ -15,6 +15,7 @@ from kalshi_btc_lab.quiet import Quotes
 from kalshi_btc_lab.quiet_worker import INPUT, Round, Tape, current_market, open_reader, publish
 from kalshi_btc_lab.start_reader import retrying
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
+from kalshi_btc_lab.value.report import seal
 
 OUT = Path("/market")
 
@@ -24,10 +25,36 @@ class LiveQuotes(Quotes):
 
     def entry_row(self, *args):
         row = super().entry_row(*args)
-        # The lower-price and alternative target screens also need observations
-        # when the original trade did not qualify.
+        # Two recipes also buy where a 3% gain is out of reach, so they need these
+        # when the other two would not buy.
         self.features = {k: v for k, v in row.items() if k not in ("yes", "no")} if row else None
         return row
+
+
+# All of what Paper writes about one minute.
+DECISION = ("rules", "at", "told", "ticker", "open", "close", "kind", "minute", "reason", "facts", "limit", "wants", "seal")
+
+
+class Decisions:
+    """What Paper last decided about the cheap leaders. Paper replaces this file a moment after each minute ends."""
+
+    def __init__(self, path):
+        self.path, self.stamp, self.told = path, None, None
+
+    def newest(self):
+        """The decision that stands in the file right now, or None if nobody can read one there. Nothing here may stop the reader."""
+        try:
+            info = self.path.stat()
+            stamp = info.st_mtime_ns, info.st_ino, info.st_size
+            if stamp != self.stamp:
+                told = json.loads(self.path.read_bytes())
+                json.dumps(told, allow_nan=False)  # The feed refuses such a number, and the other recipes need the feed.
+                if told["seal"] != seal(told):
+                    raise ValueError("Not what Paper wrote")
+                self.told, self.stamp = told, stamp
+        except (OSError, ValueError, LookupError, TypeError, RecursionError):
+            self.told = self.stamp = None
+        return self.told
 
 
 class LiveRound(Round):
@@ -38,7 +65,7 @@ class LiveRound(Round):
         # If opening peaks are unknown, this round can price exits but not entries.
         self.interrupted = True
         self.cutoff = self.close - BEFORE_CLOSE
-        self.strike = self.five = self.quote = None
+        self.strike = self.five = self.quote = self.told = self.value = None
 
     def learn(self, db, clock=utc_now):
         """Keep the price to beat while it still counts. One first seen after the cutoff never does, as on Paper."""
@@ -76,6 +103,26 @@ class LiveRound(Round):
             self.quote["five"] = found
         return True
 
+    def hear(self, told):
+        """Pass on what Paper decided for the minute that just ended. True once whenever that changes.
+
+        A decision that is gone, damaged or about another round takes the last one back. The desk checks what stands in it.
+        """
+        if told is self.told:
+            return False
+        self.told, found = told, None
+        try:
+            if told["ticker"] == self.book.ticker:
+                found = {k: told[k] for k in DECISION}
+        except (KeyError, TypeError):
+            pass
+        if found == self.value:
+            return False
+        self.value = found
+        if self.quote:
+            self.quote["value"] = found
+        return True
+
     def gap(self, at=None):
         self.quote = None
         super().gap(at)
@@ -93,8 +140,9 @@ class LiveRound(Round):
                 features=self.quotes.features if self.complete else None,
                 price_ranges=self.market["price_ranges"],
                 five=self.five,
+                value=self.value,
             )
-            # The desk has this one until the book changes. The Bitcoin price can arrive in between.
+            # The desk has this one until the book changes. The Bitcoin price or a decision can arrive in between.
             self.quote = quote
         return quote
 
@@ -159,7 +207,7 @@ def scores(root):
             report = json.loads((root / name).read_bytes())
             if report["mode"] != "practice":
                 continue
-            for row in report["accounts"] + report.get("execution", []):
+            for row in report["accounts"]:
                 out[row["key"]] = dict(
                     as_of=report["as_of"],
                     start=str(Decimal(row["start"])),
@@ -170,9 +218,11 @@ def scores(root):
                 )
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
             logging.warning("Practice results temporarily unavailable")
-    try:
-        report = json.loads((root / "favorites/forward.json").read_bytes())
-        if report["mode"] == "forward":
+    for name in ("favorites/forward.json", "value/results.json"):
+        try:
+            report = json.loads((root / name).read_bytes())
+            if report["mode"] != "forward":
+                continue
             for row in report["recipes"]:
                 out[row["key"]] = dict(
                     as_of=report["at"],
@@ -180,10 +230,10 @@ def scores(root):
                     net=str(Decimal(row["net"])),
                     wins=int(row["wins"]),
                     trades=int(row["settled"]),
-                    days=(parse_utc(report["at"]) - parse_utc(report["boundary"])).days + 1,
+                    days=max(0, (parse_utc(report["at"]) - parse_utc(report["boundary"])).days) + 1,
                 )
-    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
-        logging.warning("Five-minute practice results temporarily unavailable")
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+            logging.warning("Practice results temporarily unavailable")
     return out
 
 
@@ -195,6 +245,7 @@ def run():
     # seconds. Letting go of the prices at once would leave Live without any until the recorder's next full order book.
     db = retrying(open_reader)(INPUT)
     tape, current, refresh, summaries = Tape(), None, 0, 0
+    paper = Decisions(INPUT / "value/now.json")
     while True:
         now = utc_now()
         reporting = time.monotonic() >= refresh
@@ -221,7 +272,8 @@ def run():
                 except sqlite3.OperationalError:
                     logging.warning("Price to beat temporarily unavailable")
         if current:
-            if current.decide(INPUT, utc_now()) and current.quote:
+            news = current.decide(INPUT, utc_now()), current.hear(paper.newest())
+            if any(news) and current.quote:
                 publish(feed, current.quote)
             tape.drain(current, INPUT / "raw", feed)
         if reporting:

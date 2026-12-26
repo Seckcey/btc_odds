@@ -33,6 +33,7 @@ small { font-size: 13px; color: var(--soft); }
 .lead { font-size: 22px; line-height: 1.25; max-width: 40ch; }
 .intro { margin-top: 10px; }
 h1 + .lead, main > div > .lead:first-child { margin-top: 14px; }
+#value > p + .lead { margin-top: 24px; }
 p + h3, dl + p { margin-top: 24px; }
 ul + p, h2 + ul, h2 + form, ul + .note, table + p { margin-top: 12px; }
 form + .soft { margin-top: 28px; }
@@ -202,6 +203,19 @@ fieldset > .soft { margin-top: 10px; }
   .sort { font-size: 15px; }
   .sort .n { padding-left: 6px; }
   .sort th, .sort td { padding-right: 8px; }
+}
+/* The whole list fits on one screen. Its rows share the height there is. */
+@media (min-width: 1240px) {
+  .list .top { padding-inline: max(20px, calc((100vw - 1240px) / 2)); }
+  .list main { width: min(100% - 40px, 1240px); padding: 14px 0 40px; }
+  .list h1 { font-size: 22px; }
+  .list .sections { margin: 0 0 4px; }
+  .list table { margin-top: 0; font-size: 14px; line-height: 18px; }
+  .list th, .list td { padding-block: 0; vertical-align: middle; }
+  .list thead a { min-height: 34px; align-items: center; }
+  .list tbody tr { height: clamp(22px, (100vh - 204px) / 33, 38px); }
+  .list th small { display: inline; }
+  .list tbody th a { display: inline-block; min-width: 176px; margin-right: 10px; }
 }
 @media (max-width: 720px) {
   body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }

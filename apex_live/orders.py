@@ -9,7 +9,7 @@ from kalshi_btc_lab.quiet import ORIGINAL
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso
 
 from .exchange import MARKET, amount, check
-from .recipes import RECIPES
+from .recipes import SELLS
 
 
 def intent(ticker, outcome, count, limit, reason, close, now):
@@ -39,11 +39,11 @@ def intent(ticker, outcome, count, limit, reason, close, now):
     }
 
 
-def exit_plan(q, position, now, key="original"):
-    recipe = RECIPES[key]
-    if recipe.hold:
+def exit_plan(q, position, now, key):
+    """The early sale a recipe wants now. Most recipes wait for the result."""
+    spec = SELLS.get(key)
+    if not spec:
         return None
-    spec = recipe.entry
     bids = [(amount(p), amount(n)) for p, n in q["bids"][position["side"]]]
     check(all(0 < p < 1 and n > 0 for p, n in bids))
     check(all(a[0] > b[0] for a, b in zip(bids, bids[1:])))
@@ -57,13 +57,9 @@ def exit_plan(q, position, now, key="original"):
         parse_utc(position["at"]) + timedelta(seconds=spec.max_hold_seconds),
         parse_utc(position["close"]) - timedelta(seconds=spec.close_buffer_seconds),
     )
-    if position.get("exit_trigger") in ("loss", "time"):
-        reason = position["exit_trigger"]
-    elif spec.target_roi is not None and sale.fully_fillable and net >= spec.target_roi:
+    if sale.fully_fillable and net >= spec.target_roi and position.get("exit_trigger") != "time":
         reason = "target"
-    elif spec.loss_stop_net_roi is not None and sale.fully_fillable and net <= spec.loss_stop_net_roi:
-        reason = "loss"
-    elif now >= deadline:
+    elif now >= deadline or position.get("exit_trigger") == "time":
         reason = "time"
     else:
         return None

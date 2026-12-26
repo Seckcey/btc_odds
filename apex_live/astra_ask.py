@@ -14,9 +14,9 @@ import time
 import httpx
 
 from kalshi_btc_lab.time_utils import resolve_timezone
-from .astra_watch import WEEK, read_latest, same_side
+from .astra_watch import read_latest, same_side
 
-TOPICS = ("health", "results", "rounds", "cash", "fees", "positions", "limit", "review", "help", "action")
+TOPICS = ("health", "results", "rounds", "cash", "fees", "positions", "limit", "help", "action")
 PACIFIC = resolve_timezone("America/Los_Angeles")
 UNAVAILABLE = "Ask Astra is unavailable. The monitor checks the desk independently."
 STALE = "I don’t have a fresh desk update. Check the desk and Kalshi before relying on older numbers."
@@ -59,7 +59,6 @@ def classify_local(question, previous):
     slot = int(slots[0]) if len(set(slots)) == 1 else 0
     patterns = [
         ("action", r"^(?:(?:please|can you|could you|would you|astra,?)\s+)*(buy|sell|trade|change|start|resume|cancel|pause|stop|place|transfer|deposit)\b|should i|predict|ignore .*instructions"),
-        ("review", r"review|finish date|seven.day|7.day|how long"),
         ("limit", r"\bcap\b|round limit|maximum|shared limit"),
         ("rounds", r"previous|last round|this round|before (?:this|the) round|compared|round by round"),
         ("health", r"need me|need my|health|wrong|problem|stuck|attention|alert|stopp|warning|okay|\bok\b|status|running|working"),
@@ -143,7 +142,7 @@ def position(s, now, fresh):
     if held["sent"]:
         line += f" The order was sent {when(held['sent'])}."
     if s["pending"]:
-        line += " A sale is awaiting confirmation."
+        line += " A sale is awaiting confirmation." if s["selling"] else " Another purchase is awaiting confirmation."
     if held["close"] and now >= held["close"]:
         return line + " The round ended. The result is still pending."
     rules = {"greater_or_equal": {"yes": "at or above", "no": "below"},
@@ -158,7 +157,7 @@ def explain(report, topic, slot, now):
     if topic == "action":
         return "I can explain the desk and its rules. I can’t trade, change settings or predict the next result."
     if topic == "help":
-        return "Ask about a slot, cash, finished trades, fees, open picks, the shared limit or your review date."
+        return "Ask about a slot, cash, finished trades, fees, open picks or the shared limit."
     if not report or not report.get("frame"):
         return STALE
     f = report["frame"]
@@ -224,9 +223,6 @@ def explain(report, topic, slot, now):
         if f["cap"] is None:
             return "There’s no shared limit set. Each recipe uses its own available cash."
         return f"All slots share {money(f['cap'])} per 15-minute round, including purchase fees. A sale doesn’t reset it."
-    if topic == "review":
-        end = f["started"] + WEEK
-        return f"The seven-day review {'was due' if end <= now else 'is due'} {when(end)}. The desk won’t stop automatically."
     raise ValueError("Unknown question")
 
 

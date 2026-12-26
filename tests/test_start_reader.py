@@ -29,7 +29,7 @@ MANIFESTS = ["compose.yaml", "deploy/proxmox-vm/compose.public.yaml"]
 WORKERS = dict(quiet=quiet_worker, comparisons=quiet_trial_worker, lab=lab_worker)  # An error that stays ends these.
 READERS = {**WORKERS, "recipe-tests": recipe_worker}  # Recipe tests wait like Live, but the game no longer counts.
 GAME = Bitcoin(datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc))
-PLAN = dict(budget="100.00", size=5, cap="12.00", days=1, baseline="goal_3", challenger="settle", slots=[dict(key="settle", cash="25", size=3)])
+PLAN = dict(budget="100.00", size=5, cap="12.00", days=1, baseline="no_stop", challenger="settle", slots=[dict(key="settle", cash="25", size=3)])
 TEST, RECIPE_TEST = "a" * 24, dict(cap=None, days=1, slots=[dict(key="settle", cash="25", size=3)])
 FALSE_ALARMS = [("header", "SQLITE_READONLY_RECOVERY"), ("marks", "SQLITE_READONLY_CANTINIT")]
 
@@ -216,12 +216,12 @@ def test_a_false_alarm_does_not_hide_the_price_to_beat_on_the_home_page(stage, c
 
 @pytest.mark.parametrize("state,name", FALSE_ALARMS)
 def test_a_false_alarm_does_not_hold_up_the_comparison(stage, monkeypatch, state, name):
-    """Else its totals would come a minute later. It asks for the games first and for the first account's trades last."""
+    """Else its totals would come a minute later."""
     monkeypatch.setattr(recipe_totals, "clean_games", lambda _: set())
-    monkeypatch.setattr(recipe_totals, "_accounts", lambda _: stage.leave(state) or {})
+    monkeypatch.setattr(recipe_totals, "_accounts", lambda _: {})
     stage.leave(state)
-    assert recipe_totals.compare(stage.root, stage.now())["original"]["trades"] == 0
-    assert stage.pauses == 2
+    assert recipe_totals.compare(stage.root, stage.now())["windows"] == dict(day=None, week=None, all=None)
+    assert stage.pauses == 1
 
 
 def test_without_the_start_module_the_reader_ends_and_the_game_is_lost(stage):

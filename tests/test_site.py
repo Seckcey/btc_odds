@@ -1,6 +1,7 @@
 """The website: who gets in, what each page says when things are missing, and the words it builds from numbers."""
 from datetime import timedelta
 from decimal import Decimal as D
+import html
 import json
 import re
 import shutil
@@ -20,15 +21,17 @@ from kalshi_btc_lab.site.plain import plain
 from kalshi_btc_lab.site.serve import build
 from kalshi_btc_lab.site.views import Views
 from kalshi_btc_lab.time_utils import utc_iso, utc_now
+from kalshi_btc_lab.value import words as value_words
+from kalshi_btc_lab.value.recipes import KEYS as VALUE
 import site_demo
 import site_samples
 
 PASSWORD = "only-for-this-test"
 HASH = hash_password(PASSWORD)
 TEST = "2a" * 12
-SETUPS = {TEST: (3, dict(slots=[dict(key="goal_3", cash="60", size=5), dict(key="lower_7", cash="40", size=4)], cap="9", days=7))}
-PAGES = ["/", "/tests/new", "/compare", "/compare?period=week&group=recipes-100", "/compare?group=stress-2000", "/compare/recipes/settle", "/compare/fair", "/compare/fair?period=all&detail=settle",
-         "/compare/everything", "/compare/favorites", "/compare/favorites?games=old", "/compare/favorites/forward/", "/compare/wait", "/games", "/research", "/settings", "/round"]
+SETUPS = {TEST: (3, dict(slots=[dict(key="no_stop", cash="60", size=5), dict(key="hold", cash="40", size=4)], cap="9", days=7))}
+PAGES = ["/", "/tests/new", "/compare", "/compare?period=week", "/compare?period=all", "/compare/recipes/settle", "/compare/fair", "/compare/fair?period=all&detail=settle",
+         "/compare/everything", "/compare/favorites", "/compare/favorites?games=old", "/compare/favorites/forward/", "/compare/value", "/compare/value/build_up", "/compare/wait", "/games", "/research", "/settings", "/round"]
 
 
 def make(folder, **changes):
@@ -86,7 +89,7 @@ def test_every_page_works_with_everything_running(client):
         assert page.status_code == 200, address
         assert "<h1" in text or address == "/round", address
         assert not re.search(r"<script(?![^>]*\ssrc=)|\sstyle=|\son\w+=|https?://(?!www\.w3\.org)", text), address
-        assert "None" not in re.sub(r"<[^>]+>", " ", text) and "Undefined" not in text, address
+        assert not re.search(r"\bNone\b(?! yet)", re.sub(r"<[^>]+>", " ", text)) and "Undefined" not in text, address
 
 
 def test_every_page_works_with_nothing_at_all_and_says_so(empty):
@@ -106,11 +109,11 @@ def test_an_unreadable_file_is_missing_not_a_crash(empty):
     client, folder = empty
     for name in ("recipe-tests/report/status.json", "recipe-tests/report/game.json", "recipe-tests/report/compare.json", "lab/status.json", "favorites/forward.json",
                  "maker/results.json", "discovery/brief.json", "discovery/rounds.json", "analysts/index.json", "recipe-tests/report/accounts.json", "lab-inbox/plan.json",
-                 "price-history/status.json"):
+                 "price-history/status.json", "value/results.json", "value/now.json", "value/recipes/build_up.json", "comparisons/results.json", "quiet/results.json"):
         for broken in ("{", "[]", "null", "{}"):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(broken)
-            for address in ("/", "/compare", "/compare/fair", "/compare/favorites", "/compare/wait", "/games", "/research", "/settings"):
+            for address in ("/", "/compare", "/compare/fair", "/compare/everything", "/compare/favorites", "/compare/value", "/compare/value/build_up", "/compare/wait", "/games", "/research", "/settings"):
                 assert client.get(address).status_code == 200, (name, broken, address)
         (folder / name).unlink()
 
@@ -287,7 +290,7 @@ def test_live_prices_disappear_when_they_are_old(empty):
 
 def test_every_recipe_and_code_has_words():
     names = [words.name(k) for k in rules.RECIPES]
-    assert len(set(names)) == len(names) == 35
+    assert len(set(names)) == len(names) == 4
     for key in rules.RECIPES:
         assert words.name(key) != key and "·" not in words.name(key)
         assert words.rule(key).startswith("From minute") and "None" not in words.rule(key)
@@ -296,6 +299,9 @@ def test_every_recipe_and_code_has_words():
                 text = words.look(key, dict(code=code, side="yes", ask=".62"), now)
                 assert text.endswith(".") and "None" not in text
         assert words.look(key, dict(code="price", side=None, ask=None)) == "Nobody was selling."
+    # A saved test can hold a recipe that is gone. It never gets another recipe's name, limits or start.
+    assert words.name("lower_settle") == "Removed recipe" and words.look("lower_settle", dict(code="price", side="yes", ask=".62")) == "No price fit this recipe."
+    assert words.look("lower_settle", dict(code="early")) == "The price never settled in time."
     assert set(words.LOOKS) | {"early", "price"} == set(engine.LOOKS)
 
 
@@ -321,14 +327,14 @@ def test_one_game_in_one_sentence():
 
 def test_a_partial_sale_never_overstates_the_win_or_the_winner():
     held = dict(state="held", side="yes", qty="5", left="3", price=".92", cost="4.6258", received="1.90")
-    assert words.event("goal_3", 5, held, live=True) == "Bought 5 Up at 92¢. Sold 2 early. Waiting for the result. It makes $0.27 if Up wins and loses $2.73 if not."
+    assert words.event("no_stop", 5, held, live=True) == "Bought 5 Up at 92¢. Sold 2 early. Waiting for the result. It makes $0.27 if Up wins and loses $2.73 if not."
     ahead = dict(held, received="4.80", left="1")
-    assert words.event("goal_3", 5, ahead, live=True).endswith("It makes $1.17 if Up wins and makes $0.17 if not.")
+    assert words.event("no_stop", 5, ahead, live=True).endswith("It makes $1.17 if Up wins and makes $0.17 if not.")
     lost = dict(held, state="closed", left="0", won=False, net="-2.7258", reason="market_settlement")
-    assert "Up lost. Lost $2.73" in words.event("goal_3", 5, lost)
-    assert "Up won." in words.event("goal_3", 5, dict(lost, won=True, received="4.90", net=".2742"))
+    assert "Up lost. Lost $2.73" in words.event("no_stop", 5, lost)
+    assert "Up won." in words.event("no_stop", 5, dict(lost, won=True, received="4.90", net=".2742"))
     fair = {k: v for k, v in lost.items() if k != "won"}  # The Fair test does not save who won.
-    assert "The game ended. Lost" in words.event("goal_3", 5, fair)
+    assert "The game ended. Lost" in words.event("no_stop", 5, fair)
 
 
 def saved_test(folder, e, cash="95.3742", ticker=None):
@@ -370,7 +376,7 @@ def test_a_new_fair_test_never_shows_an_older_one(empty):
     for name in ("lab", "lab-inbox"):
         (folder / name).mkdir()
     old, new = "a" * 24, "b" * 24
-    plan = lambda i: dict(id=i, start="2026-12-01T00:00:00Z", end="2026-12-08T00:00:00Z", days=7, challenger="settle", baseline="goal_3", created="2026-12-01T00:00:00Z")
+    plan = lambda i: dict(id=i, start="2026-12-01T00:00:00Z", end="2026-12-08T00:00:00Z", days=7, challenger="settle", baseline="no_stop", created="2026-12-01T00:00:00Z")
     status = dict(at=utc_iso(utc_now()), rules=lab_plan.RULES, id=old, finished=True, runs=[plan(old)])
     atomic(folder / "lab/status.json", status)
     atomic(folder / "lab-inbox/plan.json", plan(new))
@@ -391,12 +397,12 @@ def test_places_need_two_and_a_loser_never_speaks_for_all(empty):
 
     def show(*rows):
         window = dict(start=utc_iso(utc_now()), games=96, counted=50, missing=[], rows=list(rows))
-        atomic(folder / "recipe-tests/report/compare.json", dict(at=utc_iso(utc_now()), through=utc_iso(utc_now()), bar=dict(day=10, week=50, all=50), original=None,
-               lists=[dict(kind="recipes", money=2000, windows=dict(day=window, week=window, all=window))]))
-        return client.application.extensions["paper"].compare("day", "recipes-2000")
-    one = show(row("settle", "3", 12), row("goal_3", "5", 2))
+        atomic(folder / "recipe-tests/report/compare.json", dict(at=utc_iso(utc_now()), through=utc_iso(utc_now()), bar=dict(day=10, week=50, all=50),
+               windows=dict(day=window, week=window, all=window)))
+        return client.application.extensions["paper"].compare("day")
+    one = show(row("settle", "3", 12), row("no_stop", "5", 2))
     assert one["headline"] == "Too early to compare" and not any(r.get("place") for r in one["rows"])
-    two = show(row("settle", "-3", 12), row("goal_3", "-5", 12), row("goal_1", "9", 2))
+    two = show(row("settle", "-3", 12), row("no_stop", "-5", 12), row("hold", "9", 2))
     assert two["headline"].startswith("No ranked recipe made money") and [r.get("place") for r in two["rows"]] == [1, 2, None]
     assert "Worst trade" in client.get("/compare").get_data(as_text=True)
 
@@ -417,7 +423,7 @@ def test_a_fair_test_ranks_ties_together_and_shows_money_with_no_result(full, em
         board["scores"]["settle"]["all"]["locked"] = "4.6258"
         atomic(path, board)
         return {r["key"]: r.get("place") for r in view.fair(run, "all", None)["rows"] if r["status"] == "ready"}
-    assert show(settle="5", goal_3="5", goal_1="2") == {"settle": 1, "goal_3": 1, "goal_1": 3}
+    assert show(settle="5", no_stop="5", hold="2") == {"settle": 1, "no_stop": 1, "hold": 3}
     assert show(settle="5") == {"settle": None}
     page = client.get(f"/compare/fair?run={run}&period=all").get_data(as_text=True)
     assert "Another $4.63 was spent on trades whose results never arrived" in page and page.count("$4.63 more spent, result unknown") == 2
@@ -431,12 +437,12 @@ def test_the_fair_start_button_comes_back_by_itself(full):
     assert re.search(r'id="fair-ready" data-live', page) and re.search(r'id="fair-go" data-live><button class="act" id="fair-start"', page)
 
 
-def test_the_preview_asks_for_enough_money_and_a_goal_it_can_reach(client):
+def test_the_preview_asks_for_enough_money(client):
     head = {"X-Practice-CSRF": re.search(r'data-token="([a-f0-9]+)"', client.get("/tests/new").get_data(as_text=True)).group(1)}
     show = lambda key, cash, size, cap=None: client.post("/api/tests/preview", json=dict(slots=[dict(key=key, cash=cash, size=size)], cap=cap, days=1), headers=head).get_json()["slots"][0]
     assert "needs $0.97, more than this slot's $0.96" in show("settle", "0.96", 1)["outcome"]
     assert "needs $0.97, over the $0.96 game limit" in show("settle", "5", 1, "0.96")["outcome"]
-    assert not show("settle", "0.97", 1)["skip"] and "95¢" not in show("goal_7", "100", 5)["title"]
+    assert not show("settle", "0.97", 1)["skip"]
 
 
 def test_a_wallet_that_cannot_be_opened_says_so(empty):
@@ -475,14 +481,13 @@ def test_a_test_that_cannot_open_can_still_be_stopped(empty):
     for path in (inbox, report):
         path.mkdir(parents=True)
     now = utc_now()
-    plan = rules.freeze(rules.settings(dict(slots=[dict(key="size_100", cash="100", size=5)], cap=None, days=1)), "e" * 24, now)
+    plan = rules.freeze(rules.settings(dict(slots=[dict(key="no_stop", cash="100", size=5)], cap=None, days=1)), "e" * 24, now)
     atomic(inbox / f"{plan['id']}.json", plan)
     atomic(report / "status.json", dict(at=utc_iso(now), rules=rules.RULES, ticker=None, quote=None, tests=[], unopened=[plan["id"]]))
     address = f"/tests/{plan['id']}"
     page = client.get(address).get_data(as_text=True)
     assert 'id="stop"' in page and "Your stop is saved" not in page
-    # A test uses its own size, so a recipe named for another size never shows here.
-    assert "Aim for 3%" in page and "Buy 100 contracts" not in page and f'href="/round?test={plan["id"]}"' in page
+    assert "Aim for 3%" in page and f'href="/round?test={plan["id"]}"' in page
     assert f'data-watch="{plan["id"]}"' in client.get(f"/round?test={plan['id']}").get_data(as_text=True)
     assert "data-watch" not in client.get("/round?test=..%2Fx").get_data(as_text=True)
     # Its last report leaves out an open trade, so $100.00 would be a guess.
@@ -518,13 +523,8 @@ def test_todays_games_follow_the_owners_day(empty, monkeypatch):
 
 def test_an_order_to_sell_never_reads_like_another_buy():
     e = dict(state="pending", side="yes", limit=".92", tried="5", qty="0", price=None)
-    assert words.event("goal_3", 5, e, live=True) == "Order sent for Up at up to 92¢. Waiting to hear back."
-    assert words.event("goal_3", 5, dict(e, qty="5", price=".92"), live=True) == "Bought 5 Up at 92¢. Trying to sell. Waiting to hear back."
-
-
-def test_recipes_with_the_same_rules_say_how_they_differ():
-    assert words.alike("size_5", "goal_3") == "Same rules as Aim for 3%, but it buys 5 contracts"
-    assert "different order timing" in words.alike("exec_fast", "exec_check")
+    assert words.event("no_stop", 5, e, live=True) == "Order sent for Up at up to 92¢. Waiting to hear back."
+    assert words.event("no_stop", 5, dict(e, qty="5", price=".92"), live=True) == "Bought 5 Up at 92¢. Trying to sell. Waiting to hear back."
 
 
 def test_analyst_sentences_all_have_plain_words():
@@ -542,8 +542,8 @@ def test_analyst_sentences_all_have_plain_words():
 # Calling a winner
 
 def board(**changes):
-    plan = dict(start="2026-12-01T00:00:00Z", end="2026-12-08T00:00:00Z", days=7, challenger="settle", baseline="goal_3")
-    base = dict(plan=plan, finished=True, actual_end=plan["end"], rounds=672, groups=dict(settle="settle", goal_3="goal_3"), challenge=dict(known=640, both=60, left=5, right=4, delta="8.10"))
+    plan = dict(start="2026-12-01T00:00:00Z", end="2026-12-08T00:00:00Z", days=7, challenger="settle", baseline="no_stop")
+    base = dict(plan=plan, finished=True, actual_end=plan["end"], rounds=672, challenge=dict(known=640, both=60, left=5, right=4, delta="8.10"))
     for key, value in changes.items():
         base[key] = dict(base[key], **value) if isinstance(value, dict) else value
     return Views.verdict(base)["title"]
@@ -551,11 +551,112 @@ def board(**changes):
 
 def test_a_winner_needs_everything():
     assert board() == "Wait for the result won this test"
-    assert board(challenge=dict(delta="-1")) == "Aim for 3% won this test"
+    assert board(challenge=dict(delta="-1")) == "Aim for 3%, no loss limit won this test"
     assert board(challenge=dict(delta="0")) == "It's a tie"
     for change in (dict(interrupted=True), dict(actual_end="2026-12-05T00:00:00Z"), dict(actual_end="2026-12-01T00:00:00Z"), dict(plan=dict(days=1)), dict(finished=False),
-                   dict(challenge=dict(known=600)), dict(challenge=dict(both=40)), dict(challenge=dict(known=0, both=0, left=0, right=0, delta="0")), dict(groups=dict(settle="goal_3"))):
+                   dict(challenge=dict(known=600)), dict(challenge=dict(both=40)), dict(challenge=dict(known=0, both=0, left=0, right=0, delta="0"))):
         assert board(**change).startswith("No winner"), change
+
+
+# Recipes that are gone
+
+def test_a_finished_test_still_opens_after_its_recipe_is_gone(empty):
+    client, folder = empty
+    home = site_demo.past(folder, utc_now(), {site_demo.DONE: (30, dict(slots=[dict(key="no_stop", cash="100", size=5), dict(key="settle", cash="100", size=5)], cap="12", days=1))}) and folder / "recipe-tests"
+    before = client.get(f"/tests/{site_demo.DONE}").get_data(as_text=True)
+    site_demo.older(folder)
+    shutil.rmtree(home / "report" / site_demo.DONE)
+    (home / "inbox" / f"{site_demo.DONE}.json").unlink()
+    atomic(home / "report/status.json", dict(at=utc_iso(utc_now()), rules=rules.RULES, ticker=None, quote=None, tests=[]))
+    page = client.get(f"/tests/{site_demo.OLD}")
+    text = page.get_data(as_text=True)
+    assert page.status_code == 200 and "Removed recipe" in text and "Wait for the result" in text and "lower_settle" not in text
+    assert "This recipe is no longer in the app." in text and "Run again" in before and "Run again" not in text
+    # Its games and money are still there.
+    money = lambda page: re.findall(r"(?:Made|Lost) \$[0-9.,]+", page)
+    assert money(text) and money(text) == money(before)
+    for address in ("/", "/tests/new?from=" + site_demo.OLD, "/games", "/compare", "/settings"):
+        page = client.get(address)
+        assert page.status_code == 200 and "lower_settle" not in page.get_data(as_text=True), address
+    # The form for a new test offers only recipes that exist.
+    offered = set(re.findall(r'<option value="(\w+)"', client.get("/tests/new?from=" + site_demo.OLD).get_data(as_text=True)))
+    assert set(rules.RECIPES) <= offered and "lower_settle" not in offered
+
+
+def test_an_old_fair_test_still_opens_after_its_recipe_is_gone(client, full):
+    runs = json.loads((full[1] / "lab/status.json").read_text())["runs"]
+    assert [p["baseline"] for p in runs] == ["no_stop", "no_stop", "lower_settle"]
+    for period in ("day", "week", "all"):
+        page = client.get(f"/compare/fair?run={runs[-1]['id']}&period={period}")
+        text = page.get_data(as_text=True)
+        assert page.status_code == 200 and "Removed recipe" in text and "Wait for the result against Removed recipe" in text and "lower_settle" not in text
+        # The ranking keeps the recipes that still exist, and the slots keep what they made.
+        assert client.get(f"/compare/fair?run={runs[-1]['id']}&detail=slot2").status_code == 200
+
+
+def test_totals_saved_by_the_version_before_say_that_new_ones_are_coming(empty):
+    client, folder = empty
+    (folder / "recipe-tests/report").mkdir(parents=True)
+    now = utc_iso(utc_now())
+    window = dict(start=now, games=96, counted=50, missing=3, rows=[dict(key="lower_settle", net="1", trades=12, wins=9, worst="-4")])
+    atomic(folder / "recipe-tests/report/compare.json", dict(at=now, through=now, bar=dict(day=10, week=50, all=50), original=None,
+           lists=[dict(kind="recipes", money=2000, windows=dict(day=window, week=window, all=window))]))
+    for address in ("/", "/compare", "/compare/recipes/settle", "/compare/everything"):
+        assert client.get(address).status_code == 200, address
+    assert "No totals" in client.get("/compare").get_data(as_text=True) or "no totals" in client.get("/compare").get_data(as_text=True)
+
+
+# Cheap leaders
+
+def test_the_cheap_leaders_page_ranks_all_seventeen(client):
+    text = client.get("/compare/value").get_data(as_text=True)
+    table = text.split("<tbody>")[1].split("</tbody>")[0]
+    found = re.findall(r'<a href="/compare/value/(\w+)">([^<]+)</a>', table)
+    assert sorted(k for k, _ in found) == sorted(VALUE) and all(words.name(k) == name for k, name in found)
+    for name, meaning in (*value_words.REASONS.values(), *value_words.CHECKS.values()):
+        assert f"<b>{name}.</b>" in text and html.escape(meaning, quote=False) in text.replace("&#39;", "'"), name
+    assert "The app judged" in text and "accounts trust the same estimate" in text
+    for key in VALUE:
+        page = client.get(f"/compare/value/{key}")
+        text = page.get_data(as_text=True)
+        assert page.status_code == 200 and words.name(key) in text and "Undefined" not in text, key
+    assert client.get("/compare/value/nothing").status_code == 404
+
+
+def test_a_cheap_leader_shows_every_purchase_of_a_game(client, full):
+    saved = json.loads((full[1] / "value/recipes/build_up.json").read_text())
+    text = client.get("/compare/value/build_up").get_data(as_text=True)
+    several = next(g for g in saved["rows"][:40] if len(g["buys"]) > 1)
+    row = next(part for part in text.split("<li>") if several["ticker"] in part)
+    assert row.count("<p class=\"soft\">Minute ") == len(several["buys"]) and f"Bought {several['quantity']} " in row
+    assert text.count('<li><a class="when"') == 40 < saved["total"] and f"The newest 40 of {saved['total']} that qualified." in text
+
+
+def test_cheap_leaders_say_what_happens_in_the_running_game(client, full):
+    folder, path = full[1], full[1] / "value/now.json"
+    results = json.loads((folder / "value/results.json").read_text())
+    now = utc_now()
+    atomic(folder / "value/results.json", dict(results, at=utc_iso(now)))
+    saved = json.loads((folder / "value/recipes/yardstick.json").read_text())["rows"][-1]["buys"][0]["facts"]
+    told = dict(rules="x", at=utc_iso(now), told=utc_iso(now), ticker="t", open=utc_iso(now), close=utc_iso(now + timedelta(minutes=9)), minute=6, reason=None, facts=saved, limit="0.9", wants={"yardstick": "0.015"})
+    before = path.read_text() if path.exists() else None
+    try:
+        atomic(path, told)
+        text = client.get("/compare/value").get_data(as_text=True)
+        assert "This game, after minute 6" in text and "These rules fit now: Yardstick." in text and "That is cheap." in text
+        atomic(path, dict(told, facts=None, reason="book_stale", wants={}, limit=None))
+        text = client.get("/compare/value").get_data(as_text=True)
+        assert "This minute could not be judged. " + value_words.SKIPS["book_stale"] in text.replace("&#39;", "'") and "Unknown reason" not in text
+        # A finished game is no news, and neither is anything from a worker that stopped.
+        atomic(path, dict(told, close=utc_iso(now - timedelta(seconds=1))))
+        assert "This game, after minute" not in client.get("/compare/value").get_data(as_text=True)
+        atomic(path, told)
+        atomic(folder / "value/results.json", dict(results, at=utc_iso(now - timedelta(minutes=5))))
+        text = client.get("/compare/value").get_data(as_text=True)
+        assert "This stopped updating" in text and "This game, after minute" not in text
+    finally:
+        atomic(folder / "value/results.json", dict(results, at=utc_iso(utc_now())))
+        path.unlink() if before is None else path.write_text(before)
 
 
 def test_failed_games_link_to_their_own_page(client):

@@ -1,9 +1,12 @@
 """The parts of the guides that decide something about a copy. Other agents run these blocks exactly as they stand."""
+from contextlib import closing
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 from urllib.error import HTTPError
 
@@ -85,16 +88,146 @@ def test_an_old_version_that_comes_back_sees_the_whole_key_folder(copy, mount):
     assert (copy / "own.yaml").read_text() == OLD.format(name="x", mount="./../private-feed:/run/market:ro")
 
 
-@pytest.mark.parametrize("version, named", [("  recipe-tests:\n  price-history:\n", True), ("  recipe-tests:\n", False)])
-def test_a_copy_names_price_history_only_if_its_version_has_it(tmp_path, version, named):
+@pytest.mark.parametrize("has", [("price-history", "value"), ("price-history",), ()])
+def test_a_copy_names_only_the_programs_that_its_version_has(tmp_path, has):
     """A backup of an older version gets the newest settings step. A service without a command would try to start a second recorder."""
     (tmp_path / "app").mkdir()
-    (tmp_path / "app/compose.yaml").write_text("services:\n" + version)
+    (tmp_path / "app/compose.yaml").write_text("services:\n  recipe-tests:\n" + "".join(f"  {name}:\n" for name in has))
     done = bash(between(block("launch", "settings"), "cat > own.yaml", "cat > check.py"), tmp_path)
     assert done.returncode == 0, done.stderr
     own = helper("own.yaml", "EOF")
-    line = "  price-history: *program\n"
-    assert own.count(line) == 1 and (tmp_path / "own.yaml").read_text() == (own if named else own.replace(line, ""))
+    for name in ("price-history", "value"):
+        line = f"  {name}: *program\n"
+        assert own.count(line) == 1
+        own = own if name in has else own.replace(line, "")
+    assert (tmp_path / "own.yaml").read_text() == own
+
+
+def studies(folder, *versions):
+    folder.mkdir(parents=True)
+    with closing(sqlite3.connect(folder / "research.db")) as db, db:
+        db.execute("CREATE TABLE cohorts(id INTEGER PRIMARY KEY, version TEXT)")
+        db.executemany("INSERT INTO cohorts(version) VALUES(?)", [(version,) for version in versions])
+
+
+def spoil_last_page(path):
+    """The study can still be read, but another table can't."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE games(number)")
+        db.executemany("INSERT INTO games VALUES(?)", [(n,) for n in range(9999)])
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-4096] + b"\xff" * 4096)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT version FROM cohorts").fetchone() == ("old",)
+
+
+WAYS_BACK = pytest.mark.parametrize("guide, where", [("update", "."), ("../../deploy/proxmox-vm/README", "app")], ids=["copy", "server"])
+
+
+def flip(archive, note):
+    """One wrong letter in the name of the study. The archive and every page of the database still look fine."""
+    whole = archive.read_bytes()
+    at = whole.rindex(b"old")
+    archive.write_bytes(whole[:at] + b"odd" + whole[at + 3:])
+
+
+def go_back(tmp_path, guide, where, before, now, spoil=lambda archive, note: None):
+    """Make the backup and run the part about Research, with a stand-in for Docker.
+
+    `before` and `now` are the studies in its folder, or a word for something else.
+    """
+    home, server = tmp_path / "a copy", "server-" if where == "app" else ""
+    for folder in (home / "app", home / "previous", home / "data/state", home / "data/raw"):
+        folder.mkdir(parents=True)
+    (home / "previous/revision").write_text("c5f54f613d46\n")
+    (home / "data/raw/prices").write_text("huge")
+    for name, what in (("before", before), ("now", now)):
+        shutil.rmtree(home / "data/discovery", ignore_errors=True)
+        if isinstance(what, list):
+            studies(home / "data/discovery", *what)
+        elif what != "no folder":
+            (home / "data/discovery").mkdir()
+            if what == "damaged":
+                (home / "data/discovery/research.db").write_text("This is no database." * 99)
+            if what == "one bad page":
+                shutil.rmtree(home / "data/discovery")
+                studies(home / "data/discovery", "old")
+                spoil_last_page(home / "data/discovery/research.db")
+        if name == "before" and what != "no backup":
+            lines = between(block(guide, server + "switch"), "$SUDO rm -f ../backup-*.part" if server else "rm -f backup-*.part", "git merge --quiet" if server else "source ./shell.sh")
+            made = bash("SUDO=\n" + lines, home / where)
+            assert made.returncode == 0, made.stderr
+            archive, = home.glob("backup-*.tar")
+            names = subprocess.run(["tar", "-tf", archive], capture_output=True, text=True, check=True).stdout.split()
+            assert "revision" in names and "data/state/" in names and "data/raw/prices" not in names
+            note = home / ("previous/backup" if server else "last-backup")
+            assert note.read_text().split() == [hashlib.sha256(archive.read_bytes()).hexdigest(), f"../{archive.name}" if server else archive.name]
+            (home / "backup-0.tar").write_text("An older one lies there too.")
+            spoil(archive, note)
+    script = between(block(guide, server + "back"), "  # Research never goes on", "\nfi\n")
+    done = bash(f"SUDO= PROJECT=x\nenv() {{ touch '{home}/stopped'; }}\nlab() {{ env; }}\n{script}", home / where)
+    assert not (home / "data.new").exists(), done.stdout + done.stderr
+    return home, done
+
+
+@WAYS_BACK
+@pytest.mark.parametrize("before, now, back", [
+    (["old"], ["old", "new"], True), (["old"], ["old"], False), (["old", "old"], "damaged", True), (["old"], "one bad page", True), (["old"], "no folder", True),
+    # A young copy whose Research had not begun a study before the update.
+    ([], ["new"], True), ("no study", ["new"], True), ([], [], False), ("no study", "no study", False),
+    # Without a backup the new version never ran. Without the folder in it, the old version has no Research.
+    ("no backup", ["old", "new"], False), ("no folder", ["old", "new"], False)])
+def test_going_back_gives_research_its_earlier_study(tmp_path, guide, where, before, now, back):
+    """An older version refuses a study that a newer one began. So only then does it get its folder from the backup back."""
+    home, done = go_back(tmp_path, guide, where, before, now)
+    assert done.returncode == 0, done.stderr
+    assert (home / "stopped").exists()
+    aside = list(home.glob("discovery-*"))
+    assert len(aside) == ("back where it was" in done.stdout) == (back and now != "no folder")
+    here = home / "data/discovery/research.db"
+    if (left := before if back else now) == "no study":
+        assert here.parent.is_dir() and not here.exists()
+    else:
+        with closing(sqlite3.connect(here)) as db:
+            assert [v for v, in db.execute("SELECT version FROM cohorts ORDER BY id")] == left
+    if aside and isinstance(now, list):
+        with closing(sqlite3.connect(aside[0] / "research.db")) as db:
+            assert db.execute("SELECT count(*) FROM cohorts").fetchone()[0] == len(now)
+
+
+@WAYS_BACK
+@pytest.mark.parametrize("before, spoil", [
+    (["old"], lambda archive, note: archive.unlink()), (["old"], lambda archive, note: archive.write_bytes(archive.read_bytes()[:-13000])), (["old"], flip),
+    ("damaged", lambda archive, note: None), ("one bad page", lambda archive, note: None)], ids=["backup gone", "backup cut off", "one wrong letter", "study damaged", "one bad page"])
+def test_going_back_stops_before_it_changes_anything_if_the_earlier_study_cannot_be_read(tmp_path, guide, where, before, spoil):
+    home, done = go_back(tmp_path, guide, where, before, ["old", "new"], spoil)
+    assert done.returncode == 1 and done.stdout.startswith("Nothing was changed. Research's folder")
+    assert not (home / "stopped").exists() and not list(home.glob("discovery-*"))
+    with closing(sqlite3.connect(home / "data/discovery/research.db")) as db:
+        assert db.execute("SELECT count(*) FROM cohorts").fetchone()[0] == 2
+
+
+@WAYS_BACK
+def test_a_backup_from_before_the_checksums_still_counts(tmp_path, guide, where):
+    home, done = go_back(tmp_path, guide, where, ["old"], ["old", "new"], lambda archive, note: note.write_text(note.read_text().split()[-1] + "\n"))
+    assert done.returncode == 0 and "back where it was" in done.stdout
+
+
+def test_a_changed_backup_never_replaces_the_data(tmp_path):
+    (tmp_path / "backup-1.tar").write_text("the data")
+    check = between(block("update", "old-data"), "FILE=$(awk", "rm -rf data.new") + '\necho "$FILE"'
+    for note in ("backup-1.tar\n", hashlib.sha256(b"the data").hexdigest() + "  backup-1.tar\n"):
+        (tmp_path / "last-backup").write_text(note)
+        assert bash(check, tmp_path).stdout == "backup-1.tar\n"
+    for spoil in (lambda file: file.write_text("the date"), Path.unlink):
+        spoil(tmp_path / "backup-1.tar")
+        done = bash(check, tmp_path)
+        assert done.returncode == 1 and done.stdout.startswith("backup-1.tar is damaged or gone.")
+
+
+def test_the_server_remembers_the_backup_that_going_back_needs():
+    switch = block("../../deploy/proxmox-vm/README", "server-switch")
+    assert switch.index("mv ../previous.new ../previous") < switch.index('$FILE" > ../previous/backup') < switch.index("git merge --quiet")
 
 
 @pytest.fixture

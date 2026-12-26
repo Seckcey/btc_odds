@@ -9,7 +9,7 @@ import pytest
 
 from kalshi_btc_lab.analytics import ParquetAnalytics
 from kalshi_btc_lab.config import LabConfig
-from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES
+from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES, net_buy_cost
 from kalshi_btc_lab.quiet import Account, RECIPES, ORIGINAL
 from kalshi_btc_lab.quiet_worker import Round, Tape, open_reader, current_market, publish, settle_open
 from kalshi_btc_lab.storage import OperationalStore
@@ -75,7 +75,7 @@ def test_reader_publishes_last_boundary_even_within_40ms(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("delay,complete", [(1, True), (15, False)])
-def test_reconnect_requires_new_observations_and_preserves_exits(practice, delay, complete):
+def test_reconnect_requires_new_observations_and_preserves_positions(practice, delay, complete):
     _, r = practice
     for t in range(157,181):
         tick(r, t)
@@ -89,7 +89,10 @@ def test_reconnect_requires_new_observations_and_preserves_exits(practice, delay
     assert bool(out["entry"]) == complete
     for t in (208,209):
         r.consume(dict(snap(t,bid=".97",ask=".971"),session_id="replacement"), OPEN + timedelta(seconds=t))
-    assert r.accounts[0].scoreboard()["wins"] == 1
+    first = r.accounts[0]
+    assert first.scoreboard()["open"] == 1 and first.scoreboard()["trades"] == 0  # It waits, however good the price.
+    first.settle(dict(MARKET, status="finalized", result="yes"), OPEN + timedelta(seconds=901))
+    assert first.scoreboard()["wins"] == 1
 
 
 def test_one_ledger_error_cannot_suppress_price_or_other_accounts(practice, monkeypatch):
@@ -99,7 +102,7 @@ def test_one_ledger_error_cannot_suppress_price_or_other_accounts(practice, monk
         raise sqlite3.OperationalError("synthetic lock")
 
     monkeypatch.setattr(r.accounts[0], "on_quote", locked)
-    for t in range(157,181):
+    for t in range(457,481):
         q = tick(r,t)
     assert r.accounts[0].state == "error" and r.gaps == 0 and q["entry"]
     assert r.accounts[-1].state == "buying"
@@ -113,42 +116,38 @@ def test_entry_features_timing_latency_and_persistence(practice):
         history.append((utc_iso(OPEN + timedelta(seconds=t)), r.book.immutable_copy()))
     expected = _evaluate_spec_entry(ORIGINAL, build_causal_window_ticks(MARKET, history)[-1])
     assert expected and quote["entry"] == {"side": expected[0], "limit": str(expected[1])}
-    assert [len(a.broker.orders) for a in r.accounts] == [1,0,1,0,1]
+    assert [len(a.broker.orders) for a in r.accounts] == [1,0]
     tick(r,180.249)
-    small = r.accounts[-1]
-    assert small.broker.cash_balance_usd == 100
+    first = r.accounts[0]
+    assert first.broker.cash_balance_usd == 2000
     tick(r,180.25)
-    assert 0 < small.broker.cash_balance_usd < 10
-    same = Account(RECIPES[-1], store, OPEN + timedelta(minutes=4))
-    assert same.start == OPEN and same.broker.cash_balance_usd == small.broker.cash_balance_usd
-    r.accounts[-1] = same
+    assert first.broker.cash_balance_usd == D(2000) - net_buy_cost(".92", 100)
+    same = Account(RECIPES[0], store, OPEN + timedelta(minutes=4))
+    assert same.start == OPEN and same.broker.cash_balance_usd == first.broker.cash_balance_usd
+    r.accounts[0] = same
     tick(r,182,bid=".969",ask=".970")
     tick(r,183,bid=".969",ask=".970")
-    assert [a.scoreboard()["trades"] for a in r.accounts] == [1,0,0,0,1]
-    assert D(same.scoreboard()["net"]) > 0
-    assert same.scoreboard()["net"] == r.accounts[0].scoreboard()["net"]
-    assert same.scoreboard()["available"] != r.accounts[0].scoreboard()["available"]
-    assert r.accounts[2].scoreboard()["open"] == 1
+    assert same.scoreboard()["trades"] == 0 and same.scoreboard()["open"] == 1
     for t in range(470,495):
         tick(r,t)
-    assert all(len(a.broker.episodes) <= 1 for a in r.accounts)
-    assert all(len(r.accounts[i].broker.episodes)==0 for i in (1,3))  # earlier high price blocks re-entry
+    # One buy per game, and a side that cost 96 cents before is left alone.
+    assert [len(a.broker.episodes) for a in r.accounts] == [1,0]
 
 
 def test_hold_pair_partial_and_official_outcome(practice):
     store, r = practice
     for t in range(469,481):
         tick(r,t)
-    assert [a.scoreboard()["attempts"] for a in r.accounts] == [1]*5
+    assert [a.scoreboard()["attempts"] for a in r.accounts] == [1,1]
     tick(r,481,size="12.50")
     tick(r,482,size="12.50")
     tick(r,485,bid=".6",ask=".61")
     tick(r,486,bid=".6",ask=".61")
-    assert [a.scoreboard()["losses"] for a in r.accounts] == [1,1,0,0,1]
+    assert [a.scoreboard()["losses"] for a in r.accounts] == [0,0]
     t = OPEN + timedelta(seconds=901)
     for a in r.accounts:
         a.settle(dict(MARKET,status="closed",result="yes"),t)
-    assert r.accounts[3].scoreboard()["open"] == 1
+    assert [a.scoreboard()["open"] for a in r.accounts] == [1,1]
     for a in r.accounts:
         for _ in range(2):
             a.settle(dict(MARKET,status="finalized",result="yes"),t)
@@ -156,7 +155,7 @@ def test_hold_pair_partial_and_official_outcome(practice):
         assert s["trades"] == 1 and s["open"] == 0
         assert D(s["recent"][0]["size"]) == D("12.5")
         assert D(s["net"]) + D(s["start"]) == D(s["cash"])
-    assert [a.scoreboard()["wins"] for a in r.accounts] == [0,0,1,1,0]
+    assert [a.scoreboard()["wins"] for a in r.accounts] == [1,1]
 
 
 def test_unfilled_restart_and_no_replay(practice):
@@ -173,7 +172,7 @@ def test_unfilled_restart_and_no_replay(practice):
     assert all(a.scoreboard()["attempts"] == 1 for a in r.accounts)
 
 
-def test_restart_mid_round_keeps_exits_but_prevents_new_signals(practice):
+def test_restart_mid_round_keeps_positions_but_prevents_new_signals(practice):
     store, r = practice
     for t in range(160, 182):
         tick(r, t)
@@ -181,26 +180,27 @@ def test_restart_mid_round_keeps_exits_but_prevents_new_signals(practice):
     r = Round(MARKET, [Account(a.recipe, store, restart) for a in r.accounts], started_at=restart)
     for t in range(463, 484):
         assert tick(r, t)["entry"] is None
-    assert [a.scoreboard()["attempts"] for a in r.accounts] == [1,0,1,0,1]
-    assert [a.scoreboard()["trades"] for a in r.accounts] == [1,0,0,0,1]
+    assert [a.scoreboard()["attempts"] for a in r.accounts] == [1,0]
+    assert [a.scoreboard()["open"] for a in r.accounts] == [1,0]
 
 
 def test_no_overdraw_after_loss(practice):
     _, r = practice
-    for t in range(460,482):
+    r.accounts[0].broker.cash_balance_usd = D(150)
+    for t in range(460,483):
         tick(r,t)
-    tick(r,482,bid=".60",ask=".61")
-    tick(r,483,bid=".60",ask=".61")
+    for a in r.accounts:
+        a.settle(dict(MARKET,status="finalized",result="no"),OPEN+timedelta(seconds=901))
+        assert a.scoreboard()["losses"] == 1
     market = dict(MARKET,ticker="KXBTC15M-26DEC182130-30",open_time=MARKET["close_time"],
                   close_time=utc_iso(OPEN+timedelta(minutes=30)))
     later = Round(market,r.accounts)
-    for t in range(1060,1082):
+    for t in range(1360,1383):
         record = snap(t)
         record["ws_message"]["msg"]["market_ticker"] = market["ticker"]
         later.consume(record,OPEN+timedelta(seconds=t))
-    assert later.accounts[-1].state == "low_cash"
-    assert later.accounts[-1].scoreboard()["attempts"] == 1
-    assert later.accounts[0].scoreboard()["attempts"] == 2
+    assert later.accounts[0].state == "low_cash" and later.accounts[0].skipped_cash
+    assert [a.scoreboard()["attempts"] for a in later.accounts] == [1,2]
 
 
 def test_stale_disconnected_or_missing_fees_cannot_trade(practice):

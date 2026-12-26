@@ -16,7 +16,7 @@ from apex_live.tests.test_desk import NOW, desk
 def simulation(desk):
     desk.control("cap", cap=D("10.00"))
     for slot, recipe, quantity, budget in (
-        (1, "settle", 6, "60"), (2, "lower_settle", 4, "40")
+        (1, "settle", 6, "60"), (2, "hold", 4, "40")
     ):
         desk.control("start", slot=slot, recipe=recipe, quantity=quantity, budget=budget)
     return Simulation(desk, int(NOW.timestamp()))
@@ -199,7 +199,7 @@ def test_noncomparable_allocations_never_become_trading_profit(simulation, chang
     if change == "basis":
         live["slots"][0]["basis"] = "999"
     elif change == "recipe":
-        live["slots"][0]["recipe"] = "lower_settle"
+        live["slots"][0]["recipe"] = "hold"
     elif change == "cash":
         live["slots"][0]["available"] += 1
     elif change == "new_slot":

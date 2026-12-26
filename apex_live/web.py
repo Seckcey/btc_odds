@@ -20,21 +20,18 @@ from flask import Flask, abort, redirect, render_template, request, session
 from waitress import serve
 
 from kalshi_btc_lab.site import words
+from kalshi_btc_lab.value.words import IDEA
 from kalshi_btc_lab.web import ROUND_TILE
 from .desk import Desk, FeedUnavailable
-from .recipes import ALL, FAVORITES, RECIPES, SIMULATED, describe
+from .recipes import FAVORITES, QUIET, RECIPES, VALUE, describe, dollars, least_cash, shares, sizing
 from .exchange import Review
 from .login import HOME, PORT
 from .public_login import PublicLogin, HOST
-from .picks import recipe_picks
+from .picks import ago, clock, day, halt, needs, recipe_picks, stands
 
 
-# The same names and headings as the Paper app, so a recipe is easy to find in both.
-GROUPS = [
-    ("Five-minute favorites", list(FAVORITES)),
-    *((title, [k for k in RECIPES if k not in FAVORITES and words.CATALOG[k]["group"] == code]) for code, title in words.GROUPS),
-    ("Practice only", [k for k in ALL if k in SIMULATED]),
-]
+# The same names as the Paper app, so a recipe is easy to find in both.
+GROUPS = [("Cheap leaders", list(VALUE)), ("Five-minute favorites", list(FAVORITES)), ("When prices are calm", list(QUIET))]
 
 
 def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
@@ -170,6 +167,18 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
         ]
     )
 
+    def watch_alerts():
+        """What only Watch can see. The desk checks its own slots itself, and sooner."""
+        if astra_root is None:
+            return []
+        from .astra_watch import read_latest
+        try:
+            report, _ = read_latest(Path(astra_root) / "watch/report.json")
+            active = report["active"] if report else {"source": "Astra Watch isn’t reporting. Its alerts may be missing."}
+            return [text for key, text in active.items() if key in ("prices", "source") or key.startswith("missing-")]
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+            return ["Astra Watch isn’t reporting. Its alerts may be missing."]
+
     def money_field(key):
         value = request.form.get(key, "").strip()
         if not re.fullmatch(r"[0-9]{1,9}(?:[.][0-9]{1,2})?", value):
@@ -202,6 +211,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
                     "start",
                     "stop",
                     "stop_all",
+                    "keep_stopped",
                     "pause_buys",
                     "resume_sales",
                     "recheck",
@@ -216,7 +226,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
                     args = dict(
                         slot=int(slot), reference=fields.get("reference"), receipt=fields.get("receipt")
                     )
-                    if action in ("start", "release", "resume_sales", "cap"):
+                    if action in ("start", "release", "resume_sales", "cap", "keep_stopped"):
                         if not fields.get("rev", "").isdigit():
                             abort(400)
                         args["revision"] = int(fields["rev"])
@@ -242,19 +252,31 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             except Exception:
                 session["error"] = "Could not confirm this request. Check the status and your Kalshi account."
             return redirect("/", code=303)
-        snapshot = desk.view()
+        snapshot, now, worker_ok = desk.view(), desk.clock(), desk.worker_ok()
+        picks = recipe_picks(snapshot)
         return render_template(
             "desk.html",
             s=snapshot,
-            picks=recipe_picks(snapshot),
-            worker_ok=desk.worker_ok(),
+            picks=picks,
+            worker_ok=worker_ok,
+            needs=needs(snapshot, picks, worker_ok, now, watch_alerts()),
+            now=now,
+            ago=ago,
+            clock=clock,
+            day=day,
+            dollars=dollars,
+            halt=halt,
+            stands=stands,
             error=None if request.args.get("update") else session.pop("error", None),
-            recipes=ALL,
-            live=RECIPES,
+            recipes=RECIPES,
             groups=GROUPS,
-            favorites=FAVORITES,
+            quiet=QUIET,
+            idea=IDEA,
             recipe_name=words.name,
             describe=describe,
+            shares=shares,
+            least={key: least_cash(key) for key in VALUE},
+            sizing=sizing,
             scores=market_file("scores.json"),
             round_zone="America/Los_Angeles",
             standalone=False,

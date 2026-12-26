@@ -11,7 +11,7 @@
   <fieldset class="slot" data-slot="{{ loop.index }}"{% if loop.index > amount %} hidden disabled{% endif %}>
     <legend>{{ 'Your recipe' if amount == 1 and loop.index == 1 else 'Slot ' ~ loop.index }}</legend>
     <div class="fields">
-      <div class="wide"><label for="key{{ loop.index }}">Recipe</label>{{ bits.recipes(groups, s.key, 'key' ~ loop.index) }}</div>
+      <div class="wide"><label for="key{{ loop.index }}">Recipe</label>{{ bits.recipes(recipes, s.key, 'key' ~ loop.index) }}</div>
       <div><label for="cash{{ loop.index }}">Pretend money ($)</label><input id="cash{{ loop.index }}" name="cash" inputmode="decimal" autocomplete="off" value="{{ s.cash }}"></div>
       <div><label for="size{{ loop.index }}">Contracts per buy</label><input id="size{{ loop.index }}" name="size" inputmode="numeric" autocomplete="off" value="{{ s.size }}"></div>
     </div>

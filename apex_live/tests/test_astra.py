@@ -37,7 +37,7 @@ def test_watch_samples_clock_after_read_no_phantom_outage(holding, tmp_path, mon
     monkeypatch.setattr(watch, "read", read)
     monkeypatch.setattr(watch.os, "umask", lambda _: None)
     with pytest.raises(StopIteration):
-        watch.run(source, target, [1], "10")
+        watch.run(source, target)
     result = json.loads(target.read_text())
     assert result["checked"] == T and result["frame"]["at"] == T
     assert not result["active"]
@@ -49,8 +49,7 @@ def market():
 
 
 def snapshot(view, feed=None):
-    return watch.project(view, feed if feed is not None else market(), True, T,
-                         started=T-1000, watched=[1], expected_cap="10")
+    return watch.project(view, feed if feed is not None else market(), True, T)
 
 
 @pytest.fixture
@@ -169,7 +168,7 @@ def test_results_are_net_and_do_not_pass_off_partial_history_as_totals(holding):
 
 def test_warning_transitions_persist_without_replay_or_false_recovery(frame,tmp_path):
     path = tmp_path/"report.json"
-    frame["slots"][0]["running"] = False
+    frame["slots"][0].update(running=False, halted=True)
     r = watch.update(frame,T)
     assert list(r["active"]) == ["stop-1"]
     watch.atomic_json(path,r)
@@ -181,25 +180,24 @@ def test_warning_transitions_persist_without_replay_or_false_recovery(frame,tmp_
     back = watch.update(frame,T+3,stale)
     assert list(back["active"]) == ["stop-1"]
     assert sum("stopped" in n["text"] for n in back["notices"]) == 1
-    frame["slots"][0]["running"] = True
+    frame["slots"][0].update(running=True, halted=False)
     clear = watch.update(frame,T+3,back)
     assert not clear["active"] and "cleared" in clear["notices"][0]["text"]
 
 
-def test_worker_limit_cash_pause_and_clock(frame):
-    frame.update(worker=False,cap=None)
-    frame["slots"][0].update(held=None,cash="0",finishing=True)
+def test_worker_cash_and_clock(frame):
+    frame.update(worker=False)
+    frame["slots"][0].update(held=None,cash="0",short=True,finishing=True)
     r=watch.update(frame,T)
-    assert set(r["active"]) == {"limit","worker","cash-1","pause-1"}
+    assert set(r["active"]) == {"worker","cash-1"}
     assert panel(r)["summary"] is None
     assert "worker" in ask.explain(r,"positions",0,T)
     assert watch.update(frame,T-1)["frame"] is None
     assert watch.update(frame,T+16)["frame"] is None
 
 
-def test_missing_expected_slot_and_price_warning_survive_a_desk_outage(frame):
-    frame.update(asks_at=0,expected_cap="99",net="-20")
-    frame = watch.check_source(frame,[1,2],"10")
+def test_missing_slot_and_price_warning_survive_a_desk_outage(frame):
+    frame.update(asks_at=0,listed=[1,3,4],net="-20")
     first = watch.update(frame,T)
     assert set(first["active"])=={"missing-2"}
     assert not any(n["kind"]=="milestone" for n in first["notices"])
@@ -240,14 +238,13 @@ def test_price_wait_alert_and_recovery(frame,tmp_path):
     assert watch.latest(path,T) is None
 
 
-def test_milestones_are_one_time_realized_and_review_is_reminder_only(frame):
-    frame.update(risk="40",started=T-watch.WEEK+1)
+def test_milestones_are_one_time_and_realized(frame):
+    frame.update(risk="40")
     r=watch.update(frame,T)
     assert not r["notices"]
     frame["net"]="10.01"
     r=watch.update(frame,T+1,r)
-    assert len(r["notices"]) == 2 and r["seen"]["finish"]
-    assert "stop automatically" in ask.explain(r,"review",0,T+1)
+    assert [n["kind"] for n in r["notices"]] == ["milestone"]
     frame["net"]="0.01"
     r=watch.update(frame,T+2,r)
     assert "Drop" in r["notices"][0]["text"]

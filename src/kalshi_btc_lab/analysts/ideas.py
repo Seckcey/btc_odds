@@ -15,15 +15,12 @@ from .findings import MAX_ITEMS, Audit, Invalid, code, fields, items, many, obj,
 CAPS = (7, 15, 24)
 ALLOCATIONS = (80, 100)
 MAX_SLOTS = 4
-ROWS = {r["key"]: r for r in catalog() if r["key"] in FAMILIES}
+ROWS = {r["key"]: r for r in catalog()}
 BENCHMARK = ROWS["settle"]
 # Each mechanism must describe something the recipe actually does. Keep in step with MECHANISM_NEEDS.
 FITS = {
     "avoid_exit_fees": lambda rows: any(r["hold"] for r in rows),
-    "lower_entry": lambda rows: any(r["low"] < BENCHMARK["low"] for r in rows),
-    "mixed_entries": lambda rows: len({(r["low"], r["high"]) for r in rows}) > 1,
-    "limit_losses": lambda rows: any(r["loss"] is not None for r in rows),
-    "reuse_cash": lambda rows: any(r["goal"] is not None or r["minutes"] is not None for r in rows),
+    "reuse_cash": lambda rows: any(not r["hold"] for r in rows),
     "later_entry": lambda rows: any(r["minute"] > BENCHMARK["minute"] for r in rows),
 }
 
@@ -37,14 +34,13 @@ def schema(sheet):
 
 
 def _family(row):
-    """Describe one rule family from the repository's own recipe settings."""
+    """Describe one recipe from the repository's own settings."""
     parts = [f"buy {row['low']}-{row['high']} cents", f"from minute {row['minute']}"]
     if row["hold"]:
         parts.append("hold to settlement")
     else:
         parts += [f"{label} {row[key]}{unit}" for key, label, unit in
-                  (("goal", "profit goal", "%"), ("loss", "loss exit", "%"), ("minutes", "time limit", " min"))
-                  if row[key] is not None]
+                  (("goal", "profit goal", "%"), ("minutes", "time limit", " min"))]
     return f"- {row['key']} | " + ", ".join(parts)
 
 

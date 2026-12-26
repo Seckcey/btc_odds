@@ -80,21 +80,20 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
     headers = {"X-Practice-CSRF": csrf}
     def get(path):
         return c.get("/api/practice" + path).raise_for_status().json()
-    assert len(get("")["accounts"]) == 5
-    comparison = get("/comparisons")
-    assert len(comparison["accounts"]) == 25 and len(comparison["execution"]) == 7
-    assert len(get("/lab/status")["catalog"]) == 37
+    assert len(get("")["accounts"]) == 2 and len(get("/comparisons")["accounts"]) == 2
+    assert len(get("/lab/status")["catalog"]) == 4
     assert len(get("/analysts")["models"]) == 6
     assert not get("/analysts")["online"]
     favorites = get("/favorites")
-    assert favorites["mode"] == "paper" and len(favorites["recipes"]) == 20 and favorites["forward"]["online"]
+    assert favorites["mode"] == "paper" and len(favorites["recipes"]) == 12 and favorites["forward"]["online"]
+    assert len(get("/value")["recipes"]) == 17
     for path in ("/research", "/maker"):
         assert isinstance(get(path), dict)
     endpoint = "/api/practice/lab"
     plan = dict(budget="100.00", size=7, cap="7.00", days=7,
-        baseline="settle", challenger="lower_settle",
+        baseline="settle", challenger="later_hold",
         slots=[dict(key="settle", cash="50.00", size=7),
-               dict(key="lower_settle", cash="50.00", size=7)])
+               dict(key="later_hold", cash="50.00", size=7)])
     assert c.post(endpoint, json=plan).status_code == 403
     res = c.post(endpoint, json=plan, headers=headers)
     assert res.status_code == 202, res.status_code
@@ -107,7 +106,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False,
                 return status
             time.sleep(1)
         raise RuntimeError("Check the lab worker, report permissions and rules digest")
-    state = wait_for(lambda s: len(s.get("current", {})) == 39)
+    state = wait_for(lambda s: len(s.get("current", {})) == 6)
     done = c.post(endpoint, json={"finish": run}, headers=headers)
     assert done.status_code == 202
     print("Version", state["rules"], "accounts", len(state["current"]))
@@ -119,7 +118,7 @@ pc exec -T site python -c "$(cat rehearsal.py)" < first-login
 )
 ```
 
-Expect a rules code, 39 accounts (37 recipe copies and two shared slots), the test's ID and its end. A test that has not begun is cancelled. If the first game has begun, the test ends after that game. A test that ends early never has a winner. After a timeout, look at the list of tests before you send anything twice.
+Expect a rules code, six accounts (four recipe copies and two shared slots), the test's ID and its end. A test that has not begun is cancelled. If the first game has begun, the test ends after that game. A test that ends early never has a winner. After a timeout, look at the list of tests before you send anything twice.
 
 ### 3. Run a first experiment
 

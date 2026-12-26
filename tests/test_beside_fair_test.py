@@ -12,9 +12,9 @@ from kalshi_btc_lab.recipe_tests import plan as rules
 from kalshi_btc_lab.recipe_tests.worker import Worker
 from site_recorder import Bitcoin, Recorder
 
-START = datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc)
+START = datetime(2026, 12, 14, 16, 30, tzinfo=timezone.utc)
 GAMES = 3
-SLOTS = [dict(key=k, cash="25", size=3) for k in ("settle", "goal_3", "lower_settle", "lower_3")]
+SLOTS = [dict(key=k, cash="25", size=3) for k in ("settle", "no_stop", "hold", "later_hold")]
 
 
 def play(base, monkeypatch, *, beside, stop_one=False):
@@ -25,7 +25,7 @@ def play(base, monkeypatch, *, beside, stop_one=False):
     clock = [START - timedelta(seconds=30)]
     monkeypatch.setattr(quiet_worker, "utc_now", lambda: clock[0])
     recorder = Recorder(root)
-    plan = freeze(dict(budget="100.00", size=5, cap="12.00", slots=SLOTS, days=1, baseline="goal_3", challenger="settle"), clock[0])
+    plan = freeze(dict(budget="100.00", size=5, cap="12.00", slots=SLOTS, days=1, baseline="no_stop", challenger="settle"), clock[0])
     plan.update(id="ab" * 12, start=rules.utc_iso(START), end=rules.utc_iso(START + GAMES * PERIOD))
     session, worker = Session(lab, plan, clock[0]), Worker(home, root, clock[0]) if beside else None
     ids = ["a1" * 12, "b2" * 12, "c3" * 12]

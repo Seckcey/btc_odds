@@ -75,7 +75,7 @@ def recorded_tick(row):
         return None
 
 
-def recent_ticks(root, cutoff):
+def recent_ticks(root, cutoff, back=MAX_BRTI_AGE):
     """Ticks from the collector's six-hour table, none of them received after the cutoff.
 
     As text, 05:10:00Z sorts after 05:10:00.000000Z. The query therefore compares whole seconds, which sort the same
@@ -85,7 +85,7 @@ def recent_ticks(root, cutoff):
         rows = db.execute(
             "SELECT index_id,channel,source_ts_ms,received_at_utc,value,avg_60s_value,raw_json FROM brti_observations "
             "WHERE received_at_utc>=? AND received_at_utc<? ORDER BY received_at_utc,id",
-            (_second(cutoff - MAX_BRTI_AGE), _second(cutoff + SECOND))).fetchall()
+            (_second(cutoff - back), _second(cutoff + SECOND))).fetchall()
     ticks = (_tick(validated_brti_observation(dict(row))) for row in rows)
     return [t for t in ticks if t and t.received <= cutoff]
 
