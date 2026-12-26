@@ -88,7 +88,7 @@ class Recorder:
             told = dict(type="cfbenchmarks_value", msg=dict(index_id="BRTI", data=json.dumps(dict(value=price, time=sent))))
             rows.append((sent, utc_iso(at + timedelta(seconds=.3)), price, json.dumps(told)))
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.executemany("INSERT INTO brti_observations(index_id,source_ts_ms,received_at_utc,value,avg_60s_value,avg_60s_window_size,channel,raw_json) "
+            db.executemany("INSERT OR IGNORE INTO brti_observations(index_id,source_ts_ms,received_at_utc,value,avg_60s_value,avg_60s_window_size,channel,raw_json) "
                            "VALUES('BRTI',?,?,?,NULL,0,'cfbenchmarks_value',?)", rows)
 
     def run(self, stop, paused=lambda: False):
