@@ -383,6 +383,7 @@ def test_the_first_versions_row_keeps_its_order_and_money_and_asks_for_a_recipe(
         if k not in ("slot", "rev", "budget", "quantity", "basis", "recipe", "results")
     }
     prior["pending"].pop("reserve")
+    prior.update(cash="112.50", net="12.50", fees="4.40", trades=20, wins=13)
     with desk.db:
         desk.db.execute("update account set body=? where id=1", (json.dumps(prior),))
     restored = Desk(desk.home, desk.feed, desk.client, lambda: NOW)
@@ -391,7 +392,10 @@ def test_the_first_versions_row_keeps_its_order_and_money_and_asks_for_a_recipe(
         assert restored.view()["totals"]["reserved"] == 100
         assert not any(s["running"] for s in restored.slots.values())
         fill(restored, 10, "9.20", ".05")
-        assert D(restored.s["cash"]) == D("90.75") and len(restored.client.sent) == 1
+        assert D(restored.s["cash"]) == D("103.25") and len(restored.client.sent) == 1
+        # What its recipe earned stays with it, under a name nobody can choose.
+        assert restored.s["results"] == {"removed": dict(net="12.50", fees="4.45", trades=20, wins=13)}
+        assert "removed" not in RECIPES
     finally:
         restored.db.close()
 

@@ -35,7 +35,7 @@ Open **Compare → Cheap leaders** (`/compare/value`) to see whether it pays to 
 - **They are not seventeen separate clues.** One wrong estimate can cost all of them money in the same game.
 - **Why some minutes were left out** counts every minute without usable prices. Those can be the fast ones.
 
-The networkless `value` service reads only the recordings and writes only `data/value`. `value/wallets.db` holds every judged minute, every purchase and every result, and the database refuses later changes. Never delete it. The reports beside it are `results.json`, one file per recipe in `recipes/` and `now.json` with the last decision, which Apex Live reads.
+The networkless `value` service reads only the recordings and writes only `data/value`. `value/wallets.db` holds every judged minute, every purchase and every result, and the database refuses later changes. A decision is saved there before anybody can see it. Never delete the file. The reports beside it are `results.json`, one file per recipe in `recipes/` and `now.json` with the last decision, which Apex Live reads.
 
 **If its rules change,** the service refuses the old accounts instead of mixing two experiments. Keep the old folder and start a new one.
 

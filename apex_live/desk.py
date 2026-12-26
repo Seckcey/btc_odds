@@ -474,7 +474,8 @@ class Desk(Ledger):
             return True
         if not state["running"] or (state["exits_only"] and not pos):
             return False
-        q = self.read_quote()
+        # The clock comes after the prices, so nothing they say can look as if it came from the future.
+        q, now = self.read_quote(), self.clock()
         if not fresh(q, now) or parse_utc(q["stamp"]) < parse_utc(state["since"]):
             self.notice(state, "Waiting for a fresh price.")
             return False

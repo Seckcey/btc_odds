@@ -30,6 +30,10 @@ class LiveQuotes(Quotes):
         return row
 
 
+# All of what Paper writes about one minute.
+DECISION = ("rules", "at", "told", "ticker", "open", "close", "kind", "minute", "reason", "facts", "limit", "wants")
+
+
 class Decisions:
     """What Paper last decided about the cheap leaders. Paper replaces this file a moment after each minute ends."""
 
@@ -37,14 +41,16 @@ class Decisions:
         self.path, self.stamp, self.told = path, None, None
 
     def newest(self):
-        """The last sound decision. Nothing here may stop the reader."""
+        """The decision that stands in the file right now, or None if nobody can read one there. Nothing here may stop the reader."""
         try:
             info = self.path.stat()
             stamp = info.st_mtime_ns, info.st_ino, info.st_size
             if stamp != self.stamp:
-                self.told, self.stamp = json.loads(self.path.read_bytes()), stamp
+                told = json.loads(self.path.read_bytes())
+                json.dumps(told, allow_nan=False)  # The feed refuses such a number, and the other recipes need the feed.
+                self.told, self.stamp = told, stamp
         except (OSError, ValueError):
-            pass
+            self.told = self.stamp = None
         return self.told
 
 
@@ -95,19 +101,19 @@ class LiveRound(Round):
         return True
 
     def hear(self, told):
-        """Pass on what Paper decided for the minute that just ended. True once, when it is about this round."""
+        """Pass on what Paper decided for the minute that just ended. True once whenever that changes.
+
+        A decision that is gone, damaged or about another round takes the last one back. The desk checks what stands in it.
+        """
         if told is self.told:
             return False
-        self.told = told
+        self.told, found = told, None
         try:
-            if told["ticker"] != self.book.ticker:
-                return False
-            facts = told["facts"]
-            found = dict(
-                {k: told[k] for k in ("rules", "at", "minute", "reason", "limit", "wants", "kind")},
-                side=facts and facts["side"], strike=facts and str(facts["strike"]),
-            )
-        except (KeyError, TypeError, AttributeError):
+            if told["ticker"] == self.book.ticker:
+                found = {k: told[k] for k in DECISION}
+        except (KeyError, TypeError):
+            pass
+        if found == self.value:
             return False
         self.value = found
         if self.quote:

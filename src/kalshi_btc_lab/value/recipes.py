@@ -101,6 +101,11 @@ RECIPES = (
 KEYS = {r.key: r for r in RECIPES}
 
 
+def wishes(facts):
+    """What every recipe wants of this leader. The live app works it out again before it believes a decision."""
+    return {r.key: share for r in RECIPES if (share := r.wants(facts))}
+
+
 def protocol():
     return dict(version=VERSION, start=str(START), minutes=[MINUTES[0], MINUTES[-1]],
                 recipes=[[r.key, str(r.share), r.buys, r.apart, [str(s) for s in r.steps]] for r in RECIPES],

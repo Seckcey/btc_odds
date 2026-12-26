@@ -1,7 +1,8 @@
-"""One private SQLite file with the wallets of the seventeen recipes. A minute and its purchases are saved together."""
+"""One private SQLite file with the wallets of the seventeen recipes. A decision is saved before anybody hears of it."""
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from decimal import Decimal as D
 import json
 import sqlite3
@@ -14,12 +15,13 @@ from .facts import Earlier, Facts
 from .recipes import RECIPES, START, ZERO, Bought
 from .rules import EARLIER, RULES
 
-# The triggers make saved evidence final. An open purchase can be paid once, and nothing else can ever change.
+# The triggers make saved evidence final. A minute can be finished once, when its orders are through. An open purchase can
+# be paid once. Nothing else can ever change.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS minutes(
   ticker TEXT NOT NULL, minute INTEGER NOT NULL, opened TEXT NOT NULL, reason TEXT, facts TEXT, recorded TEXT NOT NULL,
-  PRIMARY KEY(ticker,minute), CHECK(reason IS NOT NULL OR facts IS NOT NULL));
+  finished TEXT, PRIMARY KEY(ticker,minute), CHECK(reason IS NOT NULL OR facts IS NOT NULL));
 CREATE INDEX IF NOT EXISTS minutes_opened ON minutes(opened);
 CREATE TABLE IF NOT EXISTS entries(
   recipe TEXT NOT NULL, ticker TEXT NOT NULL, minute INTEGER NOT NULL,
@@ -30,7 +32,10 @@ CREATE TABLE IF NOT EXISTS entries(
 CREATE INDEX IF NOT EXISTS entries_open ON entries(ticker) WHERE state='open';
 CREATE TRIGGER IF NOT EXISTS meta_fixed BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT,'final'); END;
 CREATE TRIGGER IF NOT EXISTS meta_kept BEFORE DELETE ON meta BEGIN SELECT RAISE(ABORT,'final'); END;
-CREATE TRIGGER IF NOT EXISTS minutes_fixed BEFORE UPDATE ON minutes BEGIN SELECT RAISE(ABORT,'final'); END;
+CREATE TRIGGER IF NOT EXISTS minutes_fixed BEFORE UPDATE OF ticker,minute,opened,reason,facts,recorded ON minutes
+  BEGIN SELECT RAISE(ABORT,'final'); END;
+CREATE TRIGGER IF NOT EXISTS minutes_finished_once BEFORE UPDATE ON minutes
+  WHEN OLD.finished IS NOT NULL OR NEW.finished IS NULL BEGIN SELECT RAISE(ABORT,'final'); END;
 CREATE TRIGGER IF NOT EXISTS minutes_kept BEFORE DELETE ON minutes BEGIN SELECT RAISE(ABORT,'final'); END;
 CREATE TRIGGER IF NOT EXISTS entries_fixed BEFORE UPDATE OF recipe,ticker,minute,reason,side,share,budget,limit_price,
   requested,quantity,cost,fees,fills ON entries BEGIN SELECT RAISE(ABORT,'final'); END;
@@ -80,7 +85,9 @@ class Ledger:
         """Cash plus open positions at what they cost."""
         return self.cash[recipe] + self.held[recipe]
 
-    def record(self, ticker, opened, minute, now, *, reason=None, facts=None, entries=()):
+    @contextmanager
+    def _buying(self, ticker, minute, entries):
+        """One transaction that ends with these purchases. The balances change only once all of it is saved."""
         cash, held = dict(self.cash), dict(self.held)
         for e in entries:
             cost = D(e.get("cost") or 0)
@@ -91,22 +98,38 @@ class Ledger:
         rows = [tuple(dict(e, ticker=ticker, minute=minute, fills=json.dumps(e.get("fills", []))).get(f) for f in FIELDS)
                 for e in entries]
         with self.db:
-            self.db.execute("INSERT INTO minutes VALUES(?,?,?,?,?,?)", (
-                ticker, minute, utc_iso(opened), reason, facts.text() if facts else None, utc_iso(now)))
+            yield
             self.db.executemany(
                 f"INSERT INTO entries({','.join(FIELDS)}) VALUES({','.join('?' for _ in FIELDS)})", rows)
         self.cash, self.held = cash, held
+        self.version += bool(entries)
+
+    def record(self, ticker, opened, minute, now, *, reason=None, facts=None, entries=()):
+        """Save what was decided for a minute, for good. With `entries=None` its orders are still on their way."""
+        with self._buying(ticker, minute, entries or ()):
+            self.db.execute("INSERT INTO minutes VALUES(?,?,?,?,?,?,?)", (
+                ticker, minute, utc_iso(opened), reason, facts.text() if facts else None, utc_iso(now),
+                None if entries is None else utc_iso(now)))
         self.games += utc_iso(opened) != self.latest
         self.latest = utc_iso(opened)
         self.minutes[reason] += 1
-        self.version += bool(entries)
+
+    def finish(self, ticker, minute, now, entries):
+        """Save what became of a minute's orders, all of them together."""
+        with self._buying(ticker, minute, entries):
+            self.db.execute("UPDATE minutes SET finished=? WHERE ticker=? AND minute=?", (utc_iso(now), ticker, minute))
+
+    def unfinished(self):
+        """The decisions whose orders were still on their way when the program stopped."""
+        return [(r["ticker"], r["minute"], Facts.load(json.loads(r["facts"]))) for r in self.db.execute(
+            "SELECT ticker,minute,facts FROM minutes WHERE finished IS NULL ORDER BY opened,minute").fetchall()]
 
     def last_minute(self, ticker):
         return self.db.execute("SELECT max(minute) FROM minutes WHERE ticker=?", (ticker,)).fetchone()[0] or 0
 
     def past(self, ticker):
         """The facts of this game's earlier minutes."""
-        return {r["minute"]: Facts.load(r["facts"]) for r in self.db.execute(
+        return {r["minute"]: Facts.load(json.loads(r["facts"])) for r in self.db.execute(
             "SELECT minute,facts FROM minutes WHERE ticker=? AND facts IS NOT NULL ORDER BY minute", (ticker,))}
 
     def earlier(self, opened):
@@ -115,7 +138,7 @@ class Ledger:
         for row in self.db.execute(
                 "SELECT opened,minute,facts FROM minutes WHERE opened>=? AND opened<? AND facts IS NOT NULL",
                 (utc_iso(opened - MEMORY * ROUND), utc_iso(opened))):
-            facts = Facts.load(row["facts"])
+            facts = Facts.load(json.loads(row["facts"]))
             found.setdefault(int(parse_utc(row["opened"]).timestamp()), {})[row["minute"]] = facts
         return {start: Earlier(next(iter(minutes.values())).strike, minutes.get(5), minutes.get(8))
                 for start, minutes in found.items()}

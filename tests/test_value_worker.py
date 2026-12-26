@@ -189,6 +189,8 @@ def test_a_minute_missed_during_a_restart_is_judged_but_never_bought(live):
     # The recorder goes on alone for a minute and a half.
     live.stop()
     live.world.write(0, row["ticker"], "orderbook_ws", [frame(row, 0, 180 + s, **CHEAP) for s in (*FRAMES, 70)])
+    # The price to beat that the first minutes were judged by goes on, as it would without a restart.
+    live.world.save(row | dict(floor_strike_text="100009"))
     live.now = at(0, 270)
     live.start()
     live.look(0, 270)
@@ -199,7 +201,100 @@ def test_a_minute_missed_during_a_restart_is_judged_but_never_bought(live):
     live.play(row, minutes=[5, 6])
     assert live.minutes()[-2:] == [(5, None), (6, None)]
     six = json.loads(live.ledger.db.execute("SELECT facts FROM minutes WHERE minute=6").fetchone()[0])
-    assert {"held", "paused"} <= set(six["reasons"])
+    assert {"held", "paused"} <= set(six["reasons"]) and six["strike"] == 100000
+
+
+def test_nothing_is_told_before_it_is_saved(live, monkeypatch):
+    row, saved, publish = live.open(), [], live.publisher.tell
+
+    def tell(**news):
+        with closing(sqlite3.connect(live.folder / "wallets.db")) as db:
+            saved.append(db.execute("SELECT facts,finished FROM minutes WHERE minute=?", (news["minute"],)).fetchone())
+        publish(**news)
+    live.publisher.tell = tell
+    live.play(row, minutes=range(1, 5))
+    assert [facts for facts, _ in saved] == [n["facts"].text() for _, n in live.news] and len(saved) == 4
+    # A minute with orders is finished only when they are through.
+    assert saved[0][1] and not saved[3][1] and not live.ledger.unfinished()
+    record, trouble = live.ledger.record, [sqlite3.OperationalError("database or disk is full")]
+
+    def full(*args, **more):
+        if trouble:
+            raise trouble.pop()
+        record(*args, **more)
+    monkeypatch.setattr(live.ledger, "record", full)
+    with pytest.raises(sqlite3.OperationalError):
+        live.play(row, minutes=[5])
+    assert len(live.news) == 4 and live.minutes()[-1][0] == 4
+    live.show(row, 0, 300.4)
+    assert len(live.news) == 5 and live.minutes()[-1] == (5, None)
+
+
+class Crash(BaseException):
+    """The power is gone."""
+
+
+@pytest.mark.parametrize("back", [250, 1000], ids=["in the same game", "in the next game"])
+def test_what_was_told_right_before_a_crash_stays_as_it_was(live, back):
+    row, publish = live.open(), live.publisher.tell
+    live.play(row, minutes=range(1, 4))
+    before = len(live.ledger.entries())
+
+    def last_words(**news):
+        publish(**news)
+        raise Crash
+    live.publisher.tell = last_words
+    with pytest.raises(Crash):
+        live.play(row, minutes=[4])
+    told = json.loads((live.folder / "report/now.json").read_text())
+    assert told["minute"] == 4 and told["wants"] and len(live.ledger.entries()) == before
+    # After the restart, the worker would judge that minute in another way. It must not even try.
+    live.world.sql("DELETE FROM brti_observations")
+    live.world.write(0, row["ticker"], "orderbook_ws", [frame(row, 0, 240.4, **CHEAP)])
+    live.now = at(0, back)
+    live.start()
+    kept = live.ledger.db.execute("SELECT * FROM minutes WHERE minute=4").fetchone()
+    assert (kept["reason"], json.loads(kept["facts"]), kept["recorded"], kept["finished"]) == (
+        None, told["facts"], told["told"], utc_iso(live.now))
+    # Nobody knows what its orders would have bought. The recipes that already had all they want sent none.
+    lost = live.ledger.entries()[before:]
+    assert lost and {(e["state"], e["reason"], e["minute"]) for e in lost} == {("missed", "late", 4)}
+    assert {e["recipe"]: e["share"] for e in lost if e["recipe"] != "build_up"}.items() <= told["wants"].items()
+    live.look(0, back)
+    assert live.minutes()[3] == (4, None) and len([m for m, _ in live.minutes() if m == 4]) == 1 and len(live.news) == 4
+    assert not live.ledger.unfinished()
+
+
+@pytest.mark.parametrize("failures", [3, 10**6], ids=["works again", "stays broken"])
+def test_a_note_that_cannot_be_written_is_tried_again_while_it_counts(tmp_path, monkeypatch, recorded, caplog, failures):
+    bought = []
+    for name in ("fine", "broken"):
+        (tmp_path / name).mkdir()
+        live = Live(tmp_path / name, monkeypatch, recorded)
+        live.start()
+        row, publish, tries = live.open(), live.publisher.tell, []
+        live.play(row, minutes=range(1, 4))
+
+        def tell(**news):
+            tries.append(news)
+            if name == "broken" and len(tries) <= failures:
+                raise OSError("No space left on device")
+            publish(**news)
+        live.publisher.tell = tell
+        live.play(row, minutes=[4])
+        for second in range(241, 250):
+            live.look(0, second)
+        told = json.loads((live.folder / "report/now.json").read_text())
+        bought.append([dict(e) for e in live.ledger.entries()])
+        live.stop()
+    # Paper goes on in the same way. The note is the same one every time, so nobody can take it for a new decision.
+    assert bought[0] == bought[1] and all(news is tries[0] or news == tries[0] for news in tries)
+    errors = [r.message for r in caplog.records]
+    if failures == 3:
+        assert len(tries) == 4 and (told["minute"], told["told"]) == (4, utc_iso(at(0, 240.15))) and not errors
+    else:
+        assert told["minute"] == 3 and errors == [f"Nobody could be told what was decided for minute 4 of {row['ticker']}"]
+        assert max(when for when, _ in live.news) <= at(0, 245.1)
 
 
 def test_a_worker_that_starts_in_the_middle_waits_for_the_next_game(live):
@@ -221,6 +316,22 @@ def test_a_price_to_beat_that_comes_late_is_not_used_for_the_minute_before(live)
     live.world.save(row | dict(floor_strike_text="100000"))
     live.play(row, minutes=[2])
     assert live.minutes() == [(1, "strike"), (2, None)]
+
+
+def test_a_price_to_beat_found_after_a_restart_says_nothing_about_the_minutes_before(live):
+    """Nobody can tell when it came. So those minutes give no later one a reason to buy."""
+    row = live.open(floor_strike_text=None)
+    live.stop()
+    live.world.write(0, row["ticker"], "orderbook_ws", [frame(row, 0, 60 * m + s, **CHEAP) for m in range(3) for s in FRAMES] + [frame(row, 0, 190, **CHEAP)])
+    live.world.save(row | dict(floor_strike_text="100000"))
+    live.now = at(0, 200)
+    live.start()
+    live.look(0, 200)
+    assert live.minutes() == [(1, "late"), (2, "late"), (3, "late")] and not live.news
+    live.play(row, minutes=range(4, 7))
+    facts = [r["facts"] and json.loads(r["facts"]) for r in live.ledger.db.execute("SELECT facts FROM minutes ORDER BY minute")]
+    assert facts[:3] == [None] * 3 and all(f["value"] for f in facts[3:])
+    assert [("held" in f["reasons"], f["again"]) for f in facts[3:]] == [(False, False), (False, False), (True, True)]
 
 
 def test_other_kinds_of_games_are_left_alone(live):
@@ -385,7 +496,7 @@ def purchase(key="yardstick", cost="10", **changes):
 
 def test_saved_evidence_is_final(ledger):
     ledger.record("T", at(0, 0), 1, at(0, 61), reason="late", entries=[purchase()])
-    for sql in ("UPDATE meta SET value='x'", "DELETE FROM meta", "UPDATE minutes SET reason='x'", "DELETE FROM minutes",
+    for sql in ("UPDATE meta SET value='x'", "DELETE FROM meta", "UPDATE minutes SET reason='x'", "DELETE FROM minutes", "UPDATE minutes SET finished='x'",
                 "UPDATE entries SET cost='1'", "DELETE FROM entries", "UPDATE entries SET state='settled'"):
         with pytest.raises(sqlite3.DatabaseError):
             with ledger.db:
@@ -397,6 +508,20 @@ def test_saved_evidence_is_final(ledger):
     ledger.settle("T", "yes", at(0, 900))
     ledger.settle("T", "yes", at(0, 901))
     assert ledger.cash["yardstick"] == 2002
+
+
+def test_orders_are_added_to_a_decision_once(ledger):
+    ledger.record("T", at(0, 0), 1, at(0, 61), reason="x", entries=None)
+    for sql in ("UPDATE minutes SET finished=NULL", "UPDATE minutes SET reason='y'", "UPDATE minutes SET reason='y',finished='z'"):
+        with pytest.raises(sqlite3.DatabaseError):
+            with ledger.db:
+                ledger.db.execute(sql)
+    assert ledger.last_minute("T") == 1 and not ledger.version
+    ledger.finish("T", 1, at(0, 62), [purchase()])
+    for entries in ([], [purchase("in_thirds")]):
+        with pytest.raises(sqlite3.DatabaseError):
+            ledger.finish("T", 1, at(0, 63), entries)
+    assert len(ledger.entries()) == ledger.version == 1 and (ledger.cash["yardstick"], ledger.cash["in_thirds"]) == (1990, 2000)
 
 
 def test_a_wallet_cannot_borrow_and_a_failed_save_changes_nothing(ledger):
@@ -437,7 +562,7 @@ def test_a_recipe_that_no_longer_exists_leaves_the_others_alone(tmp_path):
     path = tmp_path / "w.db"
     with closing(Ledger(path, at(0, 0), at(0, 0))) as ledger:
         with ledger.db:
-            ledger.db.execute("INSERT INTO minutes VALUES('T',1,?,'late',NULL,?)", (utc_iso(at(0, 0)), utc_iso(at(0, 61))))
+            ledger.db.execute("INSERT INTO minutes VALUES('T',1,?,'late',NULL,?,?)", (utc_iso(at(0, 0)), *[utc_iso(at(0, 61))] * 2))
             ledger.db.execute("INSERT INTO entries(recipe,ticker,minute,state,side,share,quantity,cost,fees) "
                               "VALUES('gone','T',1,'open','yes','.01','5','4','0')")
     with closing(Ledger(path, at(0, 0), at(0, 0))) as ledger:

@@ -23,7 +23,7 @@ from kalshi_btc_lab.favorites.report import detail, score
 from kalshi_btc_lab.value.execution import attempt
 from kalshi_btc_lab.value.facts import CHECKS, REASONS, Facts, blend, fee
 from kalshi_btc_lab.value.ledger import Ledger
-from kalshi_btc_lab.value.recipes import MINUTES, RECIPES as VALUE, to_buy
+from kalshi_btc_lab.value.recipes import MINUTES, RECIPES as VALUE, to_buy, wishes
 from kalshi_btc_lab.value.report import Publisher
 from site_recorder import SWING, Bitcoin
 
@@ -215,7 +215,7 @@ def value(data, now, games=240):
         publisher = Publisher(ledger, home / "report")
         for number in range(games + 1):
             game, past = Bitcoin(first + number * PERIOD), {}
-            market = dict(ticker=game.ticker, open_time=utc_iso(game.opened), close_time=utc_iso(game.close))
+            market = dict(ticker=game.ticker, open_time=utc_iso(game.opened), close_time=utc_iso(game.close), strike_type="greater_or_equal")
             if number % 40 == 17:
                 continue  # The recorder was off.
             for minute in MINUTES:
@@ -226,7 +226,7 @@ def value(data, now, games=240):
                     ledger.record(game.ticker, game.opened, minute, at, reason="book_stale")
                     continue
                 facts = past[minute] = believe(game, minute, past)
-                wants = {r.key: share for r in VALUE if (share := r.wants(facts))}
+                wants = wishes(facts)
                 chosen = [(r, share) for r in VALUE if r.key in wants and (share := to_buy(r, wants[r.key], minute, facts.side, ledger.bought(r.key, game.ticker)))]
                 # Now and then the price moves away before the order arrives.
                 moved = replace(facts, ask=facts.ask + D(".02")) if facts.ask < D(".95") and Random(f"{game.ticker}{minute} moved").random() < .05 else facts

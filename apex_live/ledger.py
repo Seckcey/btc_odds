@@ -119,9 +119,11 @@ class Ledger:
                 self.cap = data["cap"]
                 self.cap_rev = data.get("rev", 0)
                 continue
-            # The first version had one slot and one recipe. Never discard a receipt, position or cash of its row.
+            # The first version had one slot and one recipe. Never discard a receipt, position, cash or total of its row.
             if "slot" not in data:
-                data.update(recipe="removed", **(dict(basis="100", budget="100") if data["funded"] else {}))
+                data.update(recipe="removed", results=dict(removed={k: data[k] for k in ("net", "fees", "trades", "wins")}))
+                if data["funded"]:
+                    data.update(basis="100", budget="100")
             self.slots[i].update(data)
             s = self.slots[i]
             check(s["slot"] == i and 1 <= s["quantity"] <= 100)

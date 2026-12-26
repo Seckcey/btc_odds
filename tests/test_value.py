@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal as D
+import json
 import math
 from pathlib import Path
 import re
@@ -122,7 +123,7 @@ def test_the_two_sides_are_treated_alike():
     assert replace(down, side="yes", index=up.index, strike=up.strike) == replace(up)
     assert (up.bid, up.ask, up.mid, up.lead) == (D(".79"), D(".80"), D(".795"), 32.0)
     # The app keeps the facts as text and must read back exactly the same ones.
-    assert Facts.load(up.text()) == up
+    assert Facts.load(json.loads(up.text())) == up
 
 
 def test_worth_is_measured_against_the_price_with_its_fee():

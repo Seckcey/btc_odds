@@ -53,6 +53,14 @@ def detail(recipe, rows):
                 total=len(rows), rows=shown)
 
 
+def decision(row, minute, at, now, facts, reason, wanted):
+    """What was decided for one minute. The live app buys only what stands here, and only under the same rules."""
+    return dict(
+        rules=RULES, at=utc_iso(at), told=utc_iso(now), ticker=row["ticker"], open=row["open_time"], close=row["close_time"],
+        kind=row["strike_type"], minute=minute, reason=reason, facts=json.loads(facts.text()) if facts else None,
+        limit=str(ceiling(facts.ask)) if facts else None, wants={key: str(share) for key, share in wanted.items()})
+
+
 def coverage(ledger):
     """How many games since the start were seen, and why some of their minutes could not be used."""
     skipped = {reason: count for reason, count in ledger.minutes.items() if reason}
@@ -71,13 +79,8 @@ class Publisher:
         self.version, self.board = None, {}
         (folder / "recipes").mkdir(parents=True, exist_ok=True)
 
-    def tell(self, *, row, minute, at, now, facts, reason, wanted):
-        """What was decided for this minute. The live app buys only what stands here, and only under the same rules."""
-        publish(self.folder / "now.json", dict(
-            rules=RULES, at=utc_iso(at), told=utc_iso(now), ticker=row["ticker"], open=row["open_time"],
-            close=row["close_time"], kind=row["strike_type"], minute=minute, reason=reason,
-            facts=json.loads(facts.text()) if facts else None,
-            limit=str(ceiling(facts.ask)) if facts else None, wants={key: str(share) for key, share in wanted.items()}))
+    def tell(self, **news):
+        publish(self.folder / "now.json", decision(**news))
 
     def publish(self, state, now):
         ledger = self.ledger

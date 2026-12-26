@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import logging
 from pathlib import Path
 
 from ..favorites import source
@@ -11,9 +12,10 @@ from ..time_utils import parse_utc, utc_now
 from .execution import attempt
 from .facts import judge, overpriced, upset
 from .model import Index
-from .recipes import MINUTES, RECIPES, to_buy
+from .recipes import MINUTES, RECIPES, to_buy, wishes
 from .watch import Watch
 
+LOG = logging.getLogger(__name__)
 LOOK = timedelta(seconds=1)
 UPKEEP = timedelta(seconds=10)
 # The longest look back: sixteen games and the minutes of this one. The collector keeps six hours.
@@ -27,6 +29,11 @@ def near_minute(now, before=3, after=7):
     return (now.timestamp() + before) % 60 < before + after
 
 
+def missed(orders, facts, reason):
+    """What these orders would have bought, nobody can know."""
+    return [dict(recipe=r.key, state="missed", side=facts.side, share=str(share), reason=reason) for r, share in orders]
+
+
 class Game:
     """The game being watched, and how far it has been judged."""
 
@@ -36,8 +43,11 @@ class Game:
         self.start = int(self.opened.timestamp())
         self.past, self.earlier = ledger.past(self.ticker), ledger.earlier(self.opened)
         self.strike = self.seen = self.lessons = None
+        if self.past:
+            # After a restart, the price to beat that this game was judged by goes on. It was known at the first of those minutes.
+            self.strike, self.seen = next(iter(self.past.values())).strike, self.opened
         self.learn(row, seen)
-        # What was decided for a minute whose orders are still on their way.
+        # What was known at the minute being worked on, and its orders that are still on their way.
         self.decision = None
 
     def learn(self, row, seen):
@@ -53,14 +63,23 @@ class Game:
             self.lessons = upset(self.start, self.strike, self.earlier), overpriced(self.start, self.earlier, index)
         return self.lessons
 
+    def next(self):
+        """Go on to the next minute, and remember what was known at this one."""
+        if self.decision and self.decision[0]:
+            self.past[self.minute] = self.decision[0]
+        self.minute, self.decision = self.minute + 1, None
+
 
 class Forward:
     def __init__(self, root, ledger, *, clock=utc_now, tell=lambda **news: None, gap_file=Path("/tmp/value-gap.json")):
-        """`tell` gets every decision right away, before its orders arrive."""
+        """`tell` gets every decision as soon as it is saved, before its orders arrive."""
         self.root, self.ledger, self.clock, self.tell, self.gap_file = root, ledger, clock, tell, gap_file
         self.tape, self.index = Tape(), Index()
-        self.game = self.through = None
+        self.game = self.through = self.news = None
         self.next_look = self.next_upkeep = ledger.boundary
+        for ticker, minute, facts in ledger.unfinished():
+            # The program stopped while these orders were on their way. What was decided and told stays as it is.
+            ledger.finish(ticker, minute, clock(), missed(self.orders(ticker, minute, facts), facts, "late"))
 
     @property
     def state(self):
@@ -81,6 +100,7 @@ class Forward:
             # The shared reader stores only a disposable gap marker here.
             self.tape.drain(self.game.watch, self.root / "raw", self.gap_file)
             self.resolve()
+        self.pass_on()
         now = self.clock()
         if now >= self.next_upkeep and not near_minute(now):
             self.next_upkeep = now + UPKEEP
@@ -108,7 +128,8 @@ class Forward:
             late = now > pair.limit
             if pair.signal is None:
                 if late and not self.tape.handle:
-                    self.finish(game, reason="book_missing")
+                    self.ledger.record(game.ticker, game.opened, game.minute, now, reason="book_missing")
+                    game.next()
                     continue
                 return
             if game.decision is None:
@@ -118,11 +139,13 @@ class Forward:
                 if tick is False:
                     return
                 self.decide(game, pair, tick, late)
-            facts, reason, chosen = game.decision
-            if chosen and not late and not pair.ready("arrival"):
-                return
-            entries = self.buy(game, pair, facts, chosen, late)
-            self.finish(game, reason=reason or ("late" if late else None), facts=facts, entries=entries)
+            facts, orders = game.decision
+            if orders:
+                if not late and not pair.ready("arrival"):
+                    return
+                bought = self.buy(game, pair, facts, orders, late)
+                self.ledger.finish(game.ticker, game.minute, self.clock(), bought)
+            game.next()
         self.close()
 
     def newest(self, at, now):
@@ -137,10 +160,11 @@ class Forward:
         return tick
 
     def decide(self, game, pair, tick, late):
-        """Judge one minute from what was known when it ended, and tell the result at once."""
-        # A price to beat that came after the minute does not count, unless nothing can be bought any more.
-        strike = game.strike if game.seen and (late or game.seen <= pair.at) else None
-        reason = ("strike_type" if game.row["strike_type"] not in YES_ABOVE else "strike" if strike is None
+        """Judge one minute from what was known when it ended. The result is saved for good, and only then told."""
+        # A price to beat counts only if it was on record when the minute ended, also for a minute that is judged later.
+        strike = game.strike if game.seen and game.seen <= pair.at else None
+        reason = ("strike_type" if game.row["strike_type"] not in YES_ABOVE
+                  else ("late" if late else "strike") if strike is None
                   else pair.signal.why or (None if tick else "brti"))
         facts = None
         if not reason:
@@ -151,35 +175,47 @@ class Forward:
                 game.past, *game.before(self.index))
             if isinstance(facts, str):
                 facts, reason = None, facts
-        wanted = {r.key: share for r in RECIPES if facts and (share := r.wants(facts))}
-        chosen = [(r, share) for r in RECIPES if r.key in wanted and (share := to_buy(
-            r, wanted[r.key], game.minute, facts.side, self.ledger.bought(r.key, game.ticker)))]
-        game.decision = facts, reason, chosen
+        orders, now = self.orders(game.ticker, game.minute, facts) if facts else [], self.clock()
+        self.ledger.record(
+            game.ticker, game.opened, game.minute, now, reason=reason or ("late" if late else None), facts=facts,
+            entries=missed(orders, facts, "late") if late else None if orders else ())
+        game.decision = facts, [] if late else orders
         if not late:
-            self.tell(row=game.row, minute=game.minute, at=pair.at, now=self.clock(), facts=facts, reason=reason,
-                      wanted=wanted)
+            self.news = pair.limit, dict(row=game.row, minute=game.minute, at=pair.at, now=now, facts=facts, reason=reason,
+                                         wanted=wishes(facts) if facts else {})
+            self.pass_on()
 
-    def buy(self, game, pair, facts, chosen, late):
-        """Fill every chosen purchase from the book at arrival, or say why nobody can know what it would have done."""
-        if not chosen:
-            return ()
+    def orders(self, ticker, minute, facts):
+        """What each recipe spends at this minute, after what it already bought in this game."""
+        wanted = wishes(facts)
+        return [(r, share) for r in RECIPES if r.key in wanted and (share := to_buy(
+            r, wanted[r.key], minute, facts.side, self.ledger.bought(r.key, ticker)))]
+
+    def pass_on(self):
+        """Tell the newest decision. If that fails, every later look tries again while somebody could still act on it."""
+        if not self.news:
+            return
+        limit, news = self.news
+        if self.clock() > limit:
+            # Paper's own purchases go on. Whoever follows them has to skip this minute.
+            LOG.error("Nobody could be told what was decided for minute %s of %s", news["minute"], news["row"]["ticker"])
+        else:
+            try:
+                self.tell(**news)
+            except OSError:
+                return
+        self.news = None
+
+    def buy(self, game, pair, facts, orders, late):
+        """Fill every order from the book at arrival, or say why nobody can know what it would have bought."""
         problem = pair.arrival.why or ("fee_changed" if pair.arrival.fee != pair.signal.fee else None)
         # The reads above can wait on the disk, so the deadline applies to the moment of the purchase.
         if late or self.clock() > pair.at + DEADLINE:
             problem = "late"
         if problem:
-            return [dict(recipe=r.key, state="missed", side=facts.side, share=str(share), reason=problem)
-                    for r, share in chosen]
+            return missed(orders, facts, problem)
         return [attempt(r, share, game.row, facts, pair.at, self.ledger.cash[r.key], self.ledger.worth(r.key),
-                        pair.signal, pair.arrival) for r, share in chosen]
-
-    def finish(self, game, *, reason, facts=None, entries=()):
-        self.ledger.record(game.ticker, game.opened, game.minute, self.clock(), reason=reason, facts=facts,
-                           entries=entries)
-        if facts:
-            game.past[game.minute] = facts
-        game.minute += 1
-        game.decision = None
+                        pair.signal, pair.arrival) for r, share in orders]
 
     def settle(self, now):
         for ticker in self.ledger.open_tickers():

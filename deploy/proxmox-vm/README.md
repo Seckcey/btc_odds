@@ -241,22 +241,32 @@ if [ -f ../images.yaml ]; then FILES+=(-f ../images.yaml); fi
 lab() { docker compose -p kalshi-btc-lab-public "${FILES[@]}" "$@"; }
 # Does the recorder run the old version already? Then it keeps running.
 if [ "$(docker inspect -f '{{.Image}}' kalshi-btc-lab-collector 2> /dev/null || true)" != "$(cat ../previous/image-id)" ]; then
-  lab --profile analysts down --timeout 90
   # Research never goes on with a study from other rules. If the newer version began one, the folder from before the switch comes back.
-  study() { $SUDO python3 -c 'import sqlite3, sys; print(*sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True).execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone())' "$1/research.db" 2> /dev/null || true; }
-  if [ -s ../previous/backup ] && $SUDO test -f ../data/discovery/research.db; then
-    $SUDO rm -rf ../data.new
-    $SUDO mkdir ../data.new
-    $SUDO tar -C ../data.new -xf "$(cat ../previous/backup)" data/discovery || true
-    EARLIER=$(study ../data.new/data/discovery)
-    if [ -n "$EARLIER" ] && [ "$EARLIER" != "$(study ../data/discovery)" ]; then
+  study() {  # The rules of the newest study in a folder. Nothing if there is no study yet, and an error if nobody can tell.
+    $SUDO test ! -e "$1/research.db" || $SUDO python3 -c 'import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+begun = db.execute("SELECT 1 FROM sqlite_master WHERE name=?", ("cohorts",)).fetchone()
+print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone() or ()))' "$1/research.db"
+  }
+  $SUDO rm -rf ../data.new
+  $SUDO mkdir ../data.new
+  if [ -s ../previous/backup ]; then  # Without a backup the new version never started.
+    BACKUP=$(cat ../previous/backup)
+    NAMES=$($SUDO tar -tf "$BACKUP") &&
+      { ! grep -q '^data/discovery/' <<< "$NAMES" || $SUDO tar -C ../data.new -xf "$BACKUP" data/discovery; } &&
+      EARLIER=$(study ../data.new/data/discovery) ||
+      { $SUDO rm -rf ../data.new; stop "Nothing was changed. Research's folder from before the switch can't be read from $BACKUP. Is the file still there, and is there enough free disk space? If you can't solve it, ask the owner."; }
+  fi
+  lab --profile analysts down --timeout 90
+  if $SUDO test -d ../data.new/data/discovery && { ! NOW=$(study ../data/discovery) || [ "$NOW" != "$EARLIER" ]; }; then
+    if $SUDO test -d ../data/discovery; then
       ASIDE=../discovery-$(date -u +%Y%m%d-%H%M%S)
       $SUDO mv ../data/discovery "$ASIDE"
-      $SUDO mv ../data.new/data/discovery ../data/
-      echo "Research goes on with its study from before the switch. The newer one is in $ASIDE"
+      echo "Research is back where it was before the switch. What it did since then is in $ASIDE"
     fi
-    $SUDO rm -rf ../data.new
+    $SUDO mv ../data.new/data/discovery ../data/
   fi
+  $SUDO rm -rf ../data.new
 fi
 git checkout -q -B main "$(cat ../previous/revision)"
 while read -r name _; do docker tag "$name-before" "$name"; done < ../previous/images

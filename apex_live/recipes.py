@@ -15,7 +15,8 @@ from kalshi_btc_lab.orderbook import OrderBookState
 from kalshi_btc_lab.quiet import ORIGINAL, RECIPES as BASE
 from kalshi_btc_lab.quiet_trials import TRIALS
 from kalshi_btc_lab.time_utils import parse_utc
-from kalshi_btc_lab.value.recipes import HIGHEST, KEYS as VALUE, MINUTES, STEP, to_buy
+from kalshi_btc_lab.value.facts import Facts
+from kalshi_btc_lab.value.recipes import KEYS as VALUE, MINUTES, STEP, ceiling, to_buy, wishes
 from kalshi_btc_lab.value.rules import RULES
 from kalshi_btc_lab.value.words import SKIPS, percent, rule
 from kalshi_btc_lab.walk_forward import _evaluate_spec_entry, _side_entry_audit
@@ -115,7 +116,8 @@ AGAIN = "Waiting for a fresh price."
 
 def same_target(signal, market):
     """Kalshi's own record must still show the price to beat that chose the side."""
-    return strike_value(market.get("floor_strike")) == amount(signal["strike"]) and market.get("strike_type") == signal["kind"]
+    strike = (signal.get("facts") or signal)["strike"]
+    return strike_value(market.get("floor_strike")) == amount(strike) and market.get("strike_type") == signal["kind"]
 
 
 def five_minute(q, recipe, now, since, cash, most, ranges=None):
@@ -186,6 +188,33 @@ SKIPPED = {code: f"{text}. Skipped this minute." for code, text in SKIPS.items()
 PLAIN = {ODD, UNCHECKED, *NOTES.values(), *SKIPPED.values()}
 
 
+def paper_says(told, q, at, now):
+    """What Paper knew at the minute `at`, or None and the reason why nobody can buy on it.
+
+    A decision counts only if it is about this minute of this round, was written by now, and says exactly what follows from
+    its facts by the rules that both apps share. So a damaged file can never raise a price or a share.
+    """
+    try:
+        if told["rules"] != RULES:
+            return None, NOTES["versions"]
+        if told["reason"]:
+            return None, SKIPPED.get(told["reason"], UNCHECKED)
+        facts = Facts.load(told["facts"])
+        if (
+            told["ticker"] == q["ticker"]
+            and [parse_utc(told[k]) for k in ("open", "close", "at")] == [parse_utc(q["open"]), parse_utc(q["close"]), at]
+            and at <= parse_utc(told["told"]) <= now
+            and facts.minute == told["minute"]
+            and facts.side in ("yes", "no")
+            and D(told["limit"]) == ceiling(facts.ask)
+            and told["wants"] == {key: str(share) for key, share in wishes(facts).items()}
+        ):
+            return facts, None
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        pass
+    return None, UNCHECKED
+
+
 def cheap_leader(q, recipe, now, since, cash, worth, most, tried, bought, ranges=None):
     """Follow what Paper decided for the minute that just ended.
 
@@ -199,16 +228,15 @@ def cheap_leader(q, recipe, now, since, cash, worth, most, tried, bought, ranges
     opened = parse_utc(q["open"])
     minute = (now - opened) // MINUTE
     at, told = opened + minute * MINUTE, q.get("value")
+    if minute not in MINUTES:
+        return None, NOTES["first" if minute < MINUTES[0] else "last"]
     if not told or told["minute"] != minute:
-        if minute not in MINUTES:
-            return None, NOTES["first" if minute < MINUTES[0] else "last"]
         return None, NOTES["checking" if now <= at + DEADLINE else "silent"]
-    if told["rules"] != RULES:
-        return None, NOTES["versions"]
-    check(minute in MINUTES and parse_utc(told["at"]) == at)
-    if told["reason"]:
-        return None, SKIPPED.get(told["reason"], UNCHECKED)
-    if recipe.key not in told["wants"]:
+    facts, reason = paper_says(told, q, at, now)
+    if not facts:
+        return None, reason
+    wanted = recipe.wants(facts)
+    if not wanted:
         return None, NOTES["nothing"]
     if tried >= minute:
         return None, NOTES["used"]
@@ -216,9 +244,7 @@ def cheap_leader(q, recipe, now, since, cash, worth, most, tried, bought, ranges
         return None, NOTES["unready"]
     if now > at + DEADLINE:
         return None, NOTES["passed"]
-    side, limit, wanted = told["side"], amount(told["limit"]), amount(told["wants"][recipe.key])
-    # A damaged file can never raise the price or the share above what the recipe itself allows.
-    check(side in ("yes", "no") and 0 < limit <= HIGHEST and 0 < wanted and wanted in (recipe.steps or (recipe.share,)))
+    side, limit = facts.side, ceiling(facts.ask)
     share = to_buy(recipe, wanted, minute, side, bought)
     if not share:
         return None, NOTES["enough"]

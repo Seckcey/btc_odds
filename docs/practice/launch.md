@@ -426,9 +426,9 @@ if shut and "recipe-tests" in needed:
     say("recipe tests", f"{', '.join(shut)} can not be opened. Read the messages of the program recipe-tests", False)
 
 print("\nStudies, with the code of their rules")
-for title, code, running in studies():
-    if running and title == "Recipe tests" and "recipe-tests" not in needed:
-        running.append("standing still, because this version has no recipe tests")
+for (service, *_), (title, code, running) in zip(RULES, studies()):
+    if running and service not in needed:
+        running.append("standing still, because this version has no program for it")
     print(f"  {title:<13}", (code or "-")[:12], ", ".join(running) or "none is running")
 
 try:

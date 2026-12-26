@@ -19,10 +19,10 @@ from apex_live.tests.test_desk import BASE, Fake, OPEN, TICKER, fill, quote
 from apex_live.web import create_app
 from kalshi_btc_lab.favorites.execution import affordable
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso
-from kalshi_btc_lab.value.facts import Facts
+from kalshi_btc_lab.value.facts import CHECKS, REASONS, Facts
 from kalshi_btc_lab.value.ledger import Ledger as PaperLedger
-from kalshi_btc_lab.value.recipes import MINUTES, RECIPES as PAPER, Bought
-from kalshi_btc_lab.value.report import Publisher
+from kalshi_btc_lab.value.recipes import MINUTES, RECIPES as PAPER, Bought, ceiling, wishes
+from kalshi_btc_lab.value.report import Publisher, decision
 from kalshi_btc_lab.value.rules import RULES
 from kalshi_btc_lab.value.words import SKIPS
 
@@ -31,14 +31,25 @@ def mark(minute, seconds=0):
     return OPEN + timedelta(minutes=minute, seconds=seconds)
 
 
-def told(minute, **more):
-    """What the reader passes on about one minute. Up is cheap, and every recipe wants it."""
-    return dict(dict(rules=RULES, at=utc_iso(mark(minute)), minute=minute, reason=None, limit="0.91", side="yes", strike="97000.0",
-                     wants={r.key: str(r.steps[2] if r.steps else r.share) for r in PAPER}, kind="greater_or_equal"), **more)
+ROW = dict(ticker=TICKER, open_time=quote()["open"], close_time=quote()["close"], strike_type="greater_or_equal")
+
+
+def knows(minute, ask="0.90", reasons=6, **more):
+    """Up leads and is cheap, now and two minutes ago, with every reason and check. Most recipes want it at 90 cents."""
+    ask = D(ask)
+    return Facts(**dict(dict(minute=minute, side="yes", bid=ask - D(".02"), ask=ask, mid=ask - D(".01"), index=97210.55, strike=97000.0, lead=210.55,
+                             chance=.99, second=.98, edge=.03, cautious=.02, discount=.08, clock=1.0, weekend=True, tight=True, value=True, again=True,
+                             reasons=REASONS[:reasons], checks=CHECKS), **more))
+
+
+def told(minute, facts=None, **damage):
+    """What Paper writes about one minute, by its own code."""
+    facts = facts or knows(minute)
+    return dict(json.loads(json.dumps(decision(ROW, minute, mark(minute), mark(minute, .15), facts, None, wishes(facts)))), **damage)
 
 
 def skipped(minute, reason):
-    return told(minute, reason=reason, limit=None, side=None, strike=None, wants={})
+    return json.loads(json.dumps(decision(ROW, minute, mark(minute), mark(minute, .15), None, reason, {})))
 
 
 def look(minute, seconds=1.5, *, value="as told", yes="0.88", no="0.10", size="500"):
@@ -84,29 +95,32 @@ def filled(desk, price=".90", slot=1):
     return count
 
 
-def wants(minute, share, key="build_up"):
-    return told(minute, wants={key: share})
+def wants(minute, share):
+    """As many reasons as Build-up needs to hold this share."""
+    return told(minute, knows(minute, reasons=RECIPES["build_up"].steps.index(D(share))))
 
 
 @pytest.mark.parametrize("recipe", PAPER, ids=lambda r: r.key)
 @pytest.mark.parametrize("cash", ("100", "2000"))
 def test_the_order_is_papers_with_the_money_of_the_slot(recipe, cash):
-    order, why = ask(look(5), recipe.key, cash=cash)
-    share = recipe.steps[2] if recipe.steps else recipe.share
+    price = D(dict(near_sure="0.905", calm_leader="0.905", seventies="0.75").get(recipe.key, "0.90"))
+    order, why = ask(look(5, value=told(5, knows(5, price)), yes=str(price - D(".02")), no=str(1 - price)), recipe.key, cash=cash)
+    share, most = recipe.steps[-1] if recipe.steps else recipe.share, ceiling(price)
     budget = D(cash) * share
-    if budget < share_cost(D(".91"), D(1)):
-        return (order, why) == (None, POOR)
+    if budget < share_cost(most, D(1)):
+        assert (order, why) == (None, POOR)
+        return
     side, limit, count, spent = order
-    assert why is None and (side, limit, spent) == ("yes", D("0.91"), share) and count == fits(budget)
+    assert why is None and (side, limit, spent) == ("yes", price + D(".01"), share) and count == fits(budget, most)
     # Live keeps back a little more for fees, so it can be one contract short of Paper.
     assert min(100, affordable(limit, budget, D(1))) - 1 <= count <= affordable(limit, budget, D(1))
 
 
 def test_the_slots_own_limit_and_its_free_cash_come_first():
-    assert ask(look(5), "calm_leader", most=3)[0][2] == 3
+    assert ask(look(5), "eight_checks", most=3)[0][2] == 3
     # The share is of cash and open position together, but only free cash can be spent.
-    assert ask(look(5), "calm_leader", cash="10", worth="1000")[0][2] == fits(10)
-    assert ask(look(5), "calm_leader", cash="0", worth="1000") == ask(look(5), cash="-3", worth="1000") == (None, POOR)
+    assert ask(look(5), "eight_checks", cash="10", worth="1000")[0][2] == fits(10)
+    assert ask(look(5), "eight_checks", cash="0", worth="1000") == ask(look(5), cash="-3", worth="1000") == (None, POOR)
 
 
 @pytest.mark.parametrize("q,more,why", [
@@ -116,13 +130,13 @@ def test_the_slots_own_limit_and_its_free_cash_come_first():
     (look(3, 2, value=told(2)), {}, NOTES["checking"]),
     (look(3, 5.5, value=told(2)), {}, NOTES["silent"]),
     (look(3, value=told(3, rules="other")), {}, NOTES["versions"]),
-    (look(3, value=told(3, wants={})), {}, NOTES["nothing"]),
+    (look(3, value=told(3, knows(3, value=False))), {}, NOTES["nothing"]),
     (look(3), dict(tried=3), NOTES["used"]),
     (look(3), dict(since=mark(3, .2)), NOTES["unready"]),
     (look(3, 5.01), {}, NOTES["passed"]),
     (look(3), dict(bought=[Bought(2, "yes", D(".015"))]), NOTES["enough"]),
     (look(3, no="0.05"), {}, NOTES["price"]),
-    (look(3, value=told(3, limit="0.8955"), no="0.12"), {}, AGAIN),
+    (look(3, value=told(3, knows(3, "0.8855")), no="0.12"), {}, AGAIN),
     (look(3), dict(cash="20"), POOR),
     (look(3, value=skipped(3, "a_new_reason")), {}, UNCHECKED),
     *((look(3, value=skipped(3, code)), {}, SKIPPED[code]) for code in SKIPS),
@@ -142,18 +156,27 @@ def test_only_standard_rounds_are_followed():
 
 
 @pytest.mark.parametrize("change", [
-    dict(side="up"), dict(side=None), dict(limit="0"), dict(limit="0.995"), dict(limit="NaN"), dict(at=utc_iso(mark(2))),
-    dict(wants=dict(yardstick="0.5")), dict(wants=dict(yardstick="-0.015")), dict(wants=dict(yardstick="0")),
+    # Written before the minute ended, or not yet.
+    dict(told=utc_iso(mark(2, 59))), dict(told=utc_iso(mark(3, 11.5))), dict(told=None), dict(at=utc_iso(mark(2))), dict(at=utc_iso(mark(3, 1))),
+    dict(open=utc_iso(mark(-15))), dict(close=utc_iso(mark(30))), dict(close=None), dict(ticker=TICKER.replace("-15", "-30")),
+    # A higher price or another share than the facts allow.
+    dict(limit="0.99"), dict(limit="0.92"), dict(limit="0"), dict(limit="NaN"), dict(limit=None), dict(limit="cheap"),
+    dict(wants=dict(yardstick="0.5")), dict(wants={}), dict(wants=None), dict(wants=told(3)["wants"] | dict(yardstick="0.04")),
+    *(dict(facts=facts) for facts in (None, {}, [], 7, "facts")),
+    *(dict(facts=told(3)["facts"] | wrong) for wrong in (
+        dict(minute=2), dict(side="up"), dict(side=None), dict(ask="0.97"), dict(ask=None), dict(value=False), dict(edge="high"), dict(reasons=7), dict(more=1))),
 ])
-def test_a_damaged_decision_never_buys(change):
-    with pytest.raises(Review):
-        ask(look(3, value=told(3, **change)))
+def test_a_decision_that_does_not_fit_together_never_buys(change):
+    assert ask(look(3))[0]
+    assert ask(look(3, value=told(3) | change)) == (None, UNCHECKED)
 
 
-def test_a_decision_after_the_last_minute_never_buys():
-    assert MINUTES[-1] == 13
-    with pytest.raises(Review):
-        ask(look(14))
+def test_every_side_and_minute_of_a_decision_is_checked():
+    down = knows(3, side="no")
+    assert ask(look(3, value=told(3, down), yes="0.10", no="0.88"))[0][0] == "no"
+    assert MINUTES[-1] == 13 and ask(look(13), "eight_checks")[0] and ask(look(14), "eight_checks") == (None, NOTES["last"])
+    # The decision of the minute before can say nothing about this one, even with a new number on it.
+    assert ask(look(4, value=dict(told(3), minute=4))) == (None, UNCHECKED)
 
 
 def test_what_was_bought_before_counts():
@@ -178,7 +201,7 @@ def test_the_page_says_how_much_a_recipe_spends():
 
 def test_one_round_with_several_buys_a_restart_and_the_result(desk):
     start(desk)
-    at(desk, 2, value=told(2, wants={}))
+    at(desk, 2, value=told(2, knows(2, reasons=1)))
     desk.step()
     assert desk.statuses[1] == NOTES["nothing"] and not desk.client.sent
     at(desk, 3, value=wants(3, "0.0075"))
@@ -267,12 +290,28 @@ def test_an_order_that_did_not_leave_in_time_waits_for_the_next_minute(desk):
     assert len(desk.client.sent) == 1
 
 
-def test_a_new_decision_during_the_account_check_stops_the_old_one(desk):
+@pytest.mark.parametrize("news", [None, told(3, limit="0.92"), told(3, knows(3, "0.91")), told(3, knows(3, reasons=5)), skipped(3, "brti")],
+                         ids=["gone", "damaged", "price", "reasons", "skipped"])
+def test_a_decision_that_changes_during_the_account_check_stops_the_order(desk, news):
     start(desk, key="yardstick")
     at(desk, 3, 3)
-    desk.client.check_position = lambda *a: desk.feed.write_text(json.dumps(look(3, 3, value=told(3, limit="0.92"))))
+    desk.client.check_position = lambda *a: desk.feed.write_text(json.dumps(look(3, 3, value=news)))
     desk.step()
-    assert not desk.client.sent and desk.slots[1]["running"]
+    assert not desk.client.sent and desk.slots[1]["running"] and not desk.slots[1]["pending"]
+
+
+def test_a_decision_that_is_gone_right_before_the_order_leaves_stops_it(desk):
+    start(desk, key="yardstick")
+    at(desk, 3)
+    save = desk.save
+
+    def withdrawn(state, event):
+        save(state, event)
+        if event and event["action"] == "Sending order":
+            desk.feed.write_text(json.dumps(look(3, value=None)))
+    desk.save = withdrawn
+    desk.step()
+    assert not desk.client.sent and not desk.slots[1]["pending"] and desk.slots[1]["running"]
 
 
 @pytest.mark.parametrize("change", [dict(floor_strike=97050.5), dict(floor_strike=None), dict(strike_type="less")])
@@ -307,7 +346,7 @@ def test_another_recipe_or_a_sale_outside_ends_the_round_for_the_slot(desk):
 
 def test_no_more_buys_once_the_owner_only_wants_to_finish_the_trade(desk):
     start(desk)
-    at(desk, 3)
+    at(desk, 3, value=wants(3, "0.0075"))
     desk.step()
     held = filled(desk)
     desk.control("pause_buys")
@@ -322,7 +361,7 @@ def test_no_more_buys_once_the_owner_only_wants_to_finish_the_trade(desk):
 
 def test_an_added_purchase_without_an_answer_never_blocks_the_result_of_the_first(desk):
     start(desk)
-    at(desk, 3)
+    at(desk, 3, value=wants(3, "0.0075"))
     desk.step()
     first = filled(desk)
     cash = D(desk.slots[1]["cash"])
@@ -379,7 +418,7 @@ def test_four_slots_follow_one_decision_within_five_seconds(desk, monkeypatch):
     times = []
 
     def show():
-        desk.feed.write_text(json.dumps(look(3, (now[0] - mark(3)).total_seconds() - .05)))
+        desk.feed.write_text(json.dumps(look(3, (now[0] - mark(3)).total_seconds() - .05, value=told(3, knows(3, "0.905")))))
 
     def wait(requests=1):
         now[0] += timedelta(milliseconds=80 * requests)
@@ -404,7 +443,7 @@ def test_four_slots_follow_one_decision_within_five_seconds(desk, monkeypatch):
         show()
         desk.tick()
     print("Orders left after", times)
-    assert times == sorted(times) and times[-1] < 5 and len(times) >= 3
+    assert times == sorted(times) and times[-1] < 5 and len(times) == 4
     assert all(s["running"] for s in desk.slots.values())
 
 
@@ -485,9 +524,7 @@ def test_an_order_of_a_removed_recipe_is_still_looked_up(desk):
 
 # The reader passes on what Paper wrote.
 
-FACTS = Facts(minute=3, side="yes", bid=D("0.88"), ask=D("0.90"), mid=D("0.89"), index=97210.55, strike=97000.12, lead=210.43, chance=.95,
-              second=.94, edge=.02, cautious=.01, discount=.04, clock=1.0, weekend=False, tight=True, value=True, again=False,
-              reasons=("held", "own_lead"), checks=("calm",))
+FACTS = knows(3, strike=97000.12)
 
 
 def paper(tmp_path):
@@ -497,10 +534,9 @@ def paper(tmp_path):
     return ledger, Publisher(ledger, tmp_path / "value")
 
 
-def tell(publisher, minute=3, *, ticker=TICKER, facts=FACTS, reason=None, wanted=None):
-    row = dict(ticker=ticker, open_time=quote()["open"], close_time=quote()["close"], strike_type="greater_or_equal")
-    publisher.tell(row=row, minute=minute, at=mark(minute), now=mark(minute, 1), facts=facts, reason=reason,
-                   wanted=dict(yardstick=D(".015"), build_up=D(".0075")) if wanted is None else wanted)
+def tell(publisher, minute=3, *, ticker=TICKER, facts=FACTS, reason=None):
+    publisher.tell(row=dict(ROW, ticker=ticker), minute=minute, at=mark(minute), now=mark(minute, 1), facts=facts, reason=reason,
+                   wanted=wishes(facts) if facts else {})
 
 
 def round_():
@@ -514,8 +550,8 @@ def test_a_slot_buys_what_papers_file_says(tmp_path, desk):
     assert news.newest() is None and current.hear(news.newest()) is False
     tell(publisher)
     assert current.hear(news.newest()) is True and current.hear(news.newest()) is False
-    assert current.value == dict(rules=RULES, at=utc_iso(mark(3)), minute=3, reason=None, kind="greater_or_equal", side="yes",
-                                 strike="97000.12", limit="0.91", wants=dict(yardstick="0.015", build_up="0.0075"))
+    assert current.value == json.loads((tmp_path / "paper/value/now.json").read_text())
+    assert (current.value["limit"], current.value["wants"]["yardstick"], current.value["facts"]["strike"]) == ("0.91", "0.015", 97000.12)
     start(desk, key="yardstick")
     market = desk.client.market
     desk.client.market = lambda ticker: dict(market(ticker), floor_strike=97000.12)
@@ -523,27 +559,68 @@ def test_a_slot_buys_what_papers_file_says(tmp_path, desk):
     desk.step()
     assert D(desk.client.sent[0]["count"]) == fits(15)
     # A minute Paper could not judge has no side and no price. It replaces the last one all the same.
-    tell(publisher, 4, facts=None, reason="brti", wanted={})
+    tell(publisher, 4, facts=None, reason="brti")
     assert current.hear(news.newest()) and ask(look(4, value=current.value)) == (None, SKIPPED["brti"])
     ledger.close()
 
 
-def test_the_reader_ignores_other_rounds_and_damaged_files(tmp_path):
+DAMAGED = ("{", "[]", "7", "null", json.dumps(dict(ticker=TICKER)), json.dumps(told(3)).replace("210.55", "NaN"), json.dumps(told(3)).replace("210.55", "1e999"))
+
+
+def test_the_reader_takes_a_decision_back_when_the_file_no_longer_shows_it(tmp_path):
     ledger, publisher = paper(tmp_path)
     path, current = tmp_path / "value/now.json", round_()
     news = Decisions(path)
     tell(publisher, ticker=TICKER.replace("-15", "-30"))
     assert not current.hear(news.newest()) and current.value is None
+    for change in (*(lambda text=text: path.write_text(text) for text in DAMAGED), path.unlink, lambda: tell(publisher, ticker=TICKER.replace("-15", "-30"))):
+        tell(publisher)
+        assert current.hear(news.newest()) and current.value["limit"] == "0.91"
+        change()
+        assert current.hear(news.newest()) and current.value is None
+        assert not current.hear(news.newest())
+    # The same decision written once more is no news.
     tell(publisher)
     assert current.hear(news.newest())
-    good = current.value
-    path.write_text("{")
-    assert not current.hear(news.newest()) and current.value is good
-    for damaged in ("[]", "7", "null", json.dumps(dict(ticker=TICKER)), json.dumps(dict(told(3), ticker=TICKER, facts=7))):
-        path.write_text(damaged)
-        assert not current.hear(news.newest()) and current.value is good
-    path.unlink()
-    assert not current.hear(news.newest()) and current.value is good
+    tell(publisher)
+    assert not current.hear(news.newest()) and current.value["limit"] == "0.91"
+    ledger.close()
+
+
+@pytest.mark.parametrize("change", ["gone", "damaged", "another round"])
+def test_paper_takes_a_decision_back_while_the_account_is_checked(tmp_path, desk, change):
+    """The whole way: Paper's file, the reader, the feed and the desk."""
+    (tmp_path / "paper").mkdir()
+    ledger, publisher = paper(tmp_path / "paper")
+    path, current = tmp_path / "paper/value/now.json", round_()
+    news = Decisions(path)
+    current.quote = look(3, value=None)
+
+    def read():
+        if current.hear(news.newest()):
+            desk.feed.write_text(json.dumps(current.quote))
+    start(desk, key="yardstick")
+    tell(publisher, facts=knows(3))
+    desk.clock = lambda: mark(3, 1.6)
+    read()
+
+    def check_position(*args):
+        if change == "gone":
+            path.unlink()
+        elif change == "damaged":
+            path.write_text(path.read_text()[:-9])
+        else:
+            tell(publisher, facts=knows(3), ticker=TICKER.replace("-15", "-30"))
+        read()
+    checked, desk.client.check_position = desk.client.check_position, check_position
+    desk.step()
+    assert not desk.client.sent and desk.slots[1]["running"] and desk.statuses[1] == NOTES["checking"]
+    # Paper writes it again in time, so the slot buys after all.
+    desk.client.check_position = checked
+    tell(publisher, facts=knows(3))
+    read()
+    desk.step()
+    assert len(desk.client.sent) == 1
     ledger.close()
 
 
@@ -561,6 +638,8 @@ def test_a_decision_travels_with_the_quote_that_is_out_and_every_later_one(tmp_p
     tell(publisher)
     assert current.hear(news.newest()) and current.quote == dict(q, value=current.value)
     assert frame(2, 2)["value"] == current.value
+    (tmp_path / "value/now.json").unlink()
+    assert current.hear(news.newest()) and current.quote["value"] is None and frame(3, 3)["value"] is None
     ledger.close()
 
 
@@ -576,7 +655,7 @@ def test_practice_results_include_the_cheap_leaders(tmp_path):
 def test_round_summaries_add_up_several_buys(desk):
     start(desk)
     before = desk.view()
-    at(desk, 3)
+    at(desk, 3, value=wants(3, "0.0075"))
     desk.step()
     first = filled(desk)
     at(desk, 4, value=wants(4, "0.0225"))

@@ -57,8 +57,8 @@ class Facts:
         return json.dumps(asdict(self), default=str, allow_nan=False)
 
     @classmethod
-    def load(cls, text):
-        saved = json.loads(text)
+    def load(cls, saved):
+        """What `text` wrote, as JSON reads it back."""
         return cls(**{**saved, **{k: D(saved[k]) for k in ("bid", "ask", "mid")},
                       **{k: tuple(saved[k]) for k in ("reasons", "checks")}})
 

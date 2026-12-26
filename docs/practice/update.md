@@ -280,22 +280,32 @@ PROJECT=$(basename "$PWD" | tr '[:upper:]' '[:lower:]')
 exec 9> .lock && flock -n 9 || stop "Another step is still running here. Wait until it has ended."
 [ -d previous ] || stop "There is no earlier version to go back to."
 if [ "$(docker inspect -f '{{.Image}}' "$PROJECT-collector" 2> /dev/null || true)" != "$(cat previous/image-id)" ]; then
-  (cd / && env -u COMPOSE_FILE -u COMPOSE_PROFILES docker compose -p "$PROJECT" down --timeout 90)
   # Research never goes on with a study from other rules. If the newer version began one, the folder from before the switch comes back.
-  study() { python3 -c 'import sqlite3, sys; print(*sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True).execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone())' "$1/research.db" 2> /dev/null || true; }
-  if [ -s last-backup ] && [ -f data/discovery/research.db ]; then
-    rm -rf data.new
-    mkdir data.new
-    tar --no-same-owner -C data.new -xf "$(cat last-backup)" data/discovery || true
-    EARLIER=$(study data.new/data/discovery)
-    if [ -n "$EARLIER" ] && [ "$EARLIER" != "$(study data/discovery)" ]; then
+  study() {  # The rules of the newest study in a folder. Nothing if there is no study yet, and an error if nobody can tell.
+    [ ! -e "$1/research.db" ] || python3 -c 'import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+begun = db.execute("SELECT 1 FROM sqlite_master WHERE name=?", ("cohorts",)).fetchone()
+print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fetchone() or ()))' "$1/research.db"
+  }
+  rm -rf data.new
+  mkdir data.new
+  if [ -s last-backup ]; then  # Without a backup the new version never started.
+    BACKUP=$(cat last-backup)
+    NAMES=$(tar -tf "$BACKUP") &&
+      { ! grep -q '^data/discovery/' <<< "$NAMES" || tar --no-same-owner -C data.new -xf "$BACKUP" data/discovery; } &&
+      EARLIER=$(study data.new/data/discovery) ||
+      { rm -rf data.new; stop "Nothing was changed. Research's folder from before the switch can't be read from $BACKUP. Is the file still there, and is there enough free disk space? If you can't solve it, ask the owner."; }
+  fi
+  (cd / && env -u COMPOSE_FILE -u COMPOSE_PROFILES docker compose -p "$PROJECT" down --timeout 90)
+  if [ -d data.new/data/discovery ] && { ! NOW=$(study data/discovery) || [ "$NOW" != "$EARLIER" ]; }; then
+    if [ -d data/discovery ]; then
       ASIDE=discovery-$(date -u +%Y%m%d-%H%M%S)
       mv data/discovery "$ASIDE"
-      mv data.new/data/discovery data/
-      echo "Research goes on with its study from before the switch. The newer one is in $ASIDE"
+      echo "Research is back where it was before the switch. What it did since then is in $ASIDE"
     fi
-    rm -rf data.new
+    mv data.new/data/discovery data/
   fi
+  rm -rf data.new
 fi
 if [ -d previous/app ]; then
   if [ -d app ]; then mkdir -p next; rm -rf next/app; mv app next/; fi
