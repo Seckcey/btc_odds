@@ -32,9 +32,10 @@
 {% if f and f.clean %}<h2>New games so far</h2>{{ facts_of(f) }}{% endif %}
 {% if study.slots %}<h2>What it is trying</h2><ul>{% for name, size in study.slots %}<li>{{ name }}, {{ size|count('contract') }} each time</li>{% endfor %}</ul><p class="soft">It starts with $100, uses {{ study.plan.allocation }}% of it and spends up to {{ study.plan.cap|money }} per game.</p>{% endif %}
 <p class="soft">In the last day, {{ study.day[1] }} of {{ study.day[0] }} games could be used. <a href="/games">See the ones that failed</a>. {% if brief.computed_at %}Numbers are from {{ brief.computed_at|full }}.{% endif %}</p>
-{% if study.done %}<h2>Finished studies</h2>
+{% if study.done or study.interrupted %}<h2>{{ 'Finished studies' if study.done else 'Earlier studies' }}</h2>
 {% for old in study.done %}<details id="study{{ old.id }}"><summary>Study {{ old.id }}, {{ old.start|day }}: {% if old.verdict.startswith('Paper signal') %}did better, needs a repeat{% elif old.verdict.startswith('Rejected') %}did not pass every check{% else %}not enough to go on{% endif %}</summary>
-{{ facts_of(old) }}<p class="soft">It tried {% for name, size in old.slots %}{{ name }} ({{ size }}){{ ', ' if not loop.last }}{% endfor %}.</p></details>{% endfor %}{% endif %}
+{{ facts_of(old) }}<p class="soft">It tried {% for name, size in old.slots %}{{ name }} ({{ size }}){{ ', ' if not loop.last }}{% endfor %}.</p></details>{% endfor %}
+{% for old in study.interrupted %}<p class="soft">Study {{ old.id }} from {{ old.start|day }} ended early, because an app update changed the rules. It counts for nothing.</p>{% endfor %}{% endif %}
 {% endif %}
 </div>
 

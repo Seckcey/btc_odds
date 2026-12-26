@@ -11,7 +11,7 @@
 {% if not test.online and not test.finished %}<p class="alert">Recipe tests are not reporting right now. This test is saved, and it picks up where it left off.</p>{% endif %}
 <p class="buttons">
   {% if test.state in ('running', 'scheduled') or test.state == 'unopened' and test.online and not test.stopped and not test.over %}<button class="act" data-post="/api/tests/{{ test.id }}/stop" id="stop">{{ 'Cancel this test' if test.state == 'scheduled' else 'Stop after this game' }}</button>{% endif %}
-  <a class="{{ 'act' if test.finished else 'link' }}" href="/tests/new?from={{ test.id }}">Run again</a>
+  {% if test.again %}<a class="{{ 'act' if test.finished else 'link' }}" href="/tests/new?from={{ test.id }}">Run again</a>{% endif %}
 </p>
 {% if test.state == 'unopened' and test.stopped %}<p class="note">Your stop is saved. This test buys nothing more, even if its wallet opens again.</p>{% endif %}
 {% if test.state in ('stopping', 'settling') %}<p class="note">No new games. Trades it already made still get their result.</p>{% endif %}

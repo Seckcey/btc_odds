@@ -21,6 +21,10 @@ from kalshi_btc_lab.web import create_app
 from test_maker_tape import OPEN, TICKER, trade, write_fixture
 
 
+# A recipe that took part until December 2026. Its old orders and results stay in the files, and nothing counts them.
+REMOVED = "trial_lower_settle_d63884ce25bbfc77"
+
+
 def stamp(seconds):
     return utc_iso(OPEN + timedelta(seconds=seconds))
 
@@ -30,7 +34,7 @@ def setup(root):
     (root / "state").mkdir()
     with closing(sqlite3.connect(root / "trials/trials.sqlite3")) as orders, orders:
         orders.execute("CREATE TABLE paper_orders(intent_id,experiment_id,ticker,side,side_action,submitted_at_utc,limit_price)")
-        for recipe in RECIPES:
+        for recipe in (*RECIPES, REMOVED):
             for i, action in enumerate(("sell", "buy", "buy")):
                 orders.execute("INSERT INTO paper_orders VALUES(?,?,?,?,?,?,?)",
                                (i, recipe, TICKER, "yes", action, stamp(i), "0.60"))
@@ -53,10 +57,10 @@ def observe_at(db, root, home, seconds, *, fresh=True):
 def test_worker_lifecycle_and_recovery(tmp_path):
     root, home = tmp_path / "input", tmp_path / "maker"
     setup(root)
-    assert set(RECIPES) == {"trial_lower_settle_d63884ce25bbfc77", "trial_settle_19e521f5babcd6f5"}
+    assert set(RECIPES) == {"trial_settle_19e521f5babcd6f5"}
     with closing(initialize(home, OPEN)) as db:
         first = observe_at(db, root, home, 2)
-        assert first["totals"]["pending"] == 2
+        assert first["totals"]["pending"] == 1
         assert all(r["latest"]["state"] == "watching" for r in first["rows"])
         result = observe_at(db, root, home, 15)
         assert all(r["latest"]["state"] == "settling" for r in result["rows"])
@@ -73,9 +77,9 @@ def test_worker_lifecycle_and_recovery(tmp_path):
         assert observe_at(db, root, home, 903)["totals"]["compared"] == 0
         later = observe_at(db, root, home, 930)
         assert later["started"] == first["started"]
-        assert later["totals"]["compared"] == 2
-        assert later["totals"]["wait"]["partial"] == 2
-        assert later["totals"]["signals"] == 2
+        assert later["totals"]["compared"] == 1
+        assert later["totals"]["wait"]["partial"] == 1
+        assert later["totals"]["signals"] == 1
         assert later["totals"] == observe_at(db, root, home, 935)["totals"]
         (root / "trials/trials.sqlite3").rename(root / "trials/offline")
         lost = observe_at(db, root, home, 940)
@@ -98,26 +102,37 @@ def test_missing_evidence_is_never_scored_as_a_miss(tmp_path):
     setup(root)
     write_fixture(root / "raw", trades=[])
     with closing(initialize(home, OPEN)) as db:
-        assert observe_at(db, root, home, 15)["totals"]["pending"] == 2
-        assert observe_at(db, root, home, 60)["totals"]["pending"] == 2
+        assert observe_at(db, root, home, 15)["totals"]["pending"] == 1
+        assert observe_at(db, root, home, 60)["totals"]["pending"] == 1
         result = observe_at(db, root, home, 935)
-        assert result["totals"]["excluded"] == 2
-        assert result["totals"]["exclusions"] == {"Missing trade evidence": 2}
+        assert result["totals"]["excluded"] == 1
+        assert result["totals"]["exclusions"] == {"Missing trade evidence": 1}
         assert result["totals"]["compared"] == result["totals"]["missed_wins"] == 0
 
 
-def test_replay_keeps_publishing_and_isolates_a_bad_pair(tmp_path, monkeypatch):
+def test_results_of_a_removed_recipe_stay_saved_and_uncounted(tmp_path):
+    root, home = tmp_path / "input", tmp_path / "maker"
+    setup(root)
+    old = [("lower_settle", TICKER, "settled", '{"key": "lower_settle"}'),
+           ("lower_settle", "KXBTC15M-26JUL182000-00", "watching", '{"key": "lower_settle"}')]
+    with closing(initialize(home, OPEN)) as db:
+        with db:
+            db.executemany("INSERT INTO pairs VALUES(?,?,?,?)", old)
+        observe_at(db, root, home, 15)
+        result = observe_at(db, root, home, 60)
+        assert [r["key"] for r in result["rows"]] == ["settle"] and result["totals"]["signals"] == 1
+        assert sorted(db.execute("SELECT * FROM pairs WHERE recipe='lower_settle'")) == sorted(old)
+
+
+def test_replay_keeps_publishing_and_survives_a_bad_pair(tmp_path, monkeypatch):
     root, home = tmp_path / "input", tmp_path / "maker"
     setup(root)
     from kalshi_btc_lab import maker_worker
-    original = maker_worker.compare
     gate = Event()
 
     def injected(raw, pair):
         assert gate.wait(5)
-        if pair["key"] == "settle":
-            raise ValueError("synthetic failure")
-        return original(raw, pair)
+        raise ValueError("synthetic failure")
 
     monkeypatch.setattr(maker_worker, "compare", injected)
     with closing(initialize(home, OPEN)) as db, ThreadPoolExecutor(max_workers=1) as pool:
@@ -125,7 +140,7 @@ def test_replay_keeps_publishing_and_isolates_a_bad_pair(tmp_path, monkeypatch):
         def poll(second):
             tick(db, root, home, OPEN + timedelta(seconds=second), replay=replay, cache=cache)
             return json.loads((home / "report/results.json").read_text())
-        assert poll(15)["totals"]["pending"] == 2
+        assert poll(15)["totals"]["pending"] == 1
         assert poll(17)["as_of"] == stamp(17)
         gate.set()
         for second in range(18, 23):
@@ -134,7 +149,7 @@ def test_replay_keeps_publishing_and_isolates_a_bad_pair(tmp_path, monkeypatch):
                 replay.job.exception(timeout=5)
             current = poll(second)
         assert current["totals"]["excluded"] == 1
-        assert sorted(r["latest"]["state"] for r in current["rows"]) == ["excluded", "settling"]
+        assert [r["latest"]["state"] for r in current["rows"]] == ["excluded"]
 
 
 @pytest.mark.parametrize("auth", [False, True])
@@ -158,5 +173,4 @@ def test_maker_dashboard_read_only(tmp_path, auth):
         page = api.get("/").get_data(as_text=True)
         assert 'href="#maker-test"' in page and 'id="maker-test"' in page
         assert page.index("practice.js") < page.index("maker.js")
-        assert "Show all 37 accounts" in page
         assert "maker.js" not in api.get("/round").get_data(as_text=True)

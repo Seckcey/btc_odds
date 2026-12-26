@@ -28,12 +28,12 @@ INSTRUCTIONS = """You are reviewing a paper trading experiment on 15-minute Bitc
 
 The rules
 - Exactly 300 seconds before a game closes, compare the newest BRTI price known at that moment with the price to beat. Above it, buy Up. Below it, buy Down. Hold to the official result.
-- Twenty separate $100 paper wallets each combine a minimum gap in dollars ("gap") with a share of available cash per game ("percent"). Winnings compound. Nothing is borrowed or topped up.
+- Twelve separate $100 paper wallets each combine a minimum gap in dollars ("gap") with a share of available cash per game ("percent"). Winnings compound. Nothing is borrowed or topped up.
 - Each order is immediate-or-cancel, arrives 250 ms later and fills only from the offers displayed then. Fees are included. If the next book update does not show that the feed was running at both moments, the order is a miss.
 
 How to read the numbers
 - "history" replays recorded games. The rules were chosen after those games were recorded. "forward" judges new games as they happen. Never add the two together.
-- The 20 wallets see the same games, so they are not 20 independent results. Never add their profits together. Wallets with the same gap make the same picks.
+- The 12 wallets see the same games, so they are not 12 independent results. Never add their profits together. Wallets with the same gap make the same picks.
 - "expected" counts quarter hours. "evaluated" games had a known signal and usable prices. "unpriced" games had a known signal but no reliable book or fee. "excluded" games had no reliable signal. "missing" has no market record. Lost games are not random. Fast markets may be lost more often.
 - "start" is the starting balance of each wallet, once in each experiment. "balance" is "start" plus "net", with open positions at cost.
 - "status" is "budget_too_small" when the latest opportunity could not buy one contract. "bankrupt" is true only with no cash and no open position, and "bankrupt_since" is when that happened. A wallet that lost nearly everything is usually "budget_too_small" and not bankrupt, so judge ruin by "balance" too.
@@ -44,7 +44,7 @@ Please answer these questions
 2. Which combinations are ahead in both experiments separately, and which are ahead only in history?
 3. Compare win rate with the average win, the average loss and the largest loss. How many wins does one loss cost?
 4. Does a larger share of cash add return, or mainly a larger drop?
-5. What could explain the leaders other than skill? Consider luck across 20 tries, shared games, missing games and optimistic paper fills.
+5. What could explain the leaders other than skill? Consider luck across 12 tries, shared games, missing games and optimistic paper fills.
 6. What result in the next forward games would show that the leading combination does not work?
 
 Quote the figures you rely on and name the experiment each time. Say "insufficient evidence" when that is the honest answer. Do not recommend real orders."""

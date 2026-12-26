@@ -267,18 +267,12 @@ CONFIDENCE = {"low": "Weak clue", "medium": "Worth checking first"}
 # Research drafts. The recipe parts come from the discovery search space.
 MECHANISMS = {
     "avoid_exit_fees": "Holding until settlement avoids paying a second fee.",
-    "lower_entry": "A lower purchase price leaves more room above costs.",
-    "mixed_entries": "Different entry bands could act on different rounds.",
-    "limit_losses": "An earlier exit could reduce the size of a loss.",
     "reuse_cash": "Shorter holding could free slot cash sooner.",
     "later_entry": "A later entry sees more of the round before buying.",
 }
 # What a recipe must contain before a mechanism can describe it. `ideas.FITS` enforces these.
 MECHANISM_NEEDS = {
     "avoid_exit_fees": "a slot that holds to settlement",
-    "lower_entry": "a slot that can buy below the benchmark's price band",
-    "mixed_entries": "two slots with different price bands",
-    "limit_losses": "a slot with a loss exit",
     "reuse_cash": "a slot with a profit goal or a time limit",
     "later_entry": "a slot that starts later than the benchmark",
 }

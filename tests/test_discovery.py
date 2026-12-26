@@ -242,7 +242,7 @@ def test_conflict_counts_once():
     assert counts["busy"] == counts["state_busy"] == 1
 
 
-def test_calendar_freeze_and_version_lock(tmp_path, root, monkeypatch):
+def test_calendar_freeze(tmp_path, root, monkeypatch):
     monkeypatch.setattr(queue, "utc_now", lambda: NOW)
     with closing(queue.connect(tmp_path)) as db:
         c = queue.cohort(db, NOW)
@@ -257,9 +257,31 @@ def test_calendar_freeze_and_version_lock(tmp_path, root, monkeypatch):
         assert queue.position(db, frozen) == ("holdout", 0, OPEN + design.TRAIN * PERIOD)
         assert "Insufficient" in frozen["rationale"]
         assert len(queue.unpack(frozen["trials"])) == 3
+        assert queue.cohort(db, NOW) == frozen  # The plan stands until its last game.
+
+
+@pytest.mark.parametrize("games", [0, 5, design.TRAIN])
+def test_an_update_ends_the_study_and_the_next_one_uses_only_later_games(tmp_path, root, monkeypatch, games):
+    monkeypatch.setattr(queue, "utc_now", lambda: NOW)
+    with closing(queue.connect(tmp_path)) as db:
+        queue.cohort(db, NOW)
+        with db:
+            for i in range(games):
+                db.execute("INSERT INTO rounds VALUES(1,'discovery',?,?,?)",
+                           (i, utc_iso(OPEN + PERIOD * i), queue.pack({"reasons": ["missing"]})))
+        if games == design.TRAIN:
+            queue.advance(db, root, NOW, lambda: None)  # The plan was chosen and its test had begun.
+        saved, first = db.execute("SELECT * FROM rounds").fetchall(), queue.cohort(db, NOW)
         monkeypatch.setattr(queue, "VERSION", "other")
-        with pytest.raises(RuntimeError):
-            queue.cohort(db, NOW)
+        for _ in range(2):  # A restart does not begin a third.
+            fresh = queue.cohort(db, NOW)
+            assert (fresh["id"], fresh["version"], fresh["plan"]) == (2, "other", None)
+            assert queue.position(db, fresh) == ("discovery", 0, OPEN + games * PERIOD)
+        assert db.execute("SELECT * FROM rounds").fetchall() == saved
+        report = brief.brief(db, NOW)
+        assert report["completed"] == [] and report["interrupted"] == [dict(id=1, start=first["forward"] or first["start"])]
+        ended = dict(db.execute("SELECT * FROM cohorts WHERE id=1").fetchone())
+        assert ended.pop("verdict") and first.pop("verdict") is None and ended == first
 
 
 def test_nonoverlap_and_new_wallet_at_prospective_boundary(tmp_path, monkeypatch):
@@ -317,7 +339,7 @@ def test_cash_scenarios_and_recovery():
 def test_search_is_reproducible_and_past_only():
     candidates = list(design.proposals(5))
     assert candidates == list(design.proposals(5))
-    assert len(design.FAMILIES) == 23 and not set(design.FAMILIES) & design.STRESS
+    assert design.FAMILIES == ("hold", "later_hold", "settle", "no_stop")
     assert {len(p["slots"]) for p in candidates} == {1, 2, 3, 4}
     assert all(len(set(k for k, _ in p["slots"])) == len(p["slots"]) for p in candidates)
     row = dict(results={k:dict(events=[dict(at=utc_iso(OPEN), side="yes", size=3, reserved="3",

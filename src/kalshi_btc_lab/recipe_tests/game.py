@@ -1,7 +1,6 @@
 """What the site shows for the game being played now: target, Bitcoin price, and what Up and Down cost."""
 from __future__ import annotations
 
-from contextlib import closing
 from decimal import Decimal as D
 import json
 import logging
@@ -141,26 +140,3 @@ class Board:
 
     def publish(self, now):
         publish(self.out / "game.json", self.look(now))
-
-
-def original(root):
-    """The first practice account's own trades, straight from the recorder. Newest first."""
-    with closing(open_reader(root)) as db:
-        rows = db.execute(
-            "SELECT p.ticker,side,state,opened_at_utc,closed_at_utc,committed_cash_usd,realized_net_proceeds_usd,total_fees_usd,"
-            "open_quantity,exit_reason,m.close_time FROM paper_episodes p LEFT JOIN markets m ON m.ticker=p.ticker "
-            "WHERE experiment_id='exp_004_brti_fair_value_settlement_hold' ORDER BY opened_at_utc DESC").fetchall()
-    trades = []
-    net = D(0)
-    for row in rows:
-        cost, back = D(row["committed_cash_usd"]), D(row["realized_net_proceeds_usd"])
-        if not cost and row["state"] != "open":
-            continue  # An order that never filled.
-        closed = row["state"] == "closed"
-        net += back - cost if closed else 0
-        trades.append(dict(ticker=row["ticker"], side=row["side"], at=row["opened_at_utc"], end=row["close_time"] or row["closed_at_utc"],
-                           cost=str(cost), received=str(back), fees=row["total_fees_usd"], net=str(back - cost) if closed else None,
-                           reason=row["exit_reason"]))
-    done = [t for t in trades if t["net"] is not None]
-    return dict(net=str(net), trades=len(done), wins=sum(D(t["net"]) > 0 for t in done), last=trades[0]["at"] if trades else None,
-                recent=trades[:200])

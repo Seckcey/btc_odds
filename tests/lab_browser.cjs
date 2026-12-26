@@ -23,7 +23,7 @@ const assert = require("node:assert/strict");
     await q("days").selectOption("1");
     await q("budget").fill("80.01");
     assert.equal(await q("challenger").locator('option[value=settle]').count(),0);
-    assert.equal(await q("base").locator('option[value=hundred]').count(),0);
+    assert.deepEqual(await q("base").locator("option").evaluateAll(all => all.map(o => o.value)),["hold","later_hold","settle","no_stop"]);
     await q("number").selectOption("4");
     await q("split").click();
     assert.equal(await q("cash1").inputValue(),"20.01");
@@ -61,19 +61,17 @@ const assert = require("node:assert/strict");
     releaseScores();
     await q("finish").waitFor({state:"visible"});
     await q("table").locator("tbody tr").first().waitFor();
-    assert.equal(await q("table").locator("tbody tr").count(),37);
+    assert.equal(await q("table").locator("tbody tr").count(),4);
     assert((await q("archive").locator("option:checked").textContent()).endsWith("1 day"));
     assert((await q("summary").textContent()).includes("rankings only, no verdict"));
     await q("sort").selectOption("day");
     await q("filter").selectOption("ready");
-    assert.equal(await q("table").locator("tbody tr").count(),35);
-    await q("filter").selectOption("one");
-    assert(await q("table").locator("tbody tr").count()<35);
+    assert.equal(await q("table").locator("tbody tr").count(),4);
     await q("filter").selectOption("");
     await page.evaluate(() => {
-      const b = {groups:{a:"a",b:"b"},plan:{budget:"50"},catalog:[],scores:{}};
+      const b = {plan:{budget:"50"},catalog:[],scores:{}};
       for(const key of ["a","b"]) {
-        b.catalog.push({key,name:key,desk:true});
+        b.catalog.push({key,name:key});
         b.scores[key]={prior:{rounds:0},day:{trades:key==="a"?5:0,net:key==="a"?"-3":"0",rounds:96,
           known:96,states:{},pending:0,drop:0,clean_trades:0,wins:0}};
       }
@@ -127,11 +125,11 @@ const assert = require("node:assert/strict");
     assert((await q("diff").textContent()).includes("-$0.02"));
     assert((await q("diff").textContent()).includes("and 0.000¢ per contract"));
     await page.locator('[data-pane="pair"]').click();
-    await page.route("**/api/practice/lab/*/goal_3", route=>route.fulfill({status:503,json:{error:"Test outage"}}),{times:1});
-    await q("left").selectOption("goal_3");
+    await page.route("**/api/practice/lab/*/hold", route=>route.fulfill({status:503,json:{error:"Test outage"}}),{times:1});
+    await q("left").selectOption("hold");
     await page.waitForFunction(()=>document.querySelector("#lab-pair-text").textContent.includes("unavailable"));
     assert.equal(await q("net").inputValue(),"0.17");
-    await page.waitForFunction(()=>document.querySelector("#lab-pair-text").textContent.includes("3% goal"));
+    await page.waitForFunction(()=>document.querySelector("#lab-pair-text").textContent.includes("Quiet market · Wait for the result"));
     await page.locator('[data-pane="real"]').click();
     assert((await q("diff").textContent()).includes("-$0.02"));
     await q("round").selectOption({index:1});
@@ -158,7 +156,7 @@ const assert = require("node:assert/strict");
     // The section becomes visible on hashchange, after the link click resolves.
     await page.locator("#quiet-sort").waitFor({state:"visible"});
     await page.evaluate(() => {
-      const b = {finished:true,rounds:672,actual_end:"2026-10-08T00:00:00Z",groups:{a:"a",b:"b"},
+      const b = {finished:true,rounds:672,actual_end:"2026-10-08T00:00:00Z",
         challenge:{known:672,both:60,delta:10},scores:{},pairs:[],catalog:[{key:"a",name:"a"},{key:"b",name:"b"}],
         plan:{slots:[],budget:"80",size:5,days:14,start:"2026-10-01T00:00:00Z",end:"2026-10-15T00:00:00Z",
           baseline:"a",challenger:"b"}};

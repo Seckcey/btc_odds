@@ -7,8 +7,8 @@ from decimal import Decimal as D
 
 # Raise this when the decision, sizing, fill or settlement code changes meaning.
 VERSION = "five-minute-favorites-v2"
-GAPS = (150, 200, 250, 300)
-PERCENTS = (5, 10, 25, 50, 100)
+# How many dollars Bitcoin must be away from the price to beat, and the shares of cash that are played then.
+SHARES = {150: (5, 10), 250: (5, 10, 25, 50, 100), 300: (5, 10, 25, 50, 100)}
 START = D(100)
 
 ROUND = timedelta(minutes=15)
@@ -73,7 +73,7 @@ class Recipe:
         return f"${self.gap} gap · {self.percent}% of available cash"
 
 
-RECIPES = tuple(Recipe(gap, percent) for gap in GAPS for percent in PERCENTS)
+RECIPES = tuple(Recipe(gap, percent) for gap, percents in SHARES.items() for percent in percents)
 KEYS = {r.key: r for r in RECIPES}
 
 

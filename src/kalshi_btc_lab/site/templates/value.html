@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}Cheap leaders · Apex Odds Paper{% endblock %}
+{% block refresh %}15{% endblock %}
+{% block main %}
+<h1>Does buying a cheap leader pay?</h1>
+{{ bits.sections(section) }}
+<div id="value" data-live>
+<p>Every minute, the app works out how likely the leading side is to win, from how far and how fast Bitcoin moves. If its price is too low for that, it buys and waits for the result. Seventeen $2,000 accounts try different rules for this.</p>
+{% if not report %}{{ bits.missing('No results yet.') }}
+{% else %}
+{% if not online %}<p class="alert">This stopped updating {{ report.at|ago }}. These are its last saved numbers.</p>{% endif %}
+<p class="lead">{% if best and best.net > 0 %}{{ best.key|recipe }} is ahead. {{ best.net|result }}.{% elif best %}No ranked recipe has made money. {{ best.key|recipe }} is closest.{% else %}Too early to compare.{% endif %}</p>
+{% set c = report.coverage %}
+<p class="soft">The app judged {{ '{:,}'.format(judged) }} of {{ c.minutes|count('minute') }} in {{ c.games|count('game') }}. A row needs {{ minimum }} finished games to rank. All 17 accounts trust the same estimate and see the same games, so a good run is one clue and not seventeen.</p>
+{% if now %}
+<section class="card"><div class="row"><h2>This game, after minute {{ now.minute }}</h2>{% if now.facts %}<b>{{ now.facts.side|side }} leads</b>{% endif %}</div>
+{% if not now.facts %}<p>This minute could not be judged. {{ text.SKIPS.get(now.reason, 'Unknown reason') }}.</p>
+{% else %}<p>It costs {{ now.facts.ask|cents }}. The app's two estimates of its chance are {{ (100 * now.facts.chance)|percent }} and {{ (100 * now.facts.second)|percent }}. {{ 'That is cheap.' if now.facts.value else 'That is not cheap enough.' }}</p>
+<p>{% if now.wants %}These rules fit now: {{ now.wants|join(', ') }}.{% else %}No recipe wants to buy now.{% endif %}</p>
+<p class="soft">{% if now.reasons %}What speaks for it: {{ now.reasons|join(', ') }}.{% else %}None of the six reasons speaks for it.{% endif %}</p>{% endif %}</section>
+{% endif %}
+<h2>All 17 accounts</h2>
+<table class="stack"><thead><tr><th scope="col">Recipe</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Finished games</th><th scope="col" class="n">Won</th><th scope="col" class="n">Worst drop</th><th scope="col" class="n">Missed</th></tr></thead><tbody>
+{% for r in rows %}
+{% if not r.ready and (loop.first or rows[loop.index0 - 1].ready) %}<tr class="split"><th colspan="6" scope="rowgroup">Too few finished games to rank</th></tr>{% endif %}
+<tr><th scope="row"><a href="/compare/value/{{ r.key }}">{{ r.key|recipe }}</a>{% if r.key == 'yardstick' %}<small>Buys every cheap leader. The others have to beat it</small>{% elif r.status == 'bankrupt' %}<small>Out of money</small>{% elif r.status == 'budget_too_small' %}<small>Too little money left to buy</small>{% endif %}</th>
+<td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Finished games">{{ r.settled }}</td><td class="n" data-label="Won">{{ r.wins }}</td><td class="n" data-label="Worst drop">{{ r.max_drawdown|money }}</td><td class="n" data-label="Missed">{{ r.missed }}</td></tr>{% endfor %}
+</tbody></table>
+<details id="cheap"><summary>What cheap means</summary><p>{{ text.IDEA }}</p><p>{{ text.OPINION }}</p></details>
+<details id="reasons"><summary>The six reasons and eight checks</summary>
+{% for title, group in (('Reasons', text.REASONS), ('Checks', text.CHECKS)) %}<h3>{{ title }}</h3><ul>{% for name, meaning in group.values() %}<li><b>{{ name }}.</b> {{ meaning }}</li>{% endfor %}</ul>{% endfor %}</details>
+<details id="coverage"><summary>Why some minutes were left out</summary>
+{% if c.skipped or c.missing %}<ul>{% if c.missing %}<li>Never seen, {{ c.missing|count('game') }}</li>{% endif %}{% for code, n in c.skipped.items() %}<li>{{ text.SKIPS.get(code, code) }}, {{ n|count('minute') }}</li>{% endfor %}</ul>{% else %}<p>None so far.</p>{% endif %}</details>
+<p class="soft">Started {{ report.boundary|full }}.</p>
+{% endif %}
+</div>
+{% endblock %}

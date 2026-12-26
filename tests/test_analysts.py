@@ -44,7 +44,7 @@ def summary(now, clean=91, verdict="Provisional · collecting new rounds"):
                               HOSTILE: max(0, lost - 2)}),
         research=dict(id=1, version="a" * 12, phase="forward", count=90, target=1344, backlog=2, day=[84, 80], daily_net="0.3",
                       usable=250, processed=282, late=1, diagnosed=3, completed=[], names={"settle": HOSTILE}, rationale=HOSTILE,
-                      plan=dict(slots=[["lower_settle", 7]], cap=7, allocation=100),
+                      plan=dict(slots=[["later_hold", 7]], cap=7, allocation=100),
                       holdout_results=dict(clean=40, rounds=48, delta="-.1", arms=arms),
                       forward_results=dict(verdict=verdict, clean=80, rounds=90, target=1344, delta=".4000", arms=arms)))
 
@@ -64,9 +64,9 @@ def good(sheet):
         limits=[dict(c, evidence=reference(sheet, c["evidence"])) for c in made["limits"]])
 
 
-def one_idea(sheet, cap="24", extra="none", family="lower_settle"):
+def one_idea(sheet, cap="24", extra="none", family="later_hold"):
     return dict(abstain=False, ideas=[dict(slots=[dict(family=family, size="3")], cap=cap, allocation="100",
-                                           mechanism="lower_entry", expectation="higher_net", extra=extra)])
+                                           mechanism="later_entry", expectation="higher_net", extra=extra)])
 
 
 def assignment(body):
@@ -309,7 +309,7 @@ def test_owner_name_never_reaches_the_worker(lab, owner):
 
 def test_sheet_contains_only_codes_and_numbers():
     text = json.dumps(frozen())
-    for private in ("Ignore", "img", "101.25", "equity", "lower_settle", "rationale", "quiet gap"):
+    for private in ("Ignore", "img", "101.25", "equity", "later_hold", "rationale", "quiet gap"):
         assert private not in text
     values = {f["id"]: f for f in frozen()["facts"]}
     assert values["quality.clean"]["value"] == 91 and values["quality.pause"]["value"] == 6

@@ -56,3 +56,6 @@ def fingerprint(package=PACKAGE, settings=None, modules=MODULES):
 
 
 RULES = fingerprint()
+# Rules that a saved wallet may have started under. Each differs from the next only in recipes that were taken out. The
+# others decide, fill and pay exactly as before, so their wallets go on.
+EARLIER = ("d319a9d45329960f765b0ed32f0e25f34d9ccf4237878b9d3f5989a6c3780d1c",)

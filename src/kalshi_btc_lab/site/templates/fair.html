@@ -39,7 +39,7 @@
 <table class="stack four"><thead><tr><th scope="col">Recipe</th><th scope="col" class="n">After fees</th><th scope="col" class="n">Trades</th><th scope="col" class="n">Won money</th><th scope="col" class="n">Worst drop</th></tr></thead><tbody>
 {% for r in rows %}
 {% if r.status != 'ready' and (loop.first or rows[loop.index0 - 1].status == 'ready') %}<tr class="split"><th colspan="5" scope="rowgroup">Too early to rank</th></tr>{% endif %}
-<tr><th scope="row">{% if r.place %}<span class="place">{{ r.place }}</span>{% endif %}<a href="?run={{ run }}&period={{ period }}&detail={{ r.key }}#story">{{ r.name }}</a><small>{% if r.status == 'stress' %}Harder to fill, never ranked{% elif r.status == 'missing' %}Too many games had missing prices{% elif r.was %}{{ r.was }}, with this test's size and timing{% elif r.twin %}Same rules as {{ r.twin|played }}{% endif %}{% if r.locked %} {{ r.locked|money }} more spent, result unknown{% endif %}</small></th>
+<tr><th scope="row">{% if r.place %}<span class="place">{{ r.place }}</span>{% endif %}<a href="?run={{ run }}&period={{ period }}&detail={{ r.key }}#story">{{ r.name }}</a><small>{% if r.status == 'missing' %}Too many games had missing prices{% endif %}{% if r.locked %} {{ r.locked|money }} more spent, result unknown{% endif %}</small></th>
 <td class="n" data-label="After fees">{{ bits.net(r.net) }}</td><td class="n" data-label="Trades">{{ r.trades }}</td><td class="n" data-label="Won money">{{ r.wins }}</td><td class="n" data-label="Worst drop">{{ r.drop|money }}</td></tr>{% endfor %}
 </tbody></table></details>
 <div id="story">{% if story %}
@@ -65,8 +65,8 @@
 <details id="new-fair"{% if not runs %} open{% endif %}><summary>Start a Fair test</summary>
 <div id="fair-ready" data-live>{% if not online %}<p class="alert">The Fair test is not reporting, so a new one cannot start yet.</p>{% elif not ready %}<p class="note">One Fair test runs at a time. End the current one, or wait for it to finish.</p>{% endif %}</div>
 <form id="fair-form" novalidate><div class="fields">
-<div><label for="challenger">Recipe to try</label>{{ bits.recipes(recipes, 'settle', 'challenger', 'challenger') }}</div>
-<div><label for="baseline">Compare it with</label>{{ bits.recipes(recipes, 'goal_3', 'baseline', 'baseline') }}</div>
+<div><label for="challenger">Recipe to try</label>{{ bits.recipes(recipes, suggested[0], 'challenger', 'challenger') }}</div>
+<div><label for="baseline">Compare it with</label>{{ bits.recipes(recipes, suggested[1], 'baseline', 'baseline') }}</div>
 <div><label for="budget">Pretend money for each ($)</label><input id="budget" name="budget" inputmode="decimal" value="100.00" autocomplete="off"></div>
 <div><label for="fair-size">Contracts per buy</label><input id="fair-size" name="size" inputmode="numeric" value="5" autocomplete="off"></div>
 <div><label for="fair-days">Run for</label><select id="fair-days" name="days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></div></div>
@@ -74,7 +74,7 @@
 <p>This is a second result in the same test. Up to four recipes split the money and play together.</p>
 <div class="fields"><div><label for="setup-count">Recipes</label><select id="setup-count">{% for n in (1, 2, 3, 4) %}<option>{{ n }}</option>{% endfor %}</select></div>
 <div><label for="fair-cap">Spending limit per game ($)</label><input id="fair-cap" name="cap" inputmode="decimal" autocomplete="off" aria-describedby="fair-cap-help"><small id="fair-cap-help">Leave it empty for no limit.</small></div></div>
-{% for key in ('settle', 'goal_3', 'lower_settle', 'timer_3') %}<fieldset class="slot" data-share="{{ loop.index }}"{% if loop.index > 1 %} hidden disabled{% endif %}><legend>Slot {{ loop.index }}</legend><div class="fields">
+{% for key in suggested %}<fieldset class="slot" data-share="{{ loop.index }}"{% if loop.index > 1 %} hidden disabled{% endif %}><legend>Slot {{ loop.index }}</legend><div class="fields">
 <div class="wide"><label for="share-key{{ loop.index }}">Recipe</label>{{ bits.recipes(recipes, key, 'share-key' ~ loop.index) }}</div>
 <div><label for="share-cash{{ loop.index }}">Its money ($)</label><input id="share-cash{{ loop.index }}" name="cash" inputmode="decimal" autocomplete="off" value="{{ '100.00' if loop.first else '25.00' }}"></div>
 <div><label for="share-size{{ loop.index }}">Contracts per buy</label><input id="share-size{{ loop.index }}" name="size" inputmode="numeric" autocomplete="off" value="5"></div></div></fieldset>{% endfor %}</details>

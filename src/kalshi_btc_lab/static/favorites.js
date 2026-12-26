@@ -111,7 +111,7 @@
       for (const r of kept) put(list, "li", r.name + " · forward " + gain(r.net) + " over " + games(r.settled) +
         " · history " + gain(past.get(r.key).net) + " over " + games(past.get(r.key).settled));
     }
-    put(box, "small", "All 20 wallets bet on the same games, so a run of good combinations is one piece of evidence, not many.");
+    put(box, "small", "All 12 wallets bet on the same games, so a run of good combinations is one piece of evidence, not many.");
   }
 
   // --- The sortable comparison ---
@@ -163,7 +163,7 @@
   }
   function comparison(out) {
     const mode = chosen.mode, list = rows(mode);
-    const box = card(out, "How do the 20 combinations compare? " + NAMES[mode]);
+    const box = card(out, "How do the 12 combinations compare? " + NAMES[mode]);
     if (!list.length) return void put(box, "p", "No figures yet. " + (mode === "forward" ? "The first ones follow the first full game after setup." : "The replay fills this in as it works through the recorded games."));
     matrix(box, list);
     put(box, "p", "Select a heading to sort. Select it again to reverse. Select a combination to see its games. A dash means there is nothing to measure yet.");

@@ -10,6 +10,7 @@ from .analysts.routes import register as register_analysts
 from .favorites.api import register as register_favorites
 from .feed_quality import read_report
 from .lab_plan import ALL as LAB_RECIPES, RUN_ID, read, request_test
+from .value.recipes import KEYS as VALUE
 
 
 def owner_token(config) -> bool:
@@ -93,6 +94,17 @@ def register(app, config, first="quiet/results.json") -> None:
 
     # Two separate paper experiments. Published aggregates only, behind the same sign-in check.
     register_favorites(app, config)
+
+    @app.get("/api/practice/value")
+    @app.get("/api/practice/value/<key>")
+    def value_results(key=None) -> Response:
+        if key is not None and key != "now" and key not in VALUE:
+            return jsonify(error="Unknown practice recipe."), 404
+        name = "results.json" if key is None else "now.json" if key == "now" else f"recipes/{key}.json"
+        try:
+            return Response((config.data_dir / "value" / name).read_bytes(), mimetype="application/json")
+        except OSError:
+            return jsonify(error="Waiting for the first results."), 503
 
     # Owner-only switches and saved commentary. The dashboard never calls a provider.
     register_analysts(app, config)

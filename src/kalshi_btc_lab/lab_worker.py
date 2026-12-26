@@ -102,14 +102,8 @@ class Session:
         for key in self.dirty:
             atomic(self.path / (key + ".json"), self.events[key])
         self.dirty.clear()
-        board = scores(self.events, self.plan, through)
-        by_rule = {}
-        groups = {}
-        for a in self.accounts:
-            if a.desk is None:
-                groups[a.key] = by_rule.setdefault(a.family, a.key)
-        atomic(self.output, dict(board, plan=self.plan, finished=finished, actual_end=utc_iso(end),
-                                 updated=utc_iso(now), groups=groups, catalog=catalog()))
+        atomic(self.output, dict(scores(self.events, self.plan, through), plan=self.plan, finished=finished,
+                                 actual_end=utc_iso(end), updated=utc_iso(now), catalog=catalog()))
         self.through, self.finish, self.updated = through, finished, utc_iso(now)
 
     def step(self, markets, root, now):

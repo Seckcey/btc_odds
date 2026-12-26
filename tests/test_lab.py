@@ -24,15 +24,14 @@ from test_quiet_trials import OPEN, MARKET, send, warm
 
 T = MARKET["ticker"]
 END = OPEN + timedelta(minutes=15)
-PLAN = dict(budget="80", size=5, cap="7", days=7, baseline="settle", challenger="lower_settle",
-            slots=[dict(key=k, cash="40", size=5) for k in ("settle", "goal_3")])
+PLAN = dict(budget="80", size=5, cap="7", days=7, baseline="settle", challenger="no_stop",
+            slots=[dict(key=k, cash="40", size=5) for k in ("settle", "no_stop")])
 
 
 @pytest.mark.parametrize("change", [dict(budget="79.99"), dict(size=True), dict(size=0), dict(days=2),
     dict(budget="NaN"), dict(cap="-3"), dict(slots=[]), dict(slots=PLAN["slots"] * 3),
-    dict(slots=[dict(key="half", cash="1", size=1)]), dict(baseline="slow"), dict(foo=1),
-    dict(slots=[dict(key="hold", cash="0.001", size=1)]), dict(baseline="lower_settle"),
-    dict(baseline="original",challenger="hundred"), dict(baseline="exec_check",challenger="size_25")])
+    dict(slots=[dict(key="lower_settle", cash="1", size=1)]), dict(baseline="lower_settle"), dict(foo=1),
+    dict(slots=[dict(key="hold", cash="0.001", size=1)]), dict(baseline="no_stop")])
 def test_validate(change):
     with pytest.raises(ValueError):
         settings({**PLAN, **change})
@@ -95,7 +94,7 @@ def lab(tmp_path):
 
 def test_budget_limit_entry_exit_and_restart(lab):
     s, a, r = lab
-    assert len(a) == 39
+    assert list(a) == ["hold", "later_hold", "settle", "no_stop", "slot1", "slot2"]
     assert len({x.id for x in a.values()}) == len(a)
     assert sum(x.recipe.start for x in a.values() if x.desk) == 80
     assert all(x.recipe.start == 80 and x.recipe.entry.contracts == 5 for x in a.values() if not x.desk)
@@ -114,8 +113,8 @@ def test_budget_limit_entry_exit_and_restart(lab):
     assert a["slot1"].broker.available_cash_usd < 40
     send(r, 183, bid=".97", ask=".971")
     send(r, 183.25, bid=".97", ask=".971")
-    assert a["goal_3"].event(T)["state"] == "closed"
-    assert D(a["goal_3"].event(T)["net"]) > 0
+    assert a["no_stop"].event(T)["state"] == "closed"
+    assert D(a["no_stop"].event(T)["net"]) > 0
     assert a["slot1"].event(T)["state"] == "held"
     assert a["slot1"]._checked(OPEN, ("no", D(".92"))) is False
     assert a["slot1"].block == "opposite"
@@ -282,7 +281,6 @@ def test_pending_settlement_and_early_finish_publish_once(lab):
         assert board["rounds"] == 1 and board["scores"]["slot1"]["all"]["trades"] == 1
         assert board["scores"]["slot1"]["all"]["missing"] == 1  # missing last minutes of tape
         assert board["scores"]["slot2"]["all"]["states"]["cap"] == 1
-        assert board["groups"]["size_5"] == board["groups"]["size_100"]
         assert a["slot1"].broker.cash_balance_usd > 40
         s.step(db, s.home, END + timedelta(seconds=60))
         assert read(s.output) == board
@@ -295,7 +293,7 @@ def test_old_views_use_market_close_and_never_charge_fees_twice(tmp_path):
         db.execute("CREATE TABLE markets(ticker,close_time)")
         for t, offset in [(T, 0), ("past", -7), ("future", 1)]:
             db.execute("INSERT INTO markets VALUES(?,?)", (t, utc_iso(END+timedelta(days=offset))))
-        for path in ["quiet/practice", "trials/trials", "trials/execution_v2"]:
+        for path in ["quiet/practice", "trials/trials"]:
             f = tmp_path / (path + ".sqlite3")
             f.parent.mkdir(exist_ok=True)
             with closing(sqlite3.connect(f)) as ledger:
@@ -309,9 +307,9 @@ def test_old_views_use_market_close_and_never_charge_fees_twice(tmp_path):
                                    (RECIPES[-1].experiment_id,T,"0","0","closed",utc_iso(END),"unobserved_entry"))
                 ledger.commit()
         result = old_totals(tmp_path,db,END)
-        assert len(result["rows"]) == 37
+        assert list(result["rows"]) == ["hold", "later_hold", "settle", "no_stop"]
         assert result["rows"][key.key]["168"] == {"net":"0.1","count":1,"known":True}
-        assert not result["rows"]["hundred"]["24"]["known"]
+        assert not result["rows"]["later_hold"]["24"]["known"]
 
 
 def test_fee_wait_windows_share_same_denominator(monkeypatch,tmp_path):
@@ -397,15 +395,16 @@ def test_no_result_never_becomes_a_loss_or_locks_lab(lab, lost_market):
 def test_busy_is_not_a_false_signal_and_goal_survives(lab):
     from kalshi_btc_lab.quiet_worker import rotate_accounts
     s,a,r=lab
-    a["slot2"].screen = a["later"].screen
-    warm(r,bid=".957",ask=".958")
-    send(r,181.25,bid=".957",ask=".958")
+    a["slot2"].screen = a["later_hold"].screen
+    warm(r,bid=".957",ask=".958",multiplier="5")  # A fee this high leaves no room for a 3% goal.
+    send(r,181.25,bid=".957",ask=".958",multiplier="5")
     assert a["slot1"].event(T)["state"] == "pending"
     assert a["slot2"].event(T)["state"] == "skip"
     rotate_accounts(s.accounts,END,None)
-    assert a["goal_7"].event(T)["state"] == "goal"
-    info = next(r for r in catalog() if r["key"]=="hold")
-    assert info["entry_room"] and info["entry_goal"] == 3 and info["goal"] is info["loss"] is info["minutes"] is None
+    assert a["no_stop"].event(T)["state"] == "goal"
+    info = {r["key"]: (r["hold"],r["minute"],r["entry_goal"],r["goal"],r["minutes"],r["low"],r["high"]) for r in catalog()}
+    assert info == dict(hold=(True,3,3,None,None,90.5,95.8), later_hold=(True,8,3,None,None,90.5,95.8),
+                        settle=(True,3,None,None,None,90.5,95.8), no_stop=(False,3,None,3,5,90.5,95.8))
 
 
 def test_restart_timestamp_does_not_predate_buys(lab):
@@ -443,7 +442,7 @@ def test_frozen_simulation_covers_local_dependencies():
 @pytest.mark.parametrize("cash,cap,reason", [("1","7","cash"), ("40","2","cap")])
 def test_busy_slot_still_checks_budget(tmp_path, cash, cap, reason):
     (tmp_path / "report").mkdir()
-    slots = [dict(key="settle", cash="40", size=1), dict(key="goal_3", cash=cash, size=5)]
+    slots = [dict(key="settle", cash="40", size=1), dict(key="no_stop", cash=cash, size=5)]
     plan = freeze(dict(PLAN, slots=slots, cap=cap), OPEN-timedelta(seconds=30))
     with closing(Session(tmp_path, plan, OPEN)) as s:
         r = TrialRound(MARKET, s.accounts, started_at=OPEN)
@@ -456,11 +455,11 @@ def test_busy_slot_still_checks_budget(tmp_path, cash, cap, reason):
 
 def test_busy_requires_reachable_target(tmp_path):
     (tmp_path / "report").mkdir()
-    plan = freeze(dict(PLAN,slots=[dict(key=k,cash="40",size=5) for k in ("settle","goal_7")]),OPEN-timedelta(seconds=30))
+    plan = freeze(dict(PLAN,slots=[dict(key=k,cash="40",size=5) for k in ("settle","no_stop")]),OPEN-timedelta(seconds=30))
     with closing(Session(tmp_path,plan,OPEN)) as s:
         r=TrialRound(MARKET,s.accounts,started_at=OPEN)
-        warm(r,bid=".957",ask=".958")
-        send(r,181.25,bid=".957",ask=".958")
+        warm(r,bid=".957",ask=".958",multiplier="5")
+        send(r,181.25,bid=".957",ask=".958",multiplier="5")
         assert not r.failed
         assert s.accounts[-2].event(T)["state"] == "pending"
         assert s.accounts[-1].event(T)["state"] == "goal"
@@ -472,7 +471,7 @@ def test_original_zero_requires_actual_observations(tmp_path):
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE markets(ticker,close_time)")
         db.execute("INSERT INTO markets VALUES(?,?)",(T,utc_iso(END)))
-        for filename in ["quiet/practice","trials/trials","trials/execution_v2"]:
+        for filename in ["quiet/practice","trials/trials"]:
             with closing(OperationalStore(tmp_path/(filename+".sqlite3"))) as ledger:
                 if filename=="quiet/practice":
                     ledger.get_or_init_cohort_forward_start(key.experiment_id,key.digest,utc_iso(END-timedelta(hours=6)))

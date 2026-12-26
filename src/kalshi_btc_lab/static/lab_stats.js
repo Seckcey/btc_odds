@@ -20,24 +20,16 @@ const PracticeResults = (() => {
     busy:"Another slot was placing an order", opposite:"The other direction had already been bought",
     cap:"The order with fees and rounding allowance would exceed the round limit", goal:"The target was out of reach", miss:"Order sent but nothing filled",
     pending:"Order awaiting a fill", held:"Bought, awaiting sale or settlement", closed:"Trade finished", unknown:"Missing price at order arrival"};
-  function label(r) {
-    if (r.group === "size") return "Size test · originally " + r.key.split("_")[1];
-    if (/^exec_\d+$/.test(r.key)) return "Recheck · originally " + r.key.split("_")[1];
-    if (r.key === "hundred") return "Original · smaller account test";
-    if (r.key === "exec_fast") return "Immediate · timing test";
-    return r.name;
-  }
+  const label = r => r ? r.name : "Removed recipe";
   function rule(r, size) {
+    if (!r) return "This recipe is no longer part of the app.";
     const exit = r.hold ? "Wait for settlement." :
-      "Try to sell " + [r.goal && "at a " + r.goal + "% profit", r.loss && "at a " + r.loss + "% loss",
-        r.minutes && "after " + r.minutes + " min or with 15 seconds left"].filter(Boolean).join(" or ") +
-        (r.minutes ? "." : ". Otherwise wait for settlement.");
+      "Try to sell at a " + r.goal + "% profit, after " + r.minutes + " min or with 15 seconds left.";
     return "During minutes " + r.minute + "–14, try to buy " + size + " at " + r.low + "–" + r.high +
       "¢ if prices are calm and the full-size signal passes. " +
-      (r.entry_room ? "Require room for " + (r.entry_goal ?? 3) + "% at entry, even though this recipe waits. " : "") + exit;
+      (r.entry_goal ? "Require room for " + r.entry_goal + "% at entry, even though this recipe waits. " : "") + exit;
   }
-  function rowStatus(stat, mode, r, prior, finished) {
-    if (!r.desk) return "Stress test";
+  function rowStatus(stat, mode, prior, finished) {
     if (mode === "preview") return "Preview";
     const day = mode === "day" || mode === "cool" || (finished && stat.rounds < 672);
     const needed = day ? 96 : 672;
@@ -54,40 +46,30 @@ const PracticeResults = (() => {
        preview:b.rounds < 24 ? "Whole test · preview" : "Final 6 hours · preview", cool:"Final day vs prior day"} :
       {week:"Best this week · 7 days", day:"Hot · last 24 hours", preview:"Last 6 hours · preview", cool:"Cooling off · day vs prior day"};
     for (const [key, title] of Object.entries(windows)) el("sort").querySelector('[value="'+key+'"]').textContent = title;
-    const mode = el("sort").value, group = el("group").value, filter = el("filter").value;
+    const mode = el("sort").value, filter = el("filter").value;
     const period = mode === "cool" ? "day" : ["day","week","preview"].includes(mode) ? mode : "all";
-    const rules = new Set();
-    const rows = b.catalog.filter(r => !group || r.group === group).map(r => {
+    const rows = b.catalog.map(r => {
       const s = b.scores[r.key][period], prior = b.scores[r.key].prior;
-      const status = rowStatus(s, mode, r, prior, b.finished);
+      const status = rowStatus(s, mode, prior, b.finished);
       const f = +s.cost ? 100 * s.fees / s.cost : null;
       const change = s.rounds === 96 && prior.rounds === 96 ? s.net - prior.net : null;
       const value = {drop:s.trades ? -s.drop : null, fees:f === null ? null : -f, trades:s.trades,
         robust:s.minus_three, cool:change === null ? null : -change, name:0};
       return {r,s,f,status,change,score:Object.hasOwn(value,mode) ? value[mode] : s.trades || s.known ? s.net / b.plan.budget : null};
-    }).filter(({r,status,s}) => {
-      if (filter === "one") {
-        const groupKey = b.groups[r.key];
-        if (rules.has(groupKey)) return false;
-        rules.add(groupKey);
-      }
-      return !filter || filter === "one" || (filter === "cash" && s.states.cash) ||
-        (filter === "ready" && status === "Comparable") || (filter === "early" && status !== "Comparable");
-    });
+    }).filter(({status,s}) => !filter || (filter === "cash" && s.states.cash) ||
+      (filter === "ready" && status === "Comparable") || (filter === "early" && status !== "Comparable"));
     const score = x => x.score == null ? -Infinity : +x.score;
-    const tier = x => mode === "drop" && !x.s.trades ? 3 : x.status === "Comparable" ? 0 : x.r.desk ? 1 : 2;
+    const tier = x => mode === "drop" && !x.s.trades ? 2 : x.status === "Comparable" ? 0 : 1;
     rows.sort((x,y) => (mode === "name" ? 0 : tier(x)-tier(y) || score(y)-score(x) || x.s.drop-y.s.drop) || label(x.r).localeCompare(label(y.r)));
     el("explain").textContent = rows.length + " shown · " + rows.filter(x => !tier(x)).length + " comparable. " +
       (windows[period] || "Whole test") + " through " + stamp(b.through) +
       ". Same starting cash and order size. Open a name for the reason behind each trade. Early results are descriptive.";
     const heads = ["Recipe", "After fees", "Trades", "Biggest drop", "Without best 3", "1¢ worse", "Fees / $100 spent",
       ...(mode === "cool" ? ["Change vs prior day"] : []), "Evidence"];
-    const names = new Map(b.catalog.map(r => [r.key, label(r)]));
     el("table").innerHTML = rows.length ? "<table><thead><tr>" + heads.map(h => '<th scope="col">'+h+'</th>').join("") +
       "</tr></thead><tbody>" + rows.map(({r,s,f,status,change}) => {
-        const twin = b.groups[r.key] !== r.key ? '<small>Same rules as ' + esc(names.get(b.groups[r.key])) + '</small>' : "";
         const extra = (s.states.cash || 0) + " cash skips · " + s.pending + " open";
-        return '<tr><th scope="row"><button type="button" data-key="'+esc(r.key)+'">'+esc(label(r))+'</button>'+twin+'</th>' +
+        return '<tr><th scope="row"><button type="button" data-key="'+esc(r.key)+'">'+esc(label(r))+'</button></th>' +
           [s.trades || s.known ? gain(s.net) : "—", s.trades + "<small>" + s.wins + " wins</small>", s.trades ? dollars(s.drop) : "—",
            gain(s.minus_three), s.trades ? gain(s.penny) : "—", dollars(f), ...(mode === "cool" ? [gain(change)] : []),
            status + "<small>" + s.known + "/" + s.rounds + " known · " + extra + "</small>"]
@@ -104,7 +86,6 @@ const PracticeResults = (() => {
       b.actual_end === p.start ? "Cancelled · no verdict" :
       p.days === 1 ? "One-day test · rankings only, no verdict" :
       early ? (b.finished ? "Ended early · no verdict" : "Ending early · no verdict") :
-      b.groups[p.baseline] === b.groups[p.challenger] ? "Same normalized rules" :
       !enough ? (b.finished ? "Insufficient evidence" : "Too early or incomplete") : +c.delta > 0 ? "Challenger ahead" : +c.delta < 0 ? "Current recipe ahead" : "Tied";
     el("summary").innerHTML = metric("Each solo copy", dollars(p.budget), p.size + " contracts per buy") +
       metric("Shared result", b.rounds ? gain(result) : "—", slots.length+" slots · finished trades only") +

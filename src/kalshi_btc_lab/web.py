@@ -215,24 +215,9 @@ DASHBOARD_HTML = (
     <span class="pill-state info" id="quiet-status" role="status">Checking prices…</span>
   </div>
   <p>Each recipe follows the same Bitcoin rounds with its own pretend money. Nothing here can place a real order.</p>
-  <p class="lab-callout"><a href="#lab">Try the same budget on all 37 recipes →</a> Compare the last day or week, try four slots together and check for overlapping bets.</p>
+  <p class="lab-callout"><a href="#lab">Give every recipe the same budget →</a> Compare the last day or week, try four slots together and check for overlapping bets.</p>
   <p><a href="#maker-test">Compare buying now with waiting up to 10 seconds to save on fees</a></p>
   <div class="recipe-panel">
-    <label for="quiet-group">What do you want to compare?</label>
-    <select id="quiet-group" autocomplete="off">
-      <option value="combined" selected>Show all 37 accounts</option>
-      <option value="first">First five accounts, including $100</option>
-      <option value="execution">Would these orders fill in time?</option>
-      <optgroup label="New tests">
-        <option value="size">How long can $100 last?</option>
-        <option value="goals">Profit goals · 1% to 7%</option>
-        <option value="time">When to sell without a profit goal</option>
-        <option value="loss">How much to risk on a trade</option>
-        <option value="lower">Lower buy prices · up to 10%</option>
-        <option value="fills">Slower orders and fewer buyers</option>
-        <option value="all">All 25 new tests</option>
-      </optgroup>
-    </select>
     <label for="quiet-sort">Sort results</label>
     <select id="quiet-sort">
       <option value="original">Original order</option>
@@ -245,7 +230,7 @@ DASHBOARD_HTML = (
       <option value="trades">Most finished trades</option>
       <option value="name">Recipe name</option>
     </select>
-    <p id="quiet-guide"></p>
+    <p>These accounts started at different times. Compare the days traded alongside the profit.</p>
     <p class="muted" id="quiet-sort-note"></p>
   </div>
   <div id="quiet-health" class="muted"></div>

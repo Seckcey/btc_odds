@@ -1,6 +1,7 @@
 """The whole Paper app on made-up prices, for trying it out and for browser checks. Loopback, no network, no real account.
 
-The recorder is a stand-in. Recipe tests and the website are the real programs, so a test started here really plays.
+The recorder is a stand-in. Recipe tests, the cheap leaders and the website are the real programs, so a test started here
+really plays.
 Run with an empty folder to work in: python tests/site_demo.py FOLDER [PORT]
 """
 from contextlib import closing
@@ -12,27 +13,29 @@ import os
 from pathlib import Path
 from random import Random
 import secrets
+import shutil
 import sys
 import threading
 import time
 
 from kalshi_btc_lab.auth import hash_password
 from kalshi_btc_lab.config import LabConfig
-from kalshi_btc_lab.lab_plan import PERIOD, atomic, boundary, read
-from kalshi_btc_lab.recipe_tests import compare, plan as rules, worker as recipe_worker
+from kalshi_btc_lab.lab_plan import ALL, PERIOD, atomic, boundary, read
+from kalshi_btc_lab.recipe_tests import plan as rules, worker as recipe_worker
 from kalshi_btc_lab.recipe_tests.engine import Game
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
+from kalshi_btc_lab.value import worker as value_worker
 
 from site_recorder import Bitcoin, Recorder
 import site_samples
 
 USER, PASSWORD = "tester", "sample-only-password"
-# Three tests with a past. IDs are fixed so checks can find them.
-DONE, SOLO, PAIR = "d0" * 12, "50" * 12, "2a" * 12
+# Four tests with a past. IDs are fixed so checks can find them. The last one is from before the recipes changed.
+DONE, SOLO, PAIR, OLD = "d0" * 12, "50" * 12, "2a" * 12, "0d" * 12
 SETUPS = {
-    DONE: (74, dict(slots=[dict(key="lower_settle", cash="100", size=5)], cap="6", days=1)),
+    DONE: (74, dict(slots=[dict(key="no_stop", cash="100", size=5)], cap="6", days=1)),
     SOLO: (22, dict(slots=[dict(key="settle", cash="100", size=5)], cap="6", days=7)),
-    PAIR: (14, dict(slots=[dict(key="goal_3", cash="60", size=5), dict(key="lower_7", cash="40", size=4)], cap="9", days=7)),
+    PAIR: (14, dict(slots=[dict(key="no_stop", cash="60", size=5), dict(key="hold", cash="40", size=4)], cap="9", days=7)),
 }
 
 
@@ -73,39 +76,41 @@ def past(data, now, setups=SETUPS):
     return recorder
 
 
+def older(data):
+    """Turn a copy of the finished test into one with a recipe that is gone."""
+    home = data / "recipe-tests"
+    shutil.copytree(home / "report" / DONE, home / "report" / OLD)
+    shutil.copy(home / "inbox" / f"{DONE}.json", home / "inbox" / f"{OLD}.json")
+    for path in (home / "inbox" / f"{OLD}.json", *(home / "report" / OLD).glob("*.json")):
+        path.write_text(path.read_text().replace(DONE, OLD).replace(rules.RULES, "0" * 64).replace('"no_stop"', '"lower_settle"'))
+
+
 def totals(now):
     """Invented comparison totals in the shape the real worker publishes."""
-    lists = []
-    for (kind, money), keys in compare.groups().items():
-        windows = {}
-        for name, games, counted in (("day", 96, 41), ("week", 672, 388), ("all", 1310, 702)):
-            rows = []
-            for key in keys:
-                dice = Random(f"{key}{name}{money}")
-                trades = dice.randint(6, 30) * max(1, counted // 60)
-                nets = [D(dice.choice([4, 5, 5, 6, 3, -11, -38])) * (1 if money == 2000 else D(".06")) for _ in range(trades)]
-                rows.append(dict(key=key, net=str(sum(nets)), trades=trades, wins=sum(n > 0 for n in nets), worst=str(min(nets))))
-            rows.sort(key=lambda r: -D(r["net"]))
-            windows[name] = dict(start=utc_iso(now - games * PERIOD), games=games, counted=counted, missing=games - counted, rows=rows)
-        lists.append(dict(kind=kind, money=money, windows=windows))
-    recent = [dict(ticker=Bitcoin(boundary(now) - i * 9 * PERIOD).ticker, side="yes" if i % 2 else "no", at=utc_iso(now - i * 9 * PERIOD), end=utc_iso(boundary(now) - i * 9 * PERIOD),
-                   cost="93.4100", received="100.0000" if i % 5 else "0.0000", fees=".41", net="6.5900" if i % 5 else "-93.4100", reason="market_settlement") for i in range(3, 15)]
-    return dict(at=utc_iso(now), through=utc_iso(boundary(now)), bar=dict(day=10, week=50, all=50), lists=lists,
-                original=dict(net="-41.2200", trades=212, wins=188, last=recent[0]["at"], recent=recent))
+    windows = {}
+    for name, games, counted in (("day", 96, 41), ("week", 672, 388), ("all", 1310, 702)):
+        rows = []
+        for key in ALL:
+            dice = Random(f"{key}{name}")
+            nets = [D(dice.choice([4, 5, 5, 6, 3, -11, -38])) for _ in range(dice.randint(6, 30) * max(1, counted // 60))]
+            rows.append(dict(key=key, net=str(sum(nets)), trades=len(nets), wins=sum(n > 0 for n in nets), worst=str(min(nets))))
+        rows.sort(key=lambda r: -D(r["net"]))
+        windows[name] = dict(start=utc_iso(now - games * PERIOD), games=games, counted=counted, missing=[], rows=rows)
+    return dict(at=utc_iso(now), through=utc_iso(boundary(now)), bar=dict(day=10, week=50, all=50), windows=windows)
 
 
 def briefing(now):
     arm = lambda net, trades: dict(observed=402, net=net, trades=trades, fees="2.1100", drawdown="3.9000", equity="104", actions=[])
     arms = {"100": arm("4.1200", 121), "benchmark": arm("2.9600", 164), "stress": arm("-.8400", 97)}
-    old = dict(id=1, start=utc_iso(now - timedelta(days=21)), plan=dict(slots=[["timer_3", 5], ["goal_3", 5]], cap=7, allocation=100), verdict="Rejected · no demonstrated advantage",
+    old = dict(id=1, start=utc_iso(now - timedelta(days=30)), plan=dict(slots=[["no_stop", 7], ["hold", 3]], cap=7, allocation=100), verdict="Rejected · no demonstrated advantage",
                clean=1251, rounds=1344, target=1344, delta="-6.1000", excluded={}, arms=dict(arms, **{"100": arm("-3.8000", 610)}))
     return dict(
         at=utc_iso(now), computed_at=utc_iso(now - timedelta(minutes=4)), period=utc_iso(boundary(now)), state="Waiting for the next game",
         quality=dict(awaiting_readers=False, count=96, clean=82, shared=9, delayed=4, reasons={"quiet pause ≥5s": 9}),
-        research=dict(id=2, version="a" * 12, start=utc_iso(now - timedelta(days=8)), frozen=utc_iso(now - timedelta(days=5)), forward=utc_iso(now - timedelta(days=5)),
-                      phase="forward", count=431, target=1344, backlog=0, day=[96, 88], daily_net="0.3", trials=2100, families=25, folds=[], baseline=[],
-                      usable=590, processed=623, excluded={}, late=1, diagnosed=3, peak={}, completed=[old], names={}, rationale="Best result after costs",
-                      plan=dict(slots=[["lower_settle", 7], ["settle", 5]], cap=9, allocation=100),
+        research=dict(id=3, version="a" * 12, start=utc_iso(now - timedelta(days=8)), frozen=utc_iso(now - timedelta(days=5)), forward=utc_iso(now - timedelta(days=5)),
+                      phase="forward", count=431, target=1344, backlog=0, day=[96, 88], daily_net="0.3", trials=104, families=4, folds=[], baseline=[],
+                      usable=590, processed=623, excluded={}, late=1, diagnosed=3, peak={}, completed=[old], interrupted=[dict(id=2, start=utc_iso(now - timedelta(days=14)))], names={}, rationale="Best result after costs",
+                      plan=dict(slots=[["later_hold", 7], ["settle", 3]], cap=9, allocation=100),
                       holdout_results=dict(clean=44, rounds=48, delta="1.2000", arms=arms, verdict="Historical check only"),
                       forward_results=dict(verdict="Provisional · collecting new rounds", clean=402, rounds=431, target=1344, delta="1.1600", min_untied=10, arms=arms, day_sd=.4, regimes={})))
 
@@ -156,6 +161,11 @@ def play(data):
     recipe_worker.run(data / "recipe-tests", data)
 
 
+def lead(data):
+    """The cheap leaders go on from their invented wallets. They want hours of Bitcoin prices, so those games get some too."""
+    value_worker.run(data / "value-home", data)
+
+
 def prepare(base):
     started = time.monotonic()
     data = base / "data"
@@ -166,11 +176,15 @@ def prepare(base):
         raise SystemExit("The sample analysts did not start")
     now = utc_now()
     site_samples.legacy(data, now)
-    past(data, now)
+    recorder = past(data, now)
+    older(data)
+    for back in range(20, 0, -1):
+        recorder.index(Bitcoin(boundary(now) - back * PERIOD), range(900))
     atomic(data / "recipe-tests/report/compare.json", totals(now))
     atomic(data / "discovery/brief.json", briefing(now))
     fork.Process(target=record, args=(data,), daemon=True).start()
     fork.Process(target=play, args=(data,), daemon=True).start()
+    fork.Process(target=lead, args=(data,), daemon=True).start()
     print(f"Samples ready in {time.monotonic() - started:.0f} seconds", flush=True)
     return data
 

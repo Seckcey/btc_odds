@@ -12,11 +12,10 @@ import secrets
 import tempfile
 
 from .quiet import RECIPES
-from .quiet_trials import EXECUTION_TRIALS, TRIALS
+from .quiet_trials import TRIALS
 from .time_utils import parse_utc, utc_iso, utc_now
 
-ALL = {r.key: r for r in (*RECIPES, *TRIALS, *EXECUTION_TRIALS)}
-STRESS = {"half", "slow"}
+ALL = {r.key: r for r in (*RECIPES, *TRIALS)}
 
 
 # Freeze the simulator as well as the source recipes. A restart must never
@@ -61,17 +60,9 @@ def size(value):
 
 
 def recipe(key):
-    if not isinstance(key, str) or key not in ALL or key in STRESS:
+    if not isinstance(key, str) or key not in ALL:
         raise ValueError("Choose an available desk recipe.")
     return key
-
-
-def family(r):
-    """Which controls remain different once we standardize purchase size and timing?"""
-    spec = r.entry
-    return (spec.min_seconds_elapsed, spec.min_ask, spec.max_ask, r.hold, spec.target_roi,
-            spec.loss_stop_net_roi, spec.max_hold_seconds, spec.close_buffer_seconds,
-            r in RECIPES, r.key if r.key in STRESS else None)
 
 
 def settings(data):
@@ -82,8 +73,8 @@ def settings(data):
     if type(data["days"]) is not int or data["days"] not in (1, 7, 14, 30):
         raise ValueError("Choose a test length.")
     baseline, challenger = recipe(data["baseline"]), recipe(data["challenger"])
-    if family(ALL[baseline]) == family(ALL[challenger]):
-        raise ValueError("These recipes use the same rules at equal size. Pick a different challenger.")
+    if baseline == challenger:
+        raise ValueError("Pick two different recipes.")
     if not isinstance(data["slots"], list) or not 1 <= len(data["slots"]) <= 4:
         raise ValueError("Choose one to four practice slots.")
     slots = []
@@ -99,17 +90,13 @@ def settings(data):
 
 def catalog():
     items = []
-    seen = {}
     for r in ALL.values():
         spec = r.entry
-        items.append(dict(key=r.key, name=r.name, version=r.digest, group=getattr(r, "group", "first"),
-                          family=seen.setdefault(family(r), r.key),
-                          desk=r.key not in STRESS, hold=r.hold, minute=int(spec.min_seconds_elapsed // 60),
-                          entry_goal=float(spec.target_roi * 100) if r.hold and spec.target_roi is not None else None,
-                          entry_room=r.hold and spec.target_roi is not None,
-                          goal=None if r.hold or spec.target_roi is None else int(spec.target_roi * 100),
-                          loss=None if r.hold or spec.loss_stop_net_roi is None else int(-spec.loss_stop_net_roi * 100),
-                          minutes=spec.max_hold_seconds // 60 if spec.close_buffer_seconds and not r.hold else None,
+        goal = None if spec.target_roi is None else int(spec.target_roi * 100)
+        items.append(dict(key=r.key, name=r.name, version=r.digest, hold=r.hold,
+                          minute=int(spec.min_seconds_elapsed // 60),
+                          entry_goal=goal if r.hold else None, goal=None if r.hold else goal,
+                          minutes=None if r.hold else spec.max_hold_seconds // 60,
                           low=round(100 * spec.min_ask, 2), high=round(100 * spec.max_ask, 2)))
     return items
 

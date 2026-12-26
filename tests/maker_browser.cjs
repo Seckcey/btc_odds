@@ -14,18 +14,15 @@ function fixture(phase = "settled", nowMs = Date.now()) {
   const now = new Date(nowMs).toISOString();
   if (phase === "offline") return {mode: "practice", state: "offline", as_of: null, rows: []};
   const rows = [
-    {key: "settle", name: "Hold to the result", quantity: 7, signals: 3, compared: 2, pending: 1, excluded: 0,
+    {key: "settle", name: "Wait for the result", quantity: 7, signals: 4, compared: 2, pending: 1, excluded: 1,
       now: {net: "0.50", fees: "0.14", filled: 2, partial: 0, wins: 1},
-      wait: {net: "0.70", fees: "0.00", filled: 1, partial: 1, wins: 1}, missed_wins: 0, avoided_losses: 1, delta: "0.20"},
-    {key: "lower_settle", name: "Lower-price hold to the result", quantity: 3, signals: 3, compared: 2, pending: 0, excluded: 1,
-      now: {net: "-0.50", fees: "0.05", filled: 2, partial: 0, wins: 1},
-      wait: {net: "0.00", fees: "0.00", filled: 1, partial: 0, wins: 1}, missed_wins: 1, avoided_losses: 0, delta: "0.50"},
+      wait: {net: "0.70", fees: "0.00", filled: 1, partial: 1, wins: 1}, missed_wins: 1, avoided_losses: 1, delta: "0.20"},
   ];
   for (const row of rows) row.latest = {
-    ticker: "KXBTC15M-SYNTHETIC-15", side: row.key === "settle" ? "yes" : "no", at: now, state: "settled",
+    ticker: "KXBTC15M-SYNTHETIC-15", side: "yes", at: now, state: "settled",
     now: {qty: String(row.quantity), fee: row.now.fees, net: row.now.net},
-    wait: {qty: row.key === "settle" ? "2" : "3", fee: "0.00", net: row.wait.net},
-    reason: row.key === "settle" ? "Synthetic partial fill: 2 of 7 contracts." : "Synthetic finished observation.",
+    wait: {qty: "2", fee: "0.00", net: row.wait.net},
+    reason: "Synthetic partial fill: 2 of 7 contracts.",
   };
   if (phase === "waiting" || phase === "pending") {
     for (const row of rows) {
@@ -46,7 +43,7 @@ function fixture(phase = "settled", nowMs = Date.now()) {
     totals.delta = (Number(totals.delta) + Number(row.delta)).toFixed(2);
   }
   totals.rounds = totals.compared ? 2 : 0;
-  totals.mean = totals.compared ? "0.175" : null;
+  totals.mean = totals.compared ? "0.10" : null;
   totals.exclusions = totals.excluded ? {"Missing price data": 1} : {};
   if (phase === "watching" || phase === "excluded") {
     rows[0].latest.state = phase;
@@ -96,12 +93,12 @@ function fixture(phase = "settled", nowMs = Date.now()) {
     check("Offline startup has no fake zeroes or stale warning", await text("#maker-delta") === "Unknown" && await text("#maker-fees") === "Unknown");
     await update("waiting", "#maker-status", "Waiting for eligible signals");
     check("Zero comparisons do not imply a profit tie", await text("#maker-delta") === "Waiting" && await text("#maker-fees") === "Waiting");
-    check("Two independent recipes rendered", await page.locator("[data-maker-recipe]").count() === 2);
+    check("One recipe rendered", await page.locator("[data-maker-recipe]").count() === 1);
     const details = page.locator('[data-maker-recipe="settle"] details');
     await details.locator("summary").click();
     await page.locator("#maker-method summary").click();
     const method = await text("#maker-method");
-    for (const phrase of ["one signal per recipe per round", "original maximum price", "best bid", "250 milliseconds", "10 seconds from the signal", "final minute", "partial fills", "displayed order depth", "Missing data is excluded", "late round result", "37 practice accounts", "never place live orders", "not spendable cash"])
+    for (const phrase of ["one signal per recipe per round", "original maximum price", "best bid", "250 milliseconds", "10 seconds from the signal", "final minute", "partial fills", "displayed order depth", "Missing data is excluded", "late round result", "practice accounts", "never places live orders", "not spendable cash"])
       check("Explanation includes " + phrase, method.includes(phrase));
     check("Fee difference distinguished from profit", (await text("#maker-test")).includes("not profit"));
     await update("pending", '[data-maker-recipe="settle"] [data-maker-field="latest"]', "Waiting for the round result");
@@ -112,10 +109,10 @@ function fixture(phase = "settled", nowMs = Date.now()) {
     await update("watching", '[data-maker-recipe="settle"] [data-maker-field="reason"]', "Retrying after the displayed price changed.");
     await update("excluded", '[data-maker-recipe="settle"] [data-maker-field="reason"]', "Missing price data.");
     await update("settled", '[data-maker-recipe="settle"] [data-maker-field="latest"]', "Round finished");
-    check("Net difference remains the main metric", await text("#maker-delta") === "+$0.70");
-    check("Fee comparison is separate", await text("#maker-fees") === "+$0.19");
+    check("Net difference remains the main metric", await text("#maker-delta") === "+$0.20");
+    check("Fee comparison is separate", await text("#maker-fees") === "+$0.14");
     check("Fees include balance rounding", (await text("#maker-test")).includes("including balance rounding"));
-    check("Distinct rounds and per-signal mean disclosed", (await text("#maker-sample")).includes("2 distinct finished rounds") && (await text("#maker-sample")).includes("+$0.18"));
+    check("Distinct rounds and per-signal mean disclosed", (await text("#maker-sample")).includes("2 distinct finished rounds") && (await text("#maker-sample")).includes("+$0.10"));
     check("Small sample caution visible", (await text("#maker-sample")).includes("Small samples can be misleading"));
     check("Excluded reasons visible", (await text("#maker-exclusions")).includes("Missing price data (1)"));
     check("Fill count includes comparison denominator", (await text('[data-maker-recipe="settle"] [data-maker-field="wait-filled"]')).trim() === "1 / 2");
@@ -125,10 +122,10 @@ function fixture(phase = "settled", nowMs = Date.now()) {
     check("Friendly side labels", (await details.textContent()).includes("Up (YES)"));
     check("Pacific timestamp", /PST|PDT/.test(await text("#maker-updated")));
     await update("stale", "#maker-status", "90 seconds");
-    check("Stale values retained visibly", await text("#maker-delta") === "+$0.70");
+    check("Stale values retained visibly", await text("#maker-delta") === "+$0.20");
     await update("offline", "#maker-status", "Data unavailable");
     await update("error", "#maker-status", "Update unavailable");
-    check("Network error retains last known values", await text("#maker-delta") === "+$0.70");
+    check("Network error retains last known values", await text("#maker-delta") === "+$0.20");
     await update("settled", "#maker-status", "Comparison up to date");
 
     // Deterministic page-visibility event: verifies the app's inactive-tab path,
@@ -155,7 +152,7 @@ function fixture(phase = "settled", nowMs = Date.now()) {
     await waitText("#maker-status", "Comparison up to date");
     check("Open details survive tab navigation", await details.getAttribute("open") !== null);
     await page.reload({waitUntil: "networkidle"});
-    await waitText("#maker-delta", "+$0.70");
+    await waitText("#maker-delta", "+$0.20");
     check("Direct hash navigation loads maker results", await page.locator("#maker-test").isVisible());
     await page.locator('[data-maker-recipe="settle"] details summary').click();
     for (const width of [1440, 375, 320]) {

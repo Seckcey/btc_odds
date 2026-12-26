@@ -3,7 +3,7 @@ from dataclasses import replace
 from decimal import Decimal as D
 
 from .economics import ZERO, minimum_exit_grid_bid, net_buy_cost
-from .lab_plan import ALL, family
+from .lab_plan import ALL
 from .quiet import RECIPES, ORIGINAL
 from .quiet_trials import ImmediateTrial, TrialAccount
 from .time_utils import parse_utc, utc_iso
@@ -24,13 +24,7 @@ class Copy(TrialAccount):
         self.cap = D(plan["cap"]) if plan["cap"] and desk is not None else None
         self.end = parse_utc(plan["end"])
         self.block = self.signal = None
-        # Size and timing variants intentionally converge where their rules match.
-        # Retain the two artificial stress cases outside the common ranking.
-        spec = replace(source.entry, contracts=D(size))
-        trial = ImmediateTrial(key, source.name, getattr(source, "group", "first"), spec, source.hold,
-                               latency_ms=1500 if source.key == "slow" else 250,
-                               depth=D(".5") if source.key == "half" else D(1),
-                               start=D(cash), precheck_ms=1250)
+        trial = ImmediateTrial(key, source.name, replace(source.entry, contracts=D(size)), source.hold, start=D(cash))
         start = parse_utc(plan["start"])
         store.get_or_init_cohort_forward_start(trial.experiment_id, trial.digest, utc_iso(start))
         # Reopening an interrupted order must record the restart time, not
@@ -38,7 +32,6 @@ class Copy(TrialAccount):
         super().__init__(trial, store, now)
         if source in RECIPES:
             self.screen = source.entry
-        self.family = family(source)
         self.goal_skip = False
         self.last_seen = None
         self.prior_held = False

@@ -12,7 +12,7 @@ from .quiet_trials import TRIALS
 from .time_utils import parse_utc, utc_iso
 
 # Each pair is independent. Never add these observations to practice account balances.
-SIZES = {"settle": 7, "lower_settle": 3}
+SIZES = {"settle": 7}
 RECIPES = {trial.experiment_id: trial for trial in TRIALS if trial.key in SIZES}
 DELAY = timedelta(milliseconds=250)
 WINDOW = timedelta(seconds=10)

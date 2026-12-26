@@ -55,7 +55,7 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
 
     app.jinja_env.filters.update(
         money=words.money, result=words.result, tone=words.tone, cents=words.cents, count=words.count, side=words.side,
-        time=clock.time, day=clock.day, full=clock.full, ago=clock.ago, recipe=words.name, played=words.played, rule=words.rule, percent=words.percent,
+        time=clock.time, day=clock.day, full=clock.full, ago=clock.ago, recipe=words.name, rule=words.rule, percent=words.percent,
         signed=lambda n: words.money(n, True), plain=plain)
     app.jinja_env.globals.update(asset=lambda name: f"/static/{version}/{name}", nav=NAV, words=words, zone=config.display_timezone)
 
@@ -200,8 +200,7 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
 
     @app.get("/compare")
     def compare():
-        return render_template("compare.html", tab="compare", section="all", **view.compare(
-            request.args.get("period", "day"), request.args.get("group", "recipes-2000")))
+        return render_template("compare.html", tab="compare", section="all", **view.compare(request.args.get("period", "day")))
 
     @app.get("/compare/everything")
     def every_recipe():
@@ -229,6 +228,15 @@ def create_site(config: LabConfig, store: OperationalStore, *, proxy_normalized_
     def favorite(mode, key):
         found = view.favorite(mode, key)
         return render_template("favorite.html", tab="compare", section="favorites", **found) if found else abort(404)
+
+    @app.get("/compare/value")
+    def value():
+        return render_template("value.html", tab="compare", section="value", **view.value())
+
+    @app.get("/compare/value/<key>")
+    def value_recipe(key):
+        found = view.value_recipe(key)
+        return render_template("value_recipe.html", tab="compare", section="value", **found) if found else abort(404)
 
     @app.get("/compare/wait")
     def wait():

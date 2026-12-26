@@ -155,15 +155,14 @@ def test_the_same_35_recipes_and_the_20_five_minute_ones():
     assert LIVE.keys() == rules.RECIPES.keys() | KEYS.keys() and all(LIVE[k] is rules.RECIPES[k] for k in rules.RECIPES)
 
 
-# Written out by hand. The first price is in the range that recipe buys. The second is not, so nothing may happen there.
-LOWER = {k for k in rules.RECIPES if k.startswith("lower_")}
-LATE = {"later": 480, "later_hold": 480}
+# Written out by hand. The first price is in the range these recipes buy. The second is not, so nothing may happen there.
+LATE = {"later_hold": 480}
 
 
 @pytest.mark.parametrize("key", sorted(rules.RECIPES))
 @pytest.mark.parametrize("fits", [True, False], ids=["fits", "too_far"])
 def test_every_recipe_buys_at_the_same_time_price_and_size(both, key, fits):
-    price = ".870" if (key in LOWER) == fits else ".920"
+    price = ".920" if fits else ".870"
     opts, start = dict(bid=str(D(price) - D(".001" if price == ".920" else ".01")), ask=price), LATE.get(key, 180)
     pair = both((key, "100", 5))
     play(pair, stop=start - 70, step=4, **opts)
@@ -228,7 +227,7 @@ def test_too_little_cash_and_the_game_limit_to_the_penny(both, cash, cap, buys):
 
 
 def test_two_slots_share_the_limit_and_one_direction(both):
-    pair = both(("settle", "100", 5), ("goal_7", "100", 5), ("timer_5", "100", 5), cap="10")
+    pair = both(("settle", "100", 5), ("no_stop", "100", 5), ("hold", "100", 5), cap="10")
     play(pair, step=.5)
     assert pair.live() == pair.paper() == [(1, "yes", D(".92"), D(5)), (2, "yes", D(".92"), D(5))]
     live, paper = pair.times()

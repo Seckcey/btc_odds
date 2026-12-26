@@ -99,7 +99,7 @@ class World:
                      "VALUES('BRTI','cfbenchmarks_value',?,?,?,?)",
                      (data["time"], r["received_at_utc"], data["value"], json.dumps(r["ws_message"])))
 
-    def game(self, i=0, price="100200", strike="100000", frames=None, ticks=None, **changes):
+    def game(self, i=0, price="100250", strike="100000", frames=None, ticks=None, **changes):
         """A complete recorded game. Prices after the cutoff are absurd, so using one would be obvious."""
         row = market(i, **changes)
         self.save(row)
@@ -143,9 +143,9 @@ def view(asks, why=None, fee="1"):
     return execution.View(book, D(fee), why)
 
 
-def test_twenty_independent_recipes():
-    assert len(KEYS) == len(RECIPES) == 20
-    assert {(r.gap, r.percent) for r in RECIPES} == {(g, p) for g in (150, 200, 250, 300) for p in (5, 10, 25, 50, 100)}
+def test_twelve_independent_recipes():
+    assert len(KEYS) == len(RECIPES) == 12
+    assert {(r.gap, r.percent) for r in RECIPES} == {(150, 5), (150, 10), *((g, p) for g in (250, 300) for p in (5, 10, 25, 50, 100))}
 
 
 def test_win_uses_the_shared_fees_and_official_result(world, past):
@@ -153,18 +153,18 @@ def test_win_uses_the_shared_fees_and_official_result(world, past):
     ledger, history = past
     finish(history)
     # 123 contracts at 80 cents cost 98.40 plus 1.3776 in fees. One more would not fit in $100.
-    entry, = rows(ledger, "gap200_pct100")
+    entry, = rows(ledger, "gap250_pct100")
     assert (entry["side"], entry["quantity"], entry["cost"], D(entry["fees"])) == ("yes", "123", "99.7776", D("1.3776"))
     assert entry["settled"] == utc_iso(at(0, 905)) and D(entry["payout"]) == 123
-    assert ledger.cash["gap200_pct100"] == D("123.2224")
+    assert ledger.cash["gap250_pct100"] == D("123.2224")
     # Six contracts fit in $5 with fees.
-    assert ledger.cash["gap200_pct5"] == ledger.cash["gap150_pct5"] == D("101.1328")
-    # A $200 gap does not reach the larger thresholds, and they record no opportunity.
-    assert {k for k, v in ledger.cash.items() if v == 100} == {r.key for r in RECIPES if r.gap > 200}
-    assert not rows(ledger, "gap250_pct100")
+    assert ledger.cash["gap250_pct5"] == ledger.cash["gap150_pct5"] == D("101.1328")
+    # A $250 gap does not reach the larger threshold, and it records no opportunity.
+    assert {k for k, v in ledger.cash.items() if v == 100} == {r.key for r in RECIPES if r.gap > 250}
+    assert not rows(ledger, "gap300_pct100")
 
 
-@pytest.mark.parametrize("price,count", [("100149.99", 0), ("100150", 5), ("99850", 5), ("100300", 20), ("99700", 20)])
+@pytest.mark.parametrize("price,count", [("100149.99", 0), ("100150", 2), ("99850", 2), ("100300", 12), ("99700", 12)])
 def test_thresholds_are_inclusive_in_both_directions(world, past, price, count):
     world.game(price=price)
     ledger, history = past
@@ -177,11 +177,11 @@ def test_thresholds_are_inclusive_in_both_directions(world, past, price, count):
 def test_below_the_strike_buys_no(world, past):
     row = market()
     book = [frame(row, 0, s, bids=[(".20", "500")], asks=[(".22", "500")]) for s in range(595, 603)]
-    world.game(price="99800", frames=book, result="no")
+    world.game(price="99750", frames=book, result="no")
     ledger, history = past
     finish(history)
-    entry, = rows(ledger, "gap200_pct100")
-    assert entry["side"] == "no" and entry["limit_price"] == "0.80" and ledger.cash["gap200_pct100"] == D("123.2224")
+    entry, = rows(ledger, "gap250_pct100")
+    assert entry["side"] == "no" and entry["limit_price"] == "0.80" and ledger.cash["gap250_pct100"] == D("123.2224")
 
 
 def test_profits_compound_and_losses_are_never_replaced(world, past):
@@ -189,12 +189,12 @@ def test_profits_compound_and_losses_are_never_replaced(world, past):
         world.game(i, result=result)
     ledger, history = past
     finish(history)
-    assert [e["budget"] for e in rows(ledger, "gap200_pct5")][:2] == ["5.0000", "5.0566"]
-    first, second, third = rows(ledger, "gap200_pct100")
+    assert [e["budget"] for e in rows(ledger, "gap250_pct5")][:2] == ["5.0000", "5.0566"]
+    first, second, third = rows(ledger, "gap250_pct100")
     assert second["budget"] == "123.2224" and D(second["payout"]) == 0
     # What is left cannot pay for an 80 cent contract. The wallet waits for a cheaper one and gets no refill.
     assert third["state"] == "missed" and third["reason"] == "budget_too_small"
-    assert ledger.cash["gap200_pct100"] == D("123.2224") - D(second["cost"]) < 1
+    assert ledger.cash["gap250_pct100"] == D("123.2224") - D(second["cost"]) < 1
     assert all(cash >= 0 for cash in ledger.cash.values())
 
 
@@ -203,10 +203,10 @@ def test_unsettled_money_cannot_fund_the_next_game(world, past):
     world.game(1)
     ledger, history = past
     finish(history)
-    assert rows(ledger, "gap200_pct100")[1]["reason"] == "budget_too_small"
+    assert rows(ledger, "gap250_pct100")[1]["reason"] == "budget_too_small"
     # 61 contracts cost 49.4832, so half of the remaining 50.5168 was available.
-    assert rows(ledger, "gap200_pct50")[1]["budget"] == "25.2584"
-    assert not ledger.open_tickers() and ledger.cash["gap200_pct100"] == D("123.2224")
+    assert rows(ledger, "gap250_pct50")[1]["budget"] == "25.2584"
+    assert not ledger.open_tickers() and ledger.cash["gap250_pct100"] == D("123.2224")
 
 
 def test_nothing_after_the_cutoff_changes_the_purchase(tmp_path):
@@ -216,12 +216,12 @@ def test_nothing_after_the_cutoff_changes_the_purchase(tmp_path):
         row = market()
         frames = [frame(row, 0, s) for s in range(595, 601)]
         frames += [frame(row, 0, s, asks=[(".99" if n else ".79", "5")]) for s in (600.3, 601, 602)]
-        ticks = [index(0, 599, "100200"), index(0, 599.5, "90000" if n else "200000", .51), index(0, 605, "1")]
+        ticks = [index(0, 599, "100250"), index(0, 599.5, "90000" if n else "200000", .51), index(0, 605, "1")]
         world.game(frames=frames, ticks=ticks, result=result)
         with closing(Ledger(tmp_path / f"{n}.db", "history", at(1, 0), NOW)) as ledger:
             finish(History(world.root, ledger))
             bought.append([{k: v for k, v in e.items() if k != "payout"} for e in ledger.entries()])
-    assert bought[0] == bought[1] and len(bought[0]) == 10
+    assert bought[0] == bought[1] and len(bought[0]) == 7
 
 
 def test_index_price_is_known_and_fresh_at_the_cutoff():
@@ -249,13 +249,13 @@ def test_arrival_book_decides_the_fill(world, past, asks, quantity, reason):
                        frame(row, 0, 601)])
     ledger, history = past
     finish(history)
-    entry, = rows(ledger, "gap200_pct100")
+    entry, = rows(ledger, "gap250_pct100")
     assert entry["requested"] == "123" and entry["limit_price"] == "0.80"
     assert (entry["quantity"] and D(entry["quantity"]), entry["reason"]) == (quantity, reason)
     if reason:
-        assert ledger.cash["gap200_pct100"] == 100
+        assert ledger.cash["gap250_pct100"] == 100
     else:
-        assert score(KEYS["gap200_pct100"], [entry], ledger.cash["gap200_pct100"])["partial"] == 1
+        assert score(KEYS["gap250_pct100"], [entry], ledger.cash["gap250_pct100"])["partial"] == 1
 
 
 @pytest.mark.parametrize("fault,reason", [
@@ -290,18 +290,18 @@ def test_an_unreliable_book_is_a_counted_miss(world, past, fault, reason):
     ledger, history = past
     finish(history)
     entries = ledger.entries()
-    assert len(entries) == 10 and {(e["state"], e["reason"]) for e in entries} == {("missed", reason)}
+    assert len(entries) == 7 and {(e["state"], e["reason"]) for e in entries} == {("missed", reason)}
     assert set(ledger.cash.values()) == {D(100)}
     assert coverage(ledger)["unpriced_reasons"] == {reason: 1}
 
 
 def buy(world, past, frames):
-    """Replay one $200 gap and return the entry of the wallet that spends everything."""
+    """Replay one $250 gap and return the entry of the wallet that spends everything."""
     row = market()
     world.game(frames=[frame(row, 0, second, **changes) for second, changes in frames])
     ledger, history = past
     finish(history)
-    entry, = rows(ledger, "gap200_pct100")
+    entry, = rows(ledger, "gap250_pct100")
     return entry
 
 
@@ -369,7 +369,7 @@ def test_an_update_that_reaches_the_disk_after_its_book_was_kept_is_a_miss():
 
 
 @pytest.mark.parametrize("changes,reason", [
-    (dict(ticks=[]), "brti"), (dict(ticks=[index(0, 590, "100200")]), "brti"), (dict(strike=None), "strike"),
+    (dict(ticks=[]), "brti"), (dict(ticks=[index(0, 590, "100250")]), "brti"), (dict(strike=None), "strike"),
     (dict(strike_type="less"), "strike_type"), (dict(result=None, status="closed"), "unsettled"),
     (dict(settlement_ts=None), "settlement_time"), (dict(settlement_ts=utc_iso(at(0, 899))), "settlement_time"),
     (dict(close_time=utc_iso(at(0, 600))), "schedule"),
@@ -393,7 +393,7 @@ def test_an_imported_market_never_holds_up_the_games_after_it(world, past):
     finish(history, at(4, 60))
     report = coverage(ledger)
     assert report["excluded_reasons"] == {"brti": 1, "settlement_time": 1, "unsettled": 1}
-    assert report["evaluated"] == 1 and ledger.cash["gap200_pct100"] == D("123.2224")
+    assert report["evaluated"] == 1 and ledger.cash["gap250_pct100"] == D("123.2224")
 
 
 @pytest.mark.parametrize("pending", [dict(result=None, status="closed", settlement_ts=None), dict(settlement_ts=None)])
@@ -404,7 +404,7 @@ def test_history_waits_for_a_late_result_or_payment_time_before_moving_on(world,
     assert not history.step(at(3, 0)) and not coverage(ledger)["games"]
     world.save(market(0))
     finish(history, at(3, 0))
-    assert [e["opened"] for e in rows(ledger, "gap200_pct5")] == [utc_iso(at(0, 0)), utc_iso(at(1, 0))]
+    assert [e["opened"] for e in rows(ledger, "gap250_pct5")] == [utc_iso(at(0, 0)), utc_iso(at(1, 0))]
 
 
 def test_history_waits_while_a_book_is_being_sealed(world, past):
@@ -416,7 +416,7 @@ def test_history_waits_while_a_book_is_being_sealed(world, past):
     assert not history.step(at(2, 0)) and not ledger.has(row["ticker"])
     busy.unlink()
     finish(history, at(2, 0))
-    assert ledger.cash["gap200_pct100"] == D("123.2224")
+    assert ledger.cash["gap250_pct100"] == D("123.2224")
 
 
 def test_history_stops_where_forward_begins(world, tmp_path):
@@ -463,6 +463,43 @@ def test_wallets_never_reopen_under_other_rules(past, tmp_path, monkeypatch):
     monkeypatch.undo()
     with pytest.raises(RulesChanged):
         Ledger(tmp_path / "history.db", "forward", at(8, 0), NOW)
+
+
+def test_wallets_go_on_after_other_recipes_were_removed(world, tmp_path, monkeypatch):
+    """An update took recipes away. The others keep their money, trades and start, and every old record stays."""
+    path, kept, gone = tmp_path / "forward.db", "gap250_pct100", "gap200_pct100"
+    monkeypatch.setattr(ledger_module, "RULES", rules.EARLIER[-1])
+    with closing(Ledger(path, "forward", at(0, 0), at(0, 0))) as old:
+        for i, state in ((0, "settled"), (1, "open")):
+            old.record(market(i), "evaluated", at(i, 603), signal=dict(side="yes", price="100250", strike="100000", gap="250"), entries=[dict(recipe=kept, state="open", side="yes", budget="100", requested="50", quantity="50", cost="40.56", fees=".56")])
+            with old.db:
+                old.db.execute("INSERT INTO entries(recipe,ticker,state,side,budget,requested,quantity,cost,fees,fills) VALUES(?,?,'open','yes','100','90','90','73.01','1.01','[]')",
+                               (gone, market(i)["ticker"]))
+            if state == "settled":
+                old.settle(market(i)["ticker"], "yes", at(i, 905))
+        before, start, created = old.entries(), old.boundary, old.created
+    monkeypatch.undo()
+    assert rules.RULES not in rules.EARLIER
+    with closing(Ledger(path, "forward", at(9, 0), at(2, 0))) as new:
+        assert new.entries() == before and (new.boundary, new.created) == (start, created)
+        assert new.cash.keys() == KEYS.keys() and new.cash[kept] == D(100) - 2 * D("40.56") + 50
+        assert {v for k, v in new.cash.items() if k != kept} == {D(100)}
+        # The game that was still open pays the recipe that stayed. The removed one's record gets its result too.
+        assert new.open_tickers() == [market(1)["ticker"]]
+        new.settle(market(1)["ticker"], "no", at(1, 905))
+        assert not new.open_tickers() and new.cash[kept] == D(100) - 2 * D("40.56") + 50
+        # The pages hold the twelve that are left, with everything they did before.
+        folder = tmp_path / "report"
+        folder.mkdir()
+        Publisher(new, folder).publish("Watching the current game", at(2, 0))
+        shown = {r["key"]: r for r in json.loads((folder / "forward.json").read_text())["recipes"]}
+        assert shown.keys() == KEYS.keys() and (shown[kept]["settled"], shown[kept]["net"]) == (2, "-31.1200")
+        assert not (folder / "forward" / f"{gone}.json").exists()
+        # New games only ever trade the twelve.
+        world.game(3)
+        with closing(Ledger(tmp_path / "history.db", "history", at(8, 0), NOW)) as past:
+            finish(History(world.root, past))
+            assert {e["recipe"] for e in past.entries()} == {r.key for r in RECIPES if r.gap <= 250}
 
 
 def test_rules_cover_the_shared_code_but_not_the_wording(tmp_path):
@@ -519,7 +556,7 @@ def test_saved_evidence_is_final_and_nothing_pays_before_the_close(world, past):
 @pytest.mark.parametrize("ending,known", [("00Z", True), ("00.000000Z", True), ("00+00:00", True), ("00.000001Z", False),
                                           ("01Z", False)])
 def test_the_cutoff_is_exact_in_every_stored_time_format(world, ending, known):
-    world.ticks(0, [index(0, 600, "100200", 0) | dict(received_at_utc="2026-12-19T05:10:" + ending)])
+    world.ticks(0, [index(0, 600, "100250", 0) | dict(received_at_utc="2026-12-19T05:10:" + ending)])
     assert len(source.recent_ticks(world.root, at(0, 600))) == known
 
 
@@ -568,14 +605,14 @@ def test_comparison_numbers(world, past):
         world.game(i, result=result)
     ledger, history = past
     finish(history)
-    row = score(KEYS["gap200_pct5"], rows(ledger, "gap200_pct5"), ledger.cash["gap200_pct5"])
+    row = score(KEYS["gap250_pct5"], rows(ledger, "gap250_pct5"), ledger.cash["gap250_pct5"])
     assert row | dict(start="100.0000", balance="96.2656", available="96.2656", at_risk="0.0000", net="-3.7344",
                       roi_percent=-3.73, settled=2, wins=1, losses=1, win_rate_percent=50.0, average_win="1.1328",
                       average_loss="-4.8672", largest_loss="-4.8672", max_drawdown="4.8672",
                       max_drawdown_percent=4.81, fees="0.1344", qualified=2, entered=2, missed=0, open=0,
                       bankrupt=False, status="active") == row
     # Less than a dollar is left. That money can still buy a cheaper contract, so this is not bankruptcy.
-    broke = score(KEYS["gap200_pct100"], rows(ledger, "gap200_pct100"), ledger.cash["gap200_pct100"])
+    broke = score(KEYS["gap250_pct100"], rows(ledger, "gap250_pct100"), ledger.cash["gap250_pct100"])
     assert 0 < D(broke["available"]) < 1 and not broke["bankrupt"] and broke["bankrupt_since"] is None
     assert broke["status"] == "active" and broke["budget_too_small"] == 0
     idle = score(KEYS["gap300_pct5"], [], ledger.cash["gap300_pct5"])
@@ -584,7 +621,7 @@ def test_comparison_numbers(world, past):
 
 
 def test_under_a_dollar_can_still_buy_and_is_reported_as_too_small_only_while_it_cannot(world, past):
-    recipe = KEYS["gap200_pct100"]
+    recipe = KEYS["gap250_pct100"]
     world.game(0, result="no")
     world.game(1)
     row = market(2)
@@ -610,7 +647,7 @@ def test_under_a_dollar_can_still_buy_and_is_reported_as_too_small_only_while_it
 
 
 def test_bankrupt_means_no_cash_and_nothing_left_to_settle():
-    recipe = KEYS["gap200_pct100"]
+    recipe = KEYS["gap250_pct100"]
     base = dict(ticker="T", side="yes", reason=None, budget="100.0000", requested="100", quantity="100", cost="100",
                 fees="1", payout=None, settled=None)
     held = dict(base, state="open")
@@ -626,13 +663,13 @@ def test_the_cutoff_is_exactly_300_seconds_before_the_close(world, past):
     """A frame received at the cutoff counts. One received a microsecond later can only fill the order."""
     row = market()
     quotes = [*((s, ".80") for s in range(595, 600)), (600, ".70"), (600.000001, ".60"), (601, ".60")]
-    ticks = [index(0, 599, "100100"), index(0, 600, "100200", 0), index(0, 600, "90000", .000001)]
+    ticks = [index(0, 599, "100100"), index(0, 600, "100250", 0), index(0, 600, "90000", .000001)]
     world.game(frames=[frame(row, 0, s, bids=[(".50", "500")], asks=[(price, "500")]) for s, price in quotes], ticks=ticks)
     ledger, history = past
     finish(history)
-    entry, = rows(ledger, "gap200_pct100")
+    entry, = rows(ledger, "gap250_pct100")
     signal = json.loads(entry["signal"])
-    assert D(signal["price"]) == 100200 and signal["tick_ms"] == ms(at(0, 600)) and signal["tick_received"] == utc_iso(at(0, 600))
+    assert D(signal["price"]) == 100250 and signal["tick_ms"] == ms(at(0, 600)) and signal["tick_received"] == utc_iso(at(0, 600))
     assert entry["limit_price"] == "0.70" and D(entry["quantity"]) == D(entry["requested"])
     assert D(entry["cost"]) < D(entry["requested"]) * D("0.65")
 
@@ -665,21 +702,21 @@ def test_reports_and_routes_keep_the_experiments_apart(world, past, tmp_path, mo
     api.register(app, SimpleNamespace(data_dir=tmp_path))
     client = app.test_client()
     data = client.get(api.ROUTE).json
-    assert data["forward"] is None and data["mode"] == "paper" and len(data["recipes"]) == 20
-    assert data["history"]["online"] is False and len(data["history"]["recipes"]) == 20
+    assert data["forward"] is None and data["mode"] == "paper" and len(data["recipes"]) == 12
+    assert data["history"]["online"] is False and len(data["history"]["recipes"]) == 12
     # The comparison holds aggregates only, so it can be handed to an analyst as it is.
     assert row["ticker"] not in json.dumps(data)
     assert api.overview(folder, NOW)["history"]["online"] is True
-    detail = client.get(api.ROUTE + "/history/gap200_pct100").json
+    detail = client.get(api.ROUTE + "/history/gap250_pct100").json
     assert detail["rows"][0]["net"] == "23.2224" and detail["curve"] == [[utc_iso(at(0, 905)), "123.2224"]]
-    assert client.get(api.ROUTE + "/forward/gap200_pct100").status_code == 503
-    assert client.get(api.ROUTE + "/other/gap200_pct100").status_code == 404
+    assert client.get(api.ROUTE + "/forward/gap250_pct100").status_code == 503
+    assert client.get(api.ROUTE + "/other/gap250_pct100").status_code == 404
     assert client.get(api.ROUTE + "/history/..%2fhistory").status_code == 404
     # The pack names both experiments, keeps the missing one empty and carries no market ticker.
     reply = client.get(api.ROUTE + "/evidence")
     assert reply.status_code == 200 and reply.mimetype == "text/plain" and "attachment" in reply.headers["Content-Disposition"]
     pack = json.loads(reply.text.split("\nEvidence\n", 1)[1])
-    assert pack["forward"] is None and len(pack["history"]["combinations"]) == 20 and row["ticker"] not in reply.text
+    assert pack["forward"] is None and len(pack["history"]["combinations"]) == 12 and row["ticker"] not in reply.text
     assert pack["history"]["coverage"]["evaluated"] == 1 and pack["minimum"] == api.MINIMUM
     assert all(c["start"] == "100.0000" and c["bankrupt"] is False and c["bankrupt_since"] is None
                for c in pack["history"]["combinations"])
@@ -690,4 +727,4 @@ def test_reports_and_routes_keep_the_experiments_apart(world, past, tmp_path, mo
     publisher.publish("Paused by operator", NOW + ROUND)
     later = json.loads((folder / "history.json").read_text())
     assert later["computed_at"] == utc_iso(NOW) and later["recipes"] == data["history"]["recipes"]
-    assert sum(len(g) for g in grouped(ledger).values()) == 10
+    assert sum(len(g) for g in grouped(ledger).values()) == 7

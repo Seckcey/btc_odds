@@ -25,7 +25,7 @@ from kalshi_btc_lab.time_utils import utc_iso, utc_now
 from site_recorder import Bitcoin, Recorder
 
 DEPTH, TICK = 20, .02
-MIXES = (("settle", "goal_3", "lower_settle", "lower_3"), ("stop_only", "timer_3", "lower_7", "goal_7"), ("settle", "goal_2", "goal_5", "lower_10"))
+MIXES = (("settle", "no_stop", "hold", "later_hold"), ("no_stop", "later_hold", "settle", "hold"), ("hold", "settle", "later_hold", "no_stop"))
 
 
 class Busy(Bitcoin):
@@ -136,7 +136,7 @@ def ask(data):
 
 def ask_fair(data):
     fair = lab_plan.request_test(data / "lab/inbox", data / "lab/report", dict(
-        budget="100.00", size=5, cap="12.00", days=1, baseline="goal_3", challenger="settle", slots=[dict(key=k, cash="25.00", size=3) for k in MIXES[0]]))
+        budget="100.00", size=5, cap="12.00", days=1, baseline="no_stop", challenger="settle", slots=[dict(key=k, cash="25.00", size=3) for k in MIXES[0]]))
     print("Fair test starts", fair["start"])
 
 

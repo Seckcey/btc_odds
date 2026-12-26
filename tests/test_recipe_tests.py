@@ -90,7 +90,7 @@ def settle(*tests, result="yes", now=END + timedelta(minutes=2)):
 @pytest.mark.parametrize("change,field", [
     (dict(slots=[]), "count"), (dict(slots=ASK["slots"] * 5), "count"), (dict(days=14), "days"), (dict(days=True), "days"),
     (dict(cap="0"), "cap"), (dict(cap="-1"), "cap"), (dict(cap="NaN"), "cap"), (dict(cap="1.234"), "cap"), (dict(cap=6), "cap"),
-    (dict(slots=[dict(key="slow", cash="1", size=1)]), "key1"), (dict(slots=[dict(key="half", cash="1", size=1)]), "key1"),
+    (dict(slots=[dict(key="lower_settle", cash="1", size=1)]), "key1"), (dict(slots=[dict(key=["settle"], cash="1", size=1)]), "key1"),
     (dict(slots=[dict(key="settle", cash="", size=1)]), "cash1"), (dict(slots=[dict(key="settle", cash="1e3", size=1)]), "cash1"),
     (dict(slots=[ASK["slots"][0], dict(key="settle", cash="5", size=101)]), "size2"),
     (dict(slots=[dict(key="settle", cash="5", size=True)]), "size1"), (dict(slots=[dict(key="settle", cash="5")]), None), (dict(x=1), None)])
@@ -100,8 +100,8 @@ def test_settings_say_which_field_is_wrong(change, field):
     assert wrong.value.field == field and str(wrong.value).endswith(".")
 
 
-def test_all_35_live_recipes_and_no_others():
-    assert len(rules.RECIPES) == 35 and not {"slow", "half"} & rules.RECIPES.keys()
+def test_the_four_recipes_and_no_others():
+    assert list(rules.RECIPES) == ["hold", "later_hold", "settle", "no_stop"]
     assert rules.settings(ASK)["cap"] == "6.00" and rules.settings({**ASK, "cap": None})["cap"] is None
 
 
@@ -112,18 +112,15 @@ def test_preview_uses_the_real_fee_and_shows_the_cushion_apart():
     assert p["need"] == p["cost"] + p["cushion"]
     assert rules.preview("settle", "4.77", 5, "6")["block"] == "cash"  # The cushion must fit too.
     assert rules.preview("settle", "100", 5, "4.77")["block"] == "cap"
-    assert rules.preview("lower_settle", "100", 5, None)["price"] == D(".89")  # Never a price the recipe would refuse.
 
 
 @pytest.mark.parametrize("size", [1, 5, 100])
 def test_preview_never_shows_a_buy_the_recipe_would_skip(size):
     for key, recipe in rules.RECIPES.items():
         p, goal = rules.preview(key, "1000", size, None), recipe.entry.target_roi
-        assert p["low"] <= p["price"] <= p["high"]
+        assert p["low"] <= p["price"] <= p["high"] and p["block"] is None
         # A sale at the highest price anyone can offer, 99.9 cents, must still reach the goal after fees.
-        reaches = goal is None or D(".999") * size >= p["cost"] * (1 + D(str(goal)))
-        assert p["block"] == "goal" or reaches, key
-    assert rules.preview("goal_7", "100", 5, None)["price"] < D(".93") and rules.preview("goal_7", "100", 5, None)["block"] is None
+        assert goal is None or D(".999") * size - D(".01") >= p["cost"] * (1 + D(str(goal))), key
 
 
 # The mailbox
@@ -244,7 +241,7 @@ def test_too_little_money_is_a_skip(make, cash, cap, state):
 
 
 def test_the_game_limit_counts_an_earlier_buy_even_after_its_sale(make):
-    test = make(("goal_1", "100", 5), ("settle", "100", 5), cap="8")
+    test = make(("no_stop", "100", 5), ("settle", "100", 5), cap="8")
     game = begin(test)
     buy(game)
     assert test.live(game)["slots"][0]["event"]["state"] == "held"
@@ -347,7 +344,7 @@ def test_stopping_one_of_three_identical_tests_changes_nothing_else(tmp_path, ma
     def play(count):
         home = tmp_path / f"run{count}"
         (home / "report").mkdir(parents=True)
-        plan = rules.freeze(rules.settings(ask(("goal_1", "100", 5), ("settle", "50", 5), cap="12")), IDS[0], OPEN - timedelta(minutes=1))
+        plan = rules.freeze(rules.settings(ask(("no_stop", "100", 5), ("settle", "50", 5), cap="12")), IDS[0], OPEN - timedelta(minutes=1))
         tests = [Test(home, dict(plan, id=i), OPEN) for i in IDS[:count]]
         try:
             game = begin(*tests)
@@ -374,7 +371,7 @@ def test_one_broken_wallet_leaves_the_others_alone(make, monkeypatch):
 
 
 def test_restart_keeps_the_wallet_marks_the_game_and_never_buys_twice(make, tmp_path):
-    before = make(("settle", "100", 5), ("goal_1", "100", 5))
+    before = make(("settle", "100", 5), ("no_stop", "100", 5))
     game = begin(before)
     buy(game)
     cash = [s.broker.available_cash_usd for s in before.slots]
@@ -439,7 +436,7 @@ def test_changed_rules_end_a_test_without_opening_its_wallet(make, tmp_path, mon
 
 @pytest.mark.parametrize("when", ["holding", "waiting", "sent", "settled"])
 def test_an_update_never_gives_spent_money_back(make, tmp_path, monkeypatch, when):
-    test = make(("settle", "100", 5), ("stop_only", "50", 5))
+    test = make(("settle", "100", 5), ("hold", "50", 5))
     test.publish(OPEN, False, OPEN)
     game = begin(test)
     if when == "sent":
@@ -548,7 +545,7 @@ def test_an_older_wallet_is_refused(make, tmp_path, monkeypatch, version, old):
 
 
 def test_a_wallet_from_before_a_sale_is_refused(make, tmp_path):
-    test = make(("goal_1", "100", 5))
+    test = make(("no_stop", "100", 5))
     wallet = next(tmp_path.glob("*.sqlite3"))
     game = begin(test)
     buy(game)
@@ -628,15 +625,15 @@ def test_a_restart_after_a_day_cannot_change_the_money(make, tmp_path):
 
 
 def test_a_price_off_the_markets_grid_is_never_bought(make):
-    for bid, ask, buys in ((".869", ".870", 1), (".874", ".875", 0)):  # Between 10 and 90 cents this market trades in whole cents.
-        test = make(("lower_settle", "100", 5), key=IDS[buys])
+    for bid, ask, buys in ((".919", ".920", 1), (".9195", ".9205", 0)):  # Above 90 cents this market trades in tenths of a cent.
+        test = make(("settle", "100", 5), key=IDS[buys])
         game = begin(test, bid=bid, ask=ask)
         buy(game, bid=bid, ask=ask)
         assert len(test.slots[0].broker.orders) == buys
 
 
 def test_a_broken_slot_keeps_the_game_out_and_says_so(make):
-    test = make(("settle", "100", 5), ("lower_settle", "100", 5))
+    test = make(("settle", "100", 5), ("no_stop", "100", 5))
     game = begin(test)
     game.fail_account(test.slots[1])
     buy(game)
@@ -648,7 +645,7 @@ def test_a_broken_slot_keeps_the_game_out_and_says_so(make):
 
 def test_an_early_partial_sale_keeps_what_is_left_and_who_won(make):
     for result, won in (("yes", True), ("no", False)):
-        test = make(("goal_1", "100", 5), key=IDS[int(won)])
+        test = make(("no_stop", "100", 5), key=IDS[int(won)])
         game = begin(test)
         buy(game)
         send(game, 184, bid=".959", ask=".960")

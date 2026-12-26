@@ -7,7 +7,7 @@ from ..lab_plan import ALL, PERIOD, boundary
 from ..time_utils import parse_utc, utc_iso
 from .design import BASE, FAMILIES
 from .evidence import gain, validation
-from .queue import calendar, history, position, unpack
+from .queue import INTERRUPTED, calendar, history, position, unpack
 from .source import screen
 
 
@@ -23,15 +23,18 @@ def brief(db, now):
     c = dict(db.execute("SELECT * FROM cohorts ORDER BY id DESC LIMIT 1").fetchone())
     phase, n, opened = position(db, c)
     lengths = calendar(c)
-    completed = [dict(id=row["id"], start=row["forward"], plan=json.loads(row["plan"]),
-                      **json.loads(row["verdict"]))
-                 for row in db.execute("SELECT id,forward,plan,verdict FROM cohorts WHERE verdict IS NOT NULL "
-                                       "ORDER BY id DESC LIMIT 5")]
+    completed, interrupted = [], []
+    for row in db.execute("SELECT id,start,forward,plan,verdict FROM cohorts WHERE verdict IS NOT NULL ORDER BY id DESC"):
+        ended = json.loads(row["verdict"])
+        if ended["verdict"] == INTERRUPTED:
+            interrupted.append(dict(id=row["id"], start=row["forward"] or row["start"]))
+        else:
+            completed.append(dict(id=row["id"], start=row["forward"], plan=json.loads(row["plan"]), **ended))
     result = dict(id=c["id"], version=c["version"][:12], start=c["start"], frozen=c["frozen"],
                   forward=c["forward"], phase=phase, count=n, target=lengths.get(phase),
                   next_open=utc_iso(opened) if opened else None, families=len(FAMILIES),
                   backlog=max(0, min(lengths[phase] - n, (now - opened) // PERIOD - 1)) if opened else 0,
-                  completed=completed, baseline=BASE)
+                  completed=completed[:5], interrupted=interrupted[:5], baseline=BASE)
     if c["plan"]:
         trials = unpack(c["trials"])
         result.update(names={k: ALL[k].name for k in FAMILIES}, plan=json.loads(c["plan"]), rationale=c["rationale"], trials=len(trials[-1]["ranking"]),

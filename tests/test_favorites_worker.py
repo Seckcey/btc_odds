@@ -42,7 +42,7 @@ class Live:
         row = market(i, **(LIVE | changes))
         self.world.save(row)
         self.world.write(i, row["ticker"], "orderbook_rest", [dict(received_at_utc=utc_iso(at(i, 60)), market_floor_strike="100000")])
-        self.world.ticks(i, [index(i, 599, "100200"), index(i, 600, "1", .05)])
+        self.world.ticks(i, [index(i, 599, "100250"), index(i, 600, "1", .05)])
         return row
 
     def record(self, row, i, seconds):
@@ -75,13 +75,13 @@ def test_forward_buys_once_and_holds_to_the_official_result(live):
     # The order is final only when everything known at the cutoff and at arrival is on disk.
     assert not live.ledger.has(row["ticker"]) and live.forward.state == "Watching the current game"
     live.run(row, 0, 602, 603)
-    entry, = rows(live.ledger, "gap200_pct100")
+    entry, = rows(live.ledger, "gap250_pct100")
     assert (entry["state"], entry["quantity"], entry["cost"]) == ("open", "123", "99.7776")
-    assert live.ledger.cash["gap200_pct100"] == D("0.2224") and len(live.ledger.entries()) == 10
+    assert live.ledger.cash["gap250_pct100"] == D("0.2224") and len(live.ledger.entries()) == 7
     # A restart in the same game keeps the position and cannot buy again.
     live.start()
     live.run(row, 0, 603, 640)
-    assert len(live.ledger.entries()) == 10 and live.ledger.cash["gap200_pct100"] == D("0.2224")
+    assert len(live.ledger.entries()) == 7 and live.ledger.cash["gap250_pct100"] == D("0.2224")
     # A provisional result pays nothing.
     live.world.save(row | dict(status="determined", result="yes"))
     live.now = at(0, 960)
@@ -90,8 +90,8 @@ def test_forward_buys_once_and_holds_to_the_official_result(live):
     live.world.save(market(0))
     live.now = at(0, 980)
     live.forward.step()
-    assert live.ledger.cash["gap200_pct100"] == D("123.2224") and not live.ledger.open_tickers()
-    assert rows(live.ledger, "gap200_pct100")[0]["settled"] == utc_iso(at(0, 905))
+    assert live.ledger.cash["gap250_pct100"] == D("123.2224") and not live.ledger.open_tickers()
+    assert rows(live.ledger, "gap250_pct100")[0]["settled"] == utc_iso(at(0, 905))
 
 
 def test_a_quiet_book_is_bought_only_after_the_feed_proves_it_was_running(live):
@@ -101,7 +101,7 @@ def test_a_quiet_book_is_bought_only_after_the_feed_proves_it_was_running(live):
     assert not live.ledger.has(row["ticker"])
     live.record(row, 0, [604])
     live.wait(0, 604.05)
-    entry, = rows(live.ledger, "gap200_pct100")
+    entry, = rows(live.ledger, "gap250_pct100")
     assert (entry["state"], entry["quantity"], entry["cost"]) == ("open", "123", "99.7776")
 
 
@@ -120,10 +120,10 @@ def test_a_settlement_time_before_the_close_pays_only_once_the_result_is_seen_af
     live.run(row, 0, 590, 603)
     live.world.save(market(0, settlement_ts=utc_iso(at(0, 610))))
     live.wait(0, 700, 899)
-    assert live.ledger.open_tickers() == [row["ticker"]] and live.ledger.cash["gap200_pct100"] == D("0.2224")
+    assert live.ledger.open_tickers() == [row["ticker"]] and live.ledger.cash["gap250_pct100"] == D("0.2224")
     live.wait(0, 960)
-    assert live.ledger.cash["gap200_pct100"] == D("123.2224")
-    assert rows(live.ledger, "gap200_pct100")[0]["settled"] == utc_iso(at(0, 960))
+    assert live.ledger.cash["gap250_pct100"] == D("123.2224")
+    assert rows(live.ledger, "gap250_pct100")[0]["settled"] == utc_iso(at(0, 960))
 
 
 def test_a_cutoff_missed_while_offline_is_counted_and_never_traded(live):
@@ -138,7 +138,7 @@ def test_a_cutoff_missed_while_offline_is_counted_and_never_traded(live):
     live.now = at(0, 620)
     live.forward.step()
     entries = live.ledger.entries()
-    assert len(entries) == 10 and {(e["state"], e["reason"]) for e in entries} == {("missed", "offline")}
+    assert len(entries) == 7 and {(e["state"], e["reason"]) for e in entries} == {("missed", "offline")}
     assert set(live.ledger.cash.values()) == {D(100)}
 
 
@@ -185,7 +185,7 @@ def test_a_game_in_progress_at_deployment_belongs_to_history(live, tmp_path):
     assert not coverage(live.ledger)["games"]
     second = live.open(1)
     live.run(second, 1, 590, 604)
-    assert [e["ticker"] for e in rows(live.ledger, "gap200_pct5")] == [second["ticker"]]
+    assert [e["ticker"] for e in rows(live.ledger, "gap250_pct5")] == [second["ticker"]]
     # History replays only the earlier game, in its own wallets.
     folder = tmp_path / "input/raw" / f"date={at(0, 0).date()}" / f"market={row['ticker']}"
     plain = (folder / "orderbook_ws.jsonl").read_text()
@@ -196,8 +196,8 @@ def test_a_game_in_progress_at_deployment_belongs_to_history(live, tmp_path):
     cash = dict(live.ledger.cash)
     with closing(Ledger(tmp_path / "history.db", "history", live.ledger.boundary, NOW)) as past:
         finish(History(live.world.root, past))
-        assert [e["ticker"] for e in rows(past, "gap200_pct5")] == [row["ticker"]]
-        assert past.cash["gap200_pct100"] == D("123.2224")
+        assert [e["ticker"] for e in rows(past, "gap250_pct5")] == [row["ticker"]]
+        assert past.cash["gap250_pct100"] == D("123.2224")
     assert live.ledger.cash == cash and {r.key for r in RECIPES} == set(cash)
 
 

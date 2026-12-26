@@ -44,7 +44,7 @@ def test_every_route_needs_sign_in_and_only_reads(tmp_path):
     config, store, app = _make_auth_app(tmp_path)
     try:
         client = app.test_client()
-        paths = [api.ROUTE, api.ROUTE + "/evidence", api.ROUTE + "/history/gap200_pct25"]
+        paths = [api.ROUTE, api.ROUTE + "/evidence", api.ROUTE + "/history/gap250_pct25"]
         assert [client.get(p).status_code for p in paths] == [401, 401, 401]
         assert client.get("/static/favorites.js").status_code == 302
         csrf = _extract_csrf(client.get("/login").data)
@@ -56,7 +56,7 @@ def test_every_route_needs_sign_in_and_only_reads(tmp_path):
         save(config.data_dir / "favorites", "history")
         shown = client.get(api.ROUTE)
         assert shown.headers["Cache-Control"] == "no-store" and shown.json["history"]["online"] is True
-        assert len(shown.json["history"]["recipes"]) == 20 and shown.json["forward"] is None
+        assert len(shown.json["history"]["recipes"]) == 12 and shown.json["forward"] is None
         assert client.get(paths[1]).status_code == 200
         for rule in app.url_map.iter_rules():
             if rule.rule.startswith(api.ROUTE):
@@ -91,7 +91,7 @@ def test_the_evidence_pack_holds_named_figures_only(tmp_path, monkeypatch, capsy
     data = api.overview(tmp_path, now)
     pack = evidence.build(data, now)
     assert "PRIVATE" not in evidence.text(data, now) and "KXBTC" not in evidence.text(data, now)
-    assert len(pack["history"]["combinations"]) == len(pack["forward"]["combinations"]) == 20
+    assert len(pack["history"]["combinations"]) == len(pack["forward"]["combinations"]) == 12
     assert set(pack["history"]["combinations"][0]) == set(evidence.FIELDS)
     assert pack["history"]["combinations"][0]["average_loss"] is None
     # The starting balance and bankruptcy are stated outright, so no reader has to work them out.

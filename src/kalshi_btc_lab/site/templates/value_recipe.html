@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% import 'bits.html' as bits with context %}
+{% block title %}{{ name }} · Apex Odds Paper{% endblock %}
+{% block refresh %}30{% endblock %}
+{% block main %}
+<p class="back"><a href="/compare/value">Cheap leaders</a></p>
+<h1>{{ name }}</h1>
+<p class="intro">{{ key|rule }}</p>
+<details><summary>What cheap means</summary><p>{{ text.IDEA }}</p><p>{{ text.OPINION }}</p></details>
+<div id="account" data-live>
+{% if not row %}{{ bits.missing('No results for this account yet.') }}{% else %}
+<dl class="facts">
+  <div><dt>After fees</dt><dd>{{ bits.net(row.net) }}</dd></div><div><dt>Money now</dt><dd>{{ row.balance|money }} <span class="soft">of {{ row.start|money }}</span></dd></div>
+  <div><dt>Won</dt><dd>{{ row.wins }} of {{ row.settled }}</dd></div><div><dt>Average win</dt><dd>{{ row.average_win|money if row.average_win else 'None yet' }}</dd></div>
+  <div><dt>Average loss</dt><dd>{{ row.average_loss|money if row.average_loss else 'None yet' }}</dd></div><div><dt>Biggest loss</dt><dd>{{ row.largest_loss|money if row.largest_loss else 'None yet' }}</dd></div>
+  <div><dt>Worst drop</dt><dd>{{ row.max_drawdown|money }}</dd></div><div><dt>Fees</dt><dd>{{ row.fees|money }}</dd></div>
+</dl>
+{% if row.missed_reasons %}<p>Missed: {% for code, n in row.missed_reasons.items() %}{{ text.SKIPS.get(code, code)|lower }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+{% endif %}
+{% if line %}{{ bits.line(line, row.start|money|replace('.00', '') if row else '$2,000') }}{% endif %}
+{% if games %}
+<h2>Games</h2><p class="soft">The newest {{ games|length }} of {{ detail.total }} that qualified.</p>
+<ol class="games">{% for g in games %}<li><a class="when" href="/games/{{ g.ticker }}">{{ g.closed|full }}</a><div><p>
+{%- if g.state == 'missed' %}Picked {{ g.side|side }} but missed it. {{ text.SKIPS.get(g.reason, 'Unknown reason') }}.
+{%- else %}Bought {{ g.quantity }} {{ g.side|side }} for {{ g.cost|money }} with fees. {% if g.net is not none %}{{ g.net|result }}.{% else %}Waiting for the result.{% endif %}{% endif %}</p>
+{% for b in g.buys %}<p class="soft">Minute {{ b.minute }}, {{ b.quantity }} at {{ b.price|cents }}. The app put its chance at {{ b.chance|percent }}.{% if b.seen %} {{ 'Checks passed' if checked else 'Reasons' }}: {{ b.seen|join(', ') }}.{% endif %}</p>{% endfor %}</div></li>{% endfor %}</ol>
+{% endif %}
+</div>
+{% endblock %}
