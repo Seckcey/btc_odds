@@ -6,7 +6,7 @@ from kalshi_btc_lab.site import words
 from kalshi_btc_lab.time_utils import parse_utc, resolve_timezone
 
 from .ledger import REMOVED, purchases
-from .recipes import PLAIN, POOR, RECIPES, SELLS, VALUE, dollars
+from .recipes import PLAIN, POOR, RECIPES, SELLS, VALUE, dollars, percent
 
 
 PACIFIC = resolve_timezone("America/Los_Angeles")
@@ -109,7 +109,9 @@ def wait(status):
 
 def cannot(short):
     if not short["quantity"]:
-        return f"Not enough cash to buy even one contract. This slot has {left(short['have'])}."
+        why = f"Not enough cash to buy even one contract. This slot has {left(short['have'])}."
+        return why if not short["need"] else (
+            f"{why} The recipe spends at most {percent(short['share'])} of that at a time, so it needs at least {dollars(short['need'], up=True)}.")
     n = short["quantity"]
     size = f"{n} contracts" if n > 1 else "1 contract"
     return (f"Not enough cash to buy. This slot has {dollars(short['have'])}. "

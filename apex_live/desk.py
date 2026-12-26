@@ -16,6 +16,7 @@ from kalshi_btc_lab.value.recipes import Bought
 
 from .exchange import Exchange, Expired, MARKET, Review, amount, check, within
 from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, split
+from .picks import cannot
 from .orders import intent, exit_plan
 from .recipes import (
     FAVORITES, LATE, NOTES, POOR, QUIET, RECIPES, SELLS, VALUE, candidate, cheap_leader, dollars, five_minute, moment,
@@ -193,7 +194,8 @@ class Desk(Ledger):
                     cash = amount(state["cash"], signed=True)
                     check(cash > 0, "No cash left. Release the allocation before starting again.")
                 short = shortfall(key, size, cash)
-                check(not short or short["need"], "That is too little cash for even one contract. Give this slot more.")
+                if short and not short["quantity"]:
+                    raise Review(cannot(short))
                 if short:
                     least, has = dollars(short["need"], up=True), dollars(cash)
                     raise Review(

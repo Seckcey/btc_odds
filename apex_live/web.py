@@ -23,7 +23,7 @@ from kalshi_btc_lab.site import words
 from kalshi_btc_lab.value.words import IDEA
 from kalshi_btc_lab.web import ROUND_TILE
 from .desk import Desk, FeedUnavailable
-from .recipes import FAVORITES, QUIET, RECIPES, VALUE, describe, dollars, shares, sizing
+from .recipes import FAVORITES, QUIET, RECIPES, VALUE, describe, dollars, least_cash, shares, sizing
 from .exchange import Review
 from .login import HOME, PORT
 from .public_login import PublicLogin, HOST
@@ -275,6 +275,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             recipe_name=words.name,
             describe=describe,
             shares=shares,
+            least={key: least_cash(key) for key in VALUE},
             sizing=sizing,
             scores=market_file("scores.json"),
             round_zone="America/Los_Angeles",

@@ -39,6 +39,17 @@ const assert = require("node:assert/strict");
     assert.match(await five.locator(".rule").innerText(),/5 minutes left.*at least \$250.*Up to 25%/);
     await five.locator("[name=budget]").fill("2");
     assert.match(await five.locator(".estimate").innerText(),/too little for one contract/);
+    // A share that can't pay for one contract at the recipe's lowest price is refused before it is sent.
+    await five.locator("select").selectOption("second_opinion");
+    await five.locator("[name=budget]").fill("41.54");
+    assert.equal(await five.locator(".estimate").innerText(),
+      "Not enough cash for one contract. This recipe spends at most 2% of it at a time, so the slot needs at least $41.55.");
+    await five.locator(".start").click();
+    assert(!(await five.locator("[name=quantity]").evaluate(e => e.validity.valid)));
+    assert.equal(await page.locator(".slot .on").count(),0);
+    await five.locator("[name=budget]").fill("41.55");
+    assert.match(await five.locator(".estimate").innerText(),/^Spends up to \$0\.83 .*may be too little for one contract\.$/);
+    assert(await five.locator("[name=quantity]").evaluate(e => e.validity.valid));
     // A cheap leader that buys in steps says so when its small ones are too small.
     await five.locator("select").selectOption("build_up");
     await five.locator("[name=budget]").fill("100");

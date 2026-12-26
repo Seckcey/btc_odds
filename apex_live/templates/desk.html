@@ -101,7 +101,7 @@
 <span class="pill {{ 'stuck' if a.short or a.halted else 'on' if a.running }}">{{ "Can’t buy" if a.short else "Finishing trade" if a.exits_only else "Running" if a.running else "Stopped itself" if a.halted else "Stopped" }}</span></div>
 {% if a.running or a.position or a.pending %}<h2>{{ recipe_name(a.recipe) }}</h2>{% endif %}
 {% if a.short and a.available >= 0 %}<div class="warn"><p>{{ p.cannot }}</p>
-<p>To fix: stop this slot, {% if a.short.fits %}set contracts per buy to {{ a.short.fits }} or fewer, then resume. Or free up its cash and start it with a bigger budget.{% else %}free up its cash and start it with a bigger budget.{% endif %}</p></div>{% endif %}
+<p>To fix: stop this slot, {% if a.short.fits %}set contracts per buy to {{ a.short.fits }} or fewer, then resume. Or {% elif a.short.need and not a.short.quantity %}then choose another recipe and resume. Or {% endif %}free up its cash and start it with a bigger budget.</p></div>{% endif %}
 {% if a.halted %}<div class="warn"><p>{{ halt(a.halted) }}</p>{{ action("keep_stopped","Keep it stopped","",a) }}</div>{% endif %}
 {% if a.position or a.pending or p.unavailable %}{{ pick(p) }}{% endif %}
 <div class="state">{% set now_does=stands(a,p) %}{% if now_does %}<p>{{ now_does }}</p>{% endif %}{% if p.skipped %}<p class="skipped">{{ p.skipped }}</p>{% endif %}
@@ -139,7 +139,7 @@
 {% for title,keys in groups %}<optgroup label="{{ title }}">
 {% for key in keys %}{% set r=recipes[key] %}{% set score=scores.get(key) %}{% set part=shares(key) %}
 <option value="{{ key }}" data-rule="{{ describe(r) }}"
- {% if part %}data-size="100" data-least="{{ part[0] }}" data-share="{{ part[1] }}"{% else %}data-size="{{ r.entry.contracts|int }}" data-band="{{ r.entry.min_ask }},{{ r.entry.max_ask }}"{% endif %}
+ {% if part %}data-size="100" data-least="{{ part[0] }}" data-share="{{ part[1] }}"{% if key in least %} data-need="{{ least[key] }}"{% endif %}{% else %}data-size="{{ r.entry.contracts|int }}" data-band="{{ r.entry.min_ask }},{{ r.entry.max_ask }}"{% endif %}
  data-real="{{ stats(a,key) }}" data-score="{{ practice(score) }}"
  {% if key == a.recipe %}selected{% endif %}>{{ recipe_name(key) }}{% if score %} · {{ gain(score.net) }} · {{ rate(score) }}{% endif %}</option>
 {% endfor %}</optgroup>{% endfor %}</select></label>

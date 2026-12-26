@@ -29,6 +29,13 @@ function update(form, selected=false) {
   if (share) {
     // These recipes spend a share of the slot's cash, so the number of contracts depends on the price.
     const spend = money * share / 100, least = money * Number(option.dataset.least) / 100;
+    const need = Number(option.dataset.need || 0);
+    if (money && money < need) {
+      const why = "Not enough cash for one contract. This recipe spends at most " + share +
+        "% of it at a time, so the slot needs at least " + cash(Math.ceil(need * 100 - 1e-6) / 100) + ".";
+      quantity.setCustomValidity(why);
+      return say(why, "bad");
+    }
     return say("Spends up to " + cash(spend) + " with fees on the first purchase" +
       (spend < 1 ? ". That may be too little for one contract." :
        ", and never more than " + contracts(size) + "." +

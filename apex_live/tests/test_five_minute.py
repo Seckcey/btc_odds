@@ -16,7 +16,7 @@ import pytest
 from apex_live.desk import Desk
 from apex_live.exchange import Exchange, Expired, within
 from apex_live.reader import LiveRound, scores
-from apex_live.recipes import FAVORITES, QUIET, RECIPES, SELLS, VALUE, describe, five_minute, share_cost
+from apex_live.recipes import FAVORITES, POOR, QUIET, RECIPES, SELLS, VALUE, describe, five_minute, least_cash, share_cost, shortfall
 from apex_live.tests.test_desk import BASE, Fake, OPEN, TICKER, fill, quote
 from kalshi_btc_lab.economics import OrderFeeAccumulator, net_buy_cost
 from kalshi_btc_lab.favorites.execution import order_for
@@ -93,6 +93,17 @@ def test_the_order_is_the_one_paper_would_send_up_to_a_hundred(percent, asks):
     # The slot's own limit wins, at the lowest price that fills it.
     capped, _ = ask(q, f"gap250_pct{percent}", cash="90", most=2)
     assert capped[2] == min(2, order[2]) and capped[1] <= order[1]
+
+
+@pytest.mark.parametrize("percent", (5, 10, 25, 50, 100))
+def test_the_least_cash_buys_one_contract_at_the_lowest_price_there_is(percent):
+    """These recipes name no lowest price. So the desk refuses only what can never buy, and names no amount that would do."""
+    q, key = after(), f"gap250_pct{percent}"
+    q["bids"], need = {"yes": [], "no": [["0.999", "500"]]}, least_cash(key)
+    assert ask(q, key, cash=need) == (("yes", D(".001"), 1), None) and shortfall(key, 100, need) is None
+    less = need - D(".0001")
+    assert ask(q, key, cash=less) == (None, POOR)
+    assert shortfall(key, 100, less) == dict(have=less, need=None, quantity=None, fits=0, share=D(percent) / 100)
 
 
 def test_down_is_bought_when_bitcoin_is_below():

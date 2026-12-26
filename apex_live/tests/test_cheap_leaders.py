@@ -3,6 +3,7 @@
 from datetime import timedelta
 from decimal import Decimal as D
 import json
+from pathlib import Path
 
 import pytest
 
@@ -14,12 +15,13 @@ from apex_live.login import issue
 from apex_live.orders import intent
 from apex_live.picks import WAIT_MESSAGES, recipe_picks
 from apex_live.reader import Decisions, LiveRound, scores
-from apex_live.recipes import AGAIN, NOTES, ODD, POOR, RECIPES, SKIPPED, UNCHECKED, VALUE, cheap_leader, share_cost, shares, sizing
+from apex_live.recipes import (AGAIN, NOTES, ODD, POOR, RECIPES, SKIPPED, UNCHECKED, VALUE, cheap_leader, dollars, least_cash, share_cost,
+                               shares, shortfall, sizing)
 from apex_live.tests.test_desk import BASE, Fake, OPEN, TICKER, fill, quote
 from apex_live.web import create_app
 from kalshi_btc_lab.favorites.execution import affordable
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso
-from kalshi_btc_lab.value.facts import CHECKS, REASONS, Facts
+from kalshi_btc_lab.value.facts import CHECKS, REASONS, Facts, judge
 from kalshi_btc_lab.value.ledger import Ledger as PaperLedger
 from kalshi_btc_lab.value.recipes import MINUTES, RECIPES as PAPER, Bought, ceiling, wishes
 from kalshi_btc_lab.value.report import Publisher, decision, seal
@@ -120,6 +122,40 @@ def test_the_order_is_papers_with_the_money_of_the_slot(recipe, cash):
     assert why is None and (side, limit, spent) == ("yes", price + D(".01"), share) and count == fits(budget, most)
     # Live keeps back a little more for fees, so it can be one contract short of Paper.
     assert min(100, affordable(limit, budget, D(1))) - 1 <= count <= affordable(limit, budget, D(1))
+
+
+class Steady:
+    """Bitcoin stands far above the price to beat and hardly moves, so every price for Up is a bargain."""
+    at = staticmethod(lambda second: 97210.55)
+    moves = staticmethod(lambda moment, minutes: 0.0)
+    variances = staticmethod(lambda second: {5: .01, 15: .01, 60: .01, 240: .01})
+
+
+def cheapest(recipe):
+    """The lowest price at which a recipe buys when everything else is right. Paper's own judge says from where on it calls a price cheap."""
+    opened = int(OPEN.timestamp())
+    for tenths in range(500, 1000):
+        price = D(tenths) / 1000
+        below = price - D(".01")
+        cheap = judge(5, opened, opened + 299, (below, 1 - price), Steady, 97000.0, lambda *_: below, {}, False, None).value
+        if recipe.wants(knows(5, price, value=cheap, again=cheap)):
+            return price
+
+
+@pytest.mark.parametrize("recipe", PAPER, ids=lambda r: r.key)
+def test_the_least_cash_buys_exactly_one_contract_at_the_lowest_price(recipe):
+    price, need = cheapest(recipe), least_cash(recipe.key)
+    q, less = look(5, value=told(5, knows(5, price)), yes=str(price - D(".02")), no=str(1 - price)), need - D(".0001")
+    assert ask(q, recipe.key, cash=need)[0] == ("yes", price + D(".01"), 1, recipe.share) and shortfall(recipe.key, 100, need) is None
+    assert ask(q, recipe.key, cash=less) == (None, POOR)
+    assert shortfall(recipe.key, 100, less) == dict(have=less, need=need, quantity=None, fits=0, share=recipe.share)
+
+
+def test_the_guide_names_the_least_and_the_most_of_these_amounts():
+    names = [min(VALUE, key=least_cash), max(VALUE, key=least_cash)]
+    assert names == ["eight_checks", "in_thirds"]
+    few, many = (f"{dollars(least_cash(key), up=True)} for **{RECIPES[key].name}**" for key in names)
+    assert f"That takes from {few} to {many}." in (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
 
 
 def test_the_slots_own_limit_and_its_free_cash_come_first():
@@ -507,7 +543,9 @@ def test_a_slot_with_a_removed_recipe_stops_and_keeps_its_money(desk):
         assert "Choose a recipe" in html and "Removed recipe" in html and REMOVED in html
         with pytest.raises(Review):
             restored.control("start")
-        restored.control("start", recipe="yardstick")
+        with pytest.raises(Review, match="at least .55.40"):
+            restored.control("start", recipe="yardstick")
+        restored.control("start", recipe="eight_checks")
         assert restored.slots[1]["running"] and D(restored.slots[1]["cash"]) == 40
         # A second start changes nothing more.
         again = Desk(desk.home, desk.feed, desk.client, desk.clock)

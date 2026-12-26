@@ -7,6 +7,7 @@ import re
 import pytest
 
 from apex_live.desk import Desk
+from apex_live.recipes import VALUE, least_cash
 from apex_live.astra_panel import panel
 from apex_live.astra_watch import atomic_json, project, update
 from apex_live.tests.test_desk import BASE, NOW, desk, fill
@@ -63,6 +64,19 @@ def test_a_slot_that_cannot_buy_looks_different_everywhere(desk):
     assert "Not enough cash to buy. This slot has $21.87. One buy of 25 contracts costs $22.79 or more." in card
     assert "set contracts per buy to 22 or fewer" in card and "Stop slot 1" in card
     assert "Not enough cash to buy" in part(html, "round-picks") and "1 of 4 running · 1 can’t buy" in html
+
+
+def test_a_share_that_is_too_small_looks_the_same_and_the_form_knows_it(desk):
+    desk.control("start", recipe="second_opinion", quantity=100, budget="50")
+    assert "Can’t buy" not in part(page(desk), "slot-1")
+    desk.save(dict(desk.slots[1], cash="40", net="-10", trades=1), dict(action="Kalshi settled the round", net="-10"))
+    html = page(desk)
+    card = part(html, "slot-1")
+    assert "Slot 1 can’t buy. It has $40.00 and needs $41.55." in part(html, "needs") and 'class="pill stuck">Can’t buy<' in card
+    assert "at most 2% of that at a time, so it needs at least $41.55." in card
+    assert "stop this slot, then choose another recipe and resume. Or free up its cash and start it with a bigger budget." in card
+    needed = dict(re.findall(r'<option value="(\w+)"[^>]* data-need="([^"]+)"', part(html, "slot-2")))
+    assert {key: D(cash) for key, cash in needed.items()} == {key: least_cash(key) for key in VALUE}
 
 
 def test_a_slot_that_stopped_itself_can_be_left_stopped(desk):

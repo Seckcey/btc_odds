@@ -231,7 +231,7 @@ def test_form_replay_and_unknown_recipes(desk):
             post("/", action="start", recipe=key, slot="2", quantity="10", budget="15", rev="0").status_code
             == 400
         )
-    args = dict(action="start", recipe="second_opinion", slot="2", quantity="10", budget="15", rev="0")
+    args = dict(action="start", recipe="second_opinion", slot="2", quantity="10", budget="50", rev="0")
     post("/", **args)
     assert desk.slots[2]["running"] and not desk.s["running"]
     post("/", action="stop_all")

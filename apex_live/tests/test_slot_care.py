@@ -12,7 +12,7 @@ from apex_live import astra_watch as watch
 from apex_live.desk import Desk
 from apex_live.exchange import Review
 from apex_live.picks import needs, recipe_picks
-from apex_live.recipes import QUIET, RECIPES, most_it_can_cost, shortfall
+from apex_live.recipes import QUIET, most_it_can_cost, shortfall
 from apex_live.tests.test_desk import NOW, desk, fill, quote
 
 T = int(NOW.timestamp())
@@ -79,22 +79,38 @@ def test_the_costs_that_the_form_repeats(n, low, high):
     assert [most_it_can_cost(D(p), D(n)) for p in ("0.905", "0.958")] == [D(low), D(high)]
 
 
-def test_a_recipe_that_buys_a_share_can_always_find_a_price():
-    assert not any(shortfall(key, 100, D(".40")) for key in RECIPES if key not in QUIET)
-
-
 def test_a_recipe_that_buys_a_share_cannot_buy_with_nothing(desk):
     desk.control("start", recipe="gap250_pct100", quantity=50, budget="10")
     state = desk.slots[1]
     desk.save(dict(state, cash="0", net="-10", trades=1), dict(action="Kalshi settled the round", net="-10"))
-    assert slot(desk)["short"] == dict(have=D(0), need=None, quantity=None, fits=0)
+    assert slot(desk)["short"] == dict(have=D(0), need=None, quantity=None, fits=0, share=D(1))
     assert recipe_picks(desk.view())[1]["cannot"] == "Not enough cash to buy even one contract. This slot has $0.00."
     assert asks(desk) == ["Slot 1 can’t buy. It has $0.00 left."]
     assert watch.inspect_frame(frame(desk), T) == {"cash-1": "Slot 1 can’t buy. Its cash is too low."}
     desk.control("stop")
     desk.control("release")
-    with pytest.raises(Review, match="too little cash for even one contract"):
+    with pytest.raises(Review, match="Not enough cash to buy even one contract. This slot has .0.01.$"):
         desk.control("start", recipe="gap250_pct100", quantity=50, budget=".01")
+
+
+def test_a_share_that_never_pays_for_one_contract_is_refused_and_told(desk):
+    """2% of $41.54 is less than one contract costs with fees at 80¢, the lowest price of this recipe."""
+    few = "Not enough cash to buy even one contract. This slot has {}. The recipe spends at most 2% of that at a time, so it needs at least $41.55."
+    with pytest.raises(Review) as refused:
+        desk.control("start", recipe="second_opinion", quantity=100, budget="41.54")
+    assert str(refused.value) == few.format("$41.54") and not desk.s["funded"] and not desk.view()["history"]
+    desk.control("start", recipe="second_opinion", quantity=100, budget="41.55")
+    assert slot(desk)["short"] is None and not asks(desk)
+    desk.save(dict(desk.slots[1], cash="40.1099", net="-1.4401", trades=1), dict(action="Kalshi settled the round", net="-1.4401"))
+    assert recipe_picks(desk.view())[1]["cannot"] == few.format("$40.10")
+    assert asks(desk) == ["Slot 1 can’t buy. It has $40.10 and needs $41.55."]
+    assert watch.inspect_frame(frame(desk), T) == {"cash-1": "Slot 1 can’t buy. Its cash is too low."}
+    desk.control("stop")
+    with pytest.raises(Review, match="at least .41.55"):
+        desk.control("start")
+    # A recipe that spends twice as much of it can buy.
+    desk.control("start", recipe="eight_checks")
+    assert desk.s["running"] and slot(desk)["short"] is None and not asks(desk)
 
 
 def test_a_running_slot_says_it_cannot_buy_whatever_the_price_does(desk):

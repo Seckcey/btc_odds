@@ -27,6 +27,8 @@ from .exchange import amount, check
 QUIET = {r.key: r for r in (*BASE, *TRIALS)}
 RECIPES = {**VALUE, **FAVORITES, **QUIET}
 BASE_KEYS = {r.key for r in BASE}
+# The lowest price at which each cheap leader buys. The rules of the others name none, or have it as `min_ask`.
+CHEAPEST = {**dict.fromkeys(VALUE, D(".80")), "near_sure": D(".901"), "calm_leader": D(".901"), "seventies": D(".70")}
 # Every other recipe waits for the result.
 SELLS = {k: r.entry for k, r in QUIET.items() if not r.hold}
 
@@ -102,16 +104,25 @@ def shortfall(key, quantity, cash):
 
     `fits` is the largest size that the cash buys at the highest asking price of the recipe. A purchase that needs
     several offers can cost a little more. Then the desk skips it and says so. A recipe that spends a share of the cash
-    has no fixed size. Until almost nothing is left there is a price that fits, so the desk reports its missed chances.
+    has no fixed size. There the largest share has to pay for one contract. `need` names the cash for that only where the
+    rule has a lowest price. A five-minute recipe has none, so the desk reports its missed chances.
     """
     if key not in QUIET:
-        return dict(have=cash, need=None, quantity=None, fits=0) if cash < share_cost(LEAST_PRICE, 1) else None
+        need = least_cash(key)
+        return None if cash >= need else dict(
+            have=cash, need=need if key in VALUE else None, quantity=None, fits=0, share=shares(key)[1] / 100)
     low, high = (D(str(p)) for p in (QUIET[key].entry.min_ask, QUIET[key].entry.max_ask))
     need = most_it_can_cost(low, D(quantity))
     if cash >= need:
         return None
     fits = next((n for n in range(quantity, 0, -1) if most_it_can_cost(high, D(n)) <= cash), 0)
     return dict(have=cash, need=need, quantity=quantity, fits=fits)
+
+
+def least_cash(key):
+    """The least a slot needs to buy one contract with a recipe that spends a share of its cash, at the lowest price."""
+    price = ceiling(CHEAPEST[key]) if key in VALUE else LEAST_PRICE
+    return (100 * share_cost(price, 1) / shares(key)[1]).quantize(D(".0001"), rounding=ROUND_CEILING)
 
 
 def share_cost(limit, quantity):
