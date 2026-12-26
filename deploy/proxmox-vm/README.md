@@ -253,7 +253,7 @@ print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fet
   $SUDO mkdir ../data.new
   if [ -s ../previous/backup ]; then  # Without a backup the new version never started.
     BACKUP=$(awk '{print $NF}' ../previous/backup)
-    { [ "$(wc -w < ../previous/backup)" = 1 ] || $SUDO sha256sum --status -c ../previous/backup; } &&  # An older switch noted only the name.
+    { [ "$(wc -w < ../previous/backup)" = 1 ] || $SUDO sha256sum --status -c ../previous/backup > /dev/null; } &&  # An older switch noted only the name.
       NAMES=$($SUDO tar -tf "$BACKUP") &&
       { ! grep -q '^data/discovery/' <<< "$NAMES" || $SUDO tar -C ../data.new -xf "$BACKUP" data/discovery; } &&
       EARLIER=$(study ../data.new/data/discovery) ||

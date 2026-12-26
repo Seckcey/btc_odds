@@ -292,7 +292,7 @@ print(*(begun and db.execute("SELECT version FROM cohorts ORDER BY id DESC").fet
   mkdir data.new
   if [ -s last-backup ]; then  # Without a backup the new version never started.
     BACKUP=$(awk '{print $NF}' last-backup)
-    { [ "$(wc -w < last-backup)" = 1 ] || sha256sum --status -c last-backup; } &&  # An older switch noted only the name.
+    { [ "$(wc -w < last-backup)" = 1 ] || sha256sum --status -c last-backup > /dev/null; } &&  # An older switch noted only the name.
       NAMES=$(tar -tf "$BACKUP") &&
       { ! grep -q '^data/discovery/' <<< "$NAMES" || tar --no-same-owner -C data.new -xf "$BACKUP" data/discovery; } &&
       EARLIER=$(study data.new/data/discovery) ||
@@ -354,7 +354,7 @@ exec 9> .lock && flock -n 9 || stop "Another step is still running here. Wait un
 [ -s last-backup ] || stop "The last switch stopped before its backup, so it never touched the data."
 FILE=$(awk '{print $NF}' last-backup)
 # An older switch noted only the name, without a checksum.
-[ "$(wc -w < last-backup)" = 1 ] || sha256sum --status -c last-backup || stop "$FILE is damaged or gone. Don't use it."
+[ "$(wc -w < last-backup)" = 1 ] || sha256sum --status -c last-backup > /dev/null || stop "$FILE is damaged or gone. Don't use it."
 rm -rf data.new
 [ "$(tar -xOf "$FILE" revision)" = "$(cat revision)" ] || stop "$FILE is from another version."
 [ "$(df --output=avail -B1 . | tail -1)" -gt "$(stat -c %s "$FILE")" ] || stop "Not enough free disk space."

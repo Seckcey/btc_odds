@@ -219,9 +219,10 @@ def test_a_changed_backup_never_replaces_the_data(tmp_path):
     for note in ("backup-1.tar\n", hashlib.sha256(b"the data").hexdigest() + "  backup-1.tar\n"):
         (tmp_path / "last-backup").write_text(note)
         assert bash(check, tmp_path).stdout == "backup-1.tar\n"
-    (tmp_path / "backup-1.tar").write_text("the date")
-    done = bash(check, tmp_path)
-    assert done.returncode == 1 and done.stdout.startswith("backup-1.tar is damaged or gone.")
+    for spoil in (lambda file: file.write_text("the date"), Path.unlink):
+        spoil(tmp_path / "backup-1.tar")
+        done = bash(check, tmp_path)
+        assert done.returncode == 1 and done.stdout.startswith("backup-1.tar is damaged or gone.")
 
 
 def test_the_server_remembers_the_backup_that_going_back_needs():
