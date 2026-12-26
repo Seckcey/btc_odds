@@ -8,10 +8,34 @@ import sqlite3
 
 from kalshi_btc_lab.time_utils import utc_iso
 from .exchange import amount, check
-from .recipes import RECIPES
+from .recipes import RECIPES, shortfall
 
 SLOTS = (1, 2, 3, 4)
 REMOVED = "This slot’s recipe is no longer in the app. Choose another one."
+
+
+# What the owner asked of a slot, and how a slot can stop without being asked.
+ASKED = ("Started", "Resumed", "Stopped", "Paused buys", "Resumed exits only", "Released allocation")
+BY_ITSELF = (
+    "Stopped for review", "Order rejected. Stopped.", "Recipe removed. Stopped.",
+    "Verified no purchase after settlement. Stopped.", "Verified settlement without a sale. Stopped.",
+)
+
+
+# What the page shows of a row. Each is one word, number or time.
+LISTED = ("time", "slot", "code", "amount", "reason", "limit", "side", "net", "qty", "recipe", "fees", "gross", "ticker")
+
+
+def shown(body):
+    """One row for the activity list. A damaged one must not take the page and its stop buttons away."""
+    try:
+        row = json.loads(body)
+    except (TypeError, ValueError):
+        row = None
+    if (not isinstance(row, dict) or not isinstance(row.get("action"), str)
+            or any(isinstance(row.get(name), (dict, list)) for name in LISTED)):
+        return dict(slot="All", action="This entry can’t be read")
+    return row
 
 
 def initial(slot):
@@ -130,6 +154,13 @@ class Ledger:
             if s["owner_key"]:
                 check(self.client and self.client.key_id == s["owner_key"], "Use the original account key.")
             self.validate(s)
+        # The slots share the activity list, so a busy slot can push out what matters for another one. Keep that apart.
+        self.asked, self.halted, self.bought, self.skipped = ({i: None for i in SLOTS} for _ in range(4))
+        marks = ("Bought", *ASKED, *BY_ITSELF)
+        self.note(self.db.execute(
+            "SELECT body FROM history WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.action') END "
+            f"IN ({','.join('?' * len(marks))}) ORDER BY id", marks
+        ))
         # Nobody can say any more when a removed recipe would buy or sell. Its slot keeps its money and history, and
         # an open trade waits for the result.
         stop = [s for s in self.slots.values() if s["running"] and s["recipe"] not in RECIPES]
@@ -153,9 +184,35 @@ class Ledger:
         check(not s["running"] or s["funded"])
         check(not s["exits_only"] or s["running"])
 
+    def note(self, rows):
+        """These notes are only for the page. A row that is damaged must never stop the desk or an order."""
+        rows = iter(rows)
+        while True:
+            try:
+                row = next(rows)
+                self.remember(row if isinstance(row, dict) else json.loads(row[0]))
+            except StopIteration:
+                return
+            except (ArithmeticError, LookupError, TypeError, ValueError):
+                continue
+            except sqlite3.Error:
+                return
+
+    def remember(self, row):
+        """For the page only: who stopped a slot, when it last bought, and that its last missed chance is over."""
+        i, action = row.get("slot", 1), row["action"]
+        if action in ASKED:
+            self.asked[i], self.halted[i] = action, None
+        elif action in BY_ITSELF and self.asked.get(i) != "Stopped":
+            self.halted[i] = row
+        elif action == "Bought":
+            self.bought[i] = row["time"]
+        if action in ("Bought", "Started", "Resumed"):
+            self.skipped[i] = None
+
     def commit(self, changes, *, new_cap=False, cap=None):
         """Caller holds the desk lock. A group settlement or global stop is indivisible."""
-        updated = {}
+        updated, rows = {}, []
         with self.db:
             if new_cap:
                 self.db.execute(
@@ -192,11 +249,13 @@ class Ledger:
                 if event:
                     row = dict(time=utc_iso(self.clock()), slot=i, recipe=state["recipe"], **event)
                     self.db.execute("INSERT INTO history(body) VALUES(?)", (json.dumps(row),))
+                    rows.append(row)
         self.slots.update(updated)
         if new_cap:
             self.cap = cap
             self.cap_rev += 1
         self.version += 1
+        self.note(rows)
 
     def save(self, state, event):
         self.commit([(state, event)])
@@ -281,17 +340,20 @@ class Ledger:
                         order_ref=pending["payload"]["client_order_id"] if pending else None,
                         receipt=pending.get("order_id") if pending else None,
                         pending_ticker=pending["payload"]["ticker"] if pending else None,
-                        pending_at=pending["at"] if pending else None,
+                        pending_at=pending.get("at") if pending else None,
                         pending_side=pending["outcome"] if pending else None,
                         pending_qty=pending["payload"]["count"] if pending else None,
                         exposure=risk,
                         reserved=held,
+                        # A slot that still finishes a trade or an order has its cash in there.
+                        short=shortfall(s["recipe"], s["quantity"], amount(s["cash"], signed=True))
+                        if s["running"] and not (pos or pending) else None,
+                        halted=self.halted[i] if not s["running"] else None,
+                        bought=self.bought[i],
+                        skipped=self.skipped[i],
                     )
                 )
-            history = [
-                json.loads(r[0])
-                for r in self.db.execute("SELECT body FROM history ORDER BY id DESC LIMIT 60")
-            ]
+            history = [shown(r[0]) for r in self.db.execute("SELECT body FROM history ORDER BY id DESC LIMIT 60")]
             return dict(
                 slots[0],
                 slots=slots,

@@ -48,6 +48,42 @@ const assert = require("node:assert/strict");
     await page.screenshot({path:"/out/five-setup.png"});
     await five.locator("select").selectOption("no_stop");
     assert.equal(await five.locator(".size-label").innerText(),"Contracts per buy");
+    // An empty slot suggests no budget. A size that its cash can never buy is refused before it is sent.
+    const third = page.locator("#slot-3");
+    assert.equal(await third.locator("[name=budget]").inputValue(),"");
+    await third.locator("select").selectOption("settle");
+    await third.locator("[name=quantity]").fill("25");
+    assert.match(await third.locator(".estimate").innerText(),/^One buy costs \$22\.79 to \$24\.04 with fees\.$/);
+    await third.locator("[name=budget]").fill("20.90");
+    assert.match(await third.locator(".estimate").innerText(),/^Not enough cash\. One buy costs \$22\.79 .* Use 21 or fewer\.$/);
+    await third.locator(".start").click();
+    assert(!(await third.locator("[name=quantity]").evaluate(e => e.validity.valid)));
+    assert.equal(await page.locator(".slot .on").count(),0);
+    await third.locator("[name=budget]").fill("23");
+    assert.match(await third.locator(".estimate").innerText(),/only when the price is low\. Use 23 or fewer to cover the highest price/);
+    assert(await third.locator("[name=quantity]").evaluate(e => e.validity.valid));
+    await third.locator("[name=budget]").fill("30");
+    assert.match(await third.locator(".estimate").innerText(),/can cost all of that. After one, this slot may not have enough for this size/);
+    await third.locator("[name=budget]").fill("46");
+    assert.match(await third.locator(".estimate").innerText(),/After one, this slot may not have enough for this size/);
+    await third.locator("[name=budget]").fill("90");
+    assert.match(await third.locator(".estimate").innerText(),/A lost trade can cost all of that\. Practice used 100 contracts/);
+    // The form and the desk agree to the last digit. test_slot_care.py has the same numbers.
+    const enough = await third.locator("form.setup").evaluate((form, rows) => {
+      const {budget, quantity} = form.elements;
+      budget.disabled = true;
+      const ok = (n, money) => {
+        quantity.value = n;
+        budget.dataset.cash = money;
+        quantity.dispatchEvent(new Event("input", {bubbles:true}));
+        return quantity.validity.valid;
+      };
+      const answers = rows.map(([n, exact, less]) => [ok(n, exact), ok(n, less)]);
+      budget.disabled = false;
+      return answers;
+    }, [[1,"0.9212","0.92119"],[7,"6.3879","6.38789"],[25,"22.7880","22.78799"],[100,"91.1219","91.12189"]]);
+    assert.deepEqual(enough, Array(4).fill([true,false]));
+    assert.match(await page.locator("#needs.calm").innerText(),/No slot is running/);
     const first = page.locator("#slot-1");
     await first.locator("select").selectOption("settle");
     assert.equal(await first.locator("[name=quantity]").inputValue(),"100");
@@ -76,6 +112,13 @@ const assert = require("node:assert/strict");
     await page.setViewportSize({width:375,height:812});
     await page.screenshot({path:"/out/mobile.png",fullPage:true});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const net = await page.locator("#activity th").filter({hasText:"Net"}).boundingBox();
+    assert(net.x + net.width <= 375, "The result of a trade is visible without scrolling sideways");
+    // The bar with the stop button stays in view, and hides nothing that a link jumps to.
+    await page.evaluate(()=>document.querySelector("#slot-4").scrollIntoView());
+    const bar = await page.locator("nav").boundingBox(), card = await page.locator("#slot-4").boundingBox();
+    assert(bar.y >= 0 && bar.y < 2 && card.y >= bar.y + bar.height);
+    await page.screenshot({path:"/out/mobile-bar.png"});
     await page.locator("nav .stop").click();
     assert.equal(await page.locator(".slot .on").count(),0);
     assert.deepEqual(errors,[]);

@@ -92,6 +92,28 @@ def most_it_can_cost(limit, quantity):
     return net_buy_cost(limit, quantity) + D(".01") + quantity * D(".0001")
 
 
+def dollars(value, up=False):
+    """Whole cents. A price is rounded up and cash down, so the text never promises more than there is."""
+    return f"${value.quantize(D('.01'), rounding=ROUND_CEILING if up else ROUND_FLOOR):,.2f}"
+
+
+def shortfall(key, quantity, cash):
+    """What a slot without a trade lacks when its cash can never buy its size. None while some price of the recipe fits.
+
+    `fits` is the largest size that the cash buys at the highest asking price of the recipe. A purchase that needs
+    several offers can cost a little more. Then the desk skips it and says so. A recipe that spends a share of the cash
+    has no fixed size. Until almost nothing is left there is a price that fits, so the desk reports its missed chances.
+    """
+    if key not in QUIET:
+        return dict(have=cash, need=None, quantity=None, fits=0) if cash < share_cost(LEAST_PRICE, 1) else None
+    low, high = (D(str(p)) for p in (QUIET[key].entry.min_ask, QUIET[key].entry.max_ask))
+    need = most_it_can_cost(low, D(quantity))
+    if cash >= need:
+        return None
+    fits = next((n for n in range(quantity, 0, -1) if most_it_can_cost(high, D(n)) <= cash), 0)
+    return dict(have=cash, need=need, quantity=quantity, fits=fits)
+
+
 def share_cost(limit, quantity):
     """The most a purchase can cost, so a share of the cash is a real limit.
 
@@ -112,6 +134,7 @@ UNKNOWN = {
 LATE = "The five-minute moment passed. Waiting for the next round."
 ODD = "Not a standard 15-minute round. Skipped this round."
 POOR = "Not enough slot cash for one contract."
+LEAST_PRICE = D(".001")
 AGAIN = "Waiting for a fresh price."
 
 

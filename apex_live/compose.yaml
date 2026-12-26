@@ -33,7 +33,6 @@ services:
     volumes:
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/private:/private
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/market:/prices:ro
-      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/config:/astra/config:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/in:/astra/in
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/watch:/astra/watch:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/ask:/astra/ask:ro
@@ -57,9 +56,8 @@ services:
         max-file: "3"
   watch:
     <<: *observer
-    command: ["python","-m","apex_live.astra_watch","/astra/in/desk.json","/astra/watch/report.json","--policy","/astra/config/watch.json"]
+    command: ["python","-m","apex_live.astra_watch","/astra/in/desk.json","/astra/watch/report.json"]
     volumes:
-      - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/config:/astra/config:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/in:/astra/in:ro
       - ${APEX_ROOT:-/srv/kalshi-btc-lab}/apex-live/astra/watch:/astra/watch
     healthcheck:

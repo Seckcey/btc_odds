@@ -2,7 +2,7 @@
 .aw-header,.aw-brand,.aw-shortcuts,#aw-ask{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .aw-header{padding:16px 22px;border-bottom:1px solid #2b465f;justify-content:space-between}
 .aw-brand{color:#73e7ce}.aw-brand h2{color:#f1f7ff;font-size:21px}
-.aw-header span,#astra small,#aw-review{font-size:13px;color:#a9bfd7}
+.aw-header span,#astra small{font-size:13px;color:#a9bfd7}
 .aw-stamp{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 #aw-health{border-radius:20px;background:#483923;color:#ffda90;font-size:13px;padding:5px 12px}
 #aw-health::before{content:"";background:currentColor;border-radius:50%;width:7px;height:7px;display:inline-block;margin-right:7px}
@@ -15,7 +15,7 @@
 #aw-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:17px}
 #aw-totals span{display:block;color:#aec2d9;font-size:13px}
 #aw-totals b{font-size:clamp(16px,2.1cqw,24px);font-weight:630;letter-spacing:-.03em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-#aw-issues:not(:empty){margin-top:12px;color:#ffce91;font-size:14px;background:#342a26;border-left:3px solid #ffb66f;padding:9px 12px;border-radius:4px}
+#aw-issues{list-style:none;margin:0;padding:0}#aw-issues li+li{margin-top:6px}#aw-issues:not(:empty){margin-top:12px;color:#ffce91;font-size:14px;background:#342a26;border-left:3px solid #ffb66f;padding:9px 12px;border-radius:4px}
 #aw-trades{color:#dce9f7;padding-block:10px;border-bottom:1px solid #2d455c;font-size:14px}
 #aw-note,#aw-events{font-size:14px;color:#b9cde3}
 #aw-alerts{margin-top:16px}
@@ -25,9 +25,9 @@
 #aw-log>div{max-width:94%;line-height:1.48;align-self:flex-start;border-radius:4px 12px 12px;background:#1a3048;padding:11px 14px;font-size:15px;overflow-wrap:anywhere}
 #aw-log .aw-question{background:#15403e;border-radius:12px 4px 12px 12px;align-self:flex-end}
 #aw-log small{display:block;margin-top:5px}
-#aw-clear{color:#9bbddb;background:none;border:none;padding:2px;min-height:28px;font-size:13px}
+#aw-clear{color:#9bbddb;background:none;border:none;padding:2px 6px;min-height:42px;font-size:13px}
 .aw-shortcuts{gap:6px}
-.aw-shortcuts button{background:#122238;border-color:#395875;border-radius:18px;padding:6px 11px;min-height:34px;font-weight:520;font-size:13px;color:#bbddff}
+.aw-shortcuts button{background:#122238;border-color:#395875;border-radius:18px;padding:6px 13px;min-height:42px;font-weight:520;font-size:13px;color:#bbddff}
 .aw-shortcuts button:hover{background:#233f5c}
 #aw-ask{gap:8px;flex-wrap:nowrap;margin-block:12px 7px}
 #aw-ask input{min-width:0;margin:0;font-size:15px}

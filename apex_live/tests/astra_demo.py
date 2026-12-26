@@ -79,13 +79,12 @@ def demo_desk(home):
                 view["slots"][1].update(pending=True,selling=True,pending_side="yes",pending_qty="4",
                                         pending_at=utc(now-95).isoformat())
             if case == "stopped":
-                view["slots"][1]["running"] = False
-            frame = project(view,market,case!="worker",now,started=simulation.first,
-                            watched=(1,2),expected_cap="10.00")
+                view["slots"][1].update(running=False, halted=dict(action="Stopped for review"))
+            if case == "short":
+                view["slots"][1].update(short=dict(need="22.79"), position=None)
+            frame = project(view,market,case!="worker",now)
             if case == "stale":
                 frame["at"] -= 90
-            if case == "review":
-                frame["started"] = now - 7 * 86400
             if case != "pause":
                 current = simulation.record(view,market,now)
                 history = [*simulation.history,current]

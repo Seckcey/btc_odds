@@ -308,12 +308,13 @@ def test_after_loss_no_refill_no_new_entry_without_cash(desk):
     desk.step()
     assert desk.s["trades"]==1 and not desk.s["wins"]
     desk.clock=lambda:NOW
-    desk.control("stop")
-    desk.control("start")
     desk.feed.write_text(json.dumps(dict(quote(),ticker="KXBTC15M-26DEC182130-30")))
     desk.step()
     assert D(desk.s["cash"])==D("7.4848") and len(desk.client.sent)==1
     assert desk.statuses[1]=="Not enough slot cash for this size."
+    desk.control("stop")
+    with pytest.raises(Review, match="Not enough cash to buy"):
+        desk.control("start")
 
 
 def test_position_check_and_signal_disappearing_before_submit(desk):

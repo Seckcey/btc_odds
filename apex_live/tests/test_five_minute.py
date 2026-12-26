@@ -659,3 +659,20 @@ def test_the_page_uses_papers_names(desk):
     for title in ("Cheap leaders", "Five-minute favorites", "When prices are calm"):
         assert page.count(f'<optgroup label="{title}">') == 3
     assert "Up to 25% of its cash" in page and "Removed recipe" not in page and "Choose a recipe" not in page
+
+
+def test_a_price_that_rises_during_the_account_check_is_a_missed_chance(desk):
+    start(desk, cash="10")
+    at(desk, 1)
+    market = desk.client.market
+
+    def dearer(ticker):
+        at(desk, 2, no="0.01")
+        return market(ticker)
+
+    desk.client.market = dearer
+    desk.step()
+    assert not desk.client.sent and desk.view()["slots"][0]["skipped"]["reason"] == "Not enough slot cash for one contract."
+    at(desk, 200)
+    desk.step()
+    assert "passed" in desk.statuses[1] and desk.view()["slots"][0]["skipped"]

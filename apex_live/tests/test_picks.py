@@ -58,7 +58,7 @@ def test_slot_blockers_never_look_like_normal_waiting(desk):
     desk.statuses[1] = "Not enough slot cash for this size."
     assert "enough cash" in picks(desk)[1]["waiting"]
     desk.save(dict(desk.s, running=False), dict(action="Stopped for review", reason="test"))
-    assert "Stopped for review" in picks(desk)[1]["notice"]
+    assert picks(desk)[1]["notice"] == "This slot stopped itself. Its card on the desk says why."
 
 
 def test_sale_is_separate_and_history_is_scoped_to_recipe_and_slot(desk):
@@ -127,7 +127,7 @@ def test_popout_excludes_private_references_and_unfilled_orders(desk):
     fill(desk, 0, 0, 0)
     assert "missed" in picks(desk)[1] and "side" not in picks(desk)[1]
     html = client.get("/", base_url=BASE).get_data(as_text=True)
-    assert html.count("No contracts bought at") == 2
+    assert html.count("No contracts bought at") == 1
     assert TICKER in html and len(desk.client.sent) == 1
     desk.worker_ok = lambda: False
     stalled = client.get("/round", base_url=BASE).get_data(as_text=True)

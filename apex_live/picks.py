@@ -5,8 +5,8 @@ from decimal import Decimal
 from kalshi_btc_lab.site import words
 from kalshi_btc_lab.time_utils import parse_utc, resolve_timezone
 
-from .ledger import purchases
-from .recipes import PLAIN, RECIPES, SELLS, VALUE
+from .ledger import REMOVED, purchases
+from .recipes import PLAIN, POOR, RECIPES, SELLS, VALUE, dollars
 
 
 PACIFIC = resolve_timezone("America/Los_Angeles")
@@ -28,13 +28,55 @@ CLEAR = ("Waiting until five minutes", "Not ready when five", "No fresh Bitcoin"
          "The five-minute moment", "Checking Bitcoin", "Waiting for enough", "No Bitcoin reading", "Kalshi shows another")
 
 
-def clock(value, *, date=False):
+def pacific(value):
+    """None for a damaged time, also for one at the very edge of the calendar."""
     when = parse_utc(value)
-    if not when:
+    try:
+        return when.astimezone(PACIFIC) if when else None
+    except OverflowError:
+        return None
+
+
+def clock(value, *, date=False):
+    local = pacific(value)
+    if not local:
         return "time unavailable"
-    local = when.astimezone(PACIFIC)
     prefix = local.strftime("%b %d · ") if date else ""
     return prefix + local.strftime("%I:%M:%S %p %Z").lstrip("0")
+
+
+def day(value):
+    local = pacific(value)
+    return local.strftime("%b %d") if local else "date unavailable"
+
+
+def seconds(since, now):
+    """None for a damaged time, so the page still opens with its stop buttons."""
+    when = parse_utc(since)
+    return (now - when).total_seconds() if when else None
+
+
+def ago(bought, now):
+    """When a slot last bought. A slot that runs for days without buying should stand out."""
+    if not bought:
+        return "No purchase yet."
+    age = seconds(bought, now)
+    if age is None:
+        return "The time of its last purchase is unavailable."
+    days = int(age // 86400)
+    return f"Last bought {clock(bought, date=True)}" + (f", {days} day{'s' if days > 1 else ''} ago." if days > 0 else ".")
+
+
+def stands(slot, pick):
+    """What a slot does now, for its card. The pill, a warning or the open trade already says the rest."""
+    if pick.get("waiting"):
+        return pick["waiting"]
+    status = slot["status"]
+    if pick.get("side") and status in ("Holding to settlement.", "Watching for an exit."):
+        return None
+    if slot["pending"] and status.startswith(("Awaiting confirmation", "Waiting for confirmation", "Checking fills")):
+        return None
+    return None if slot["short"] or slot["halted"] or status.startswith(("Stopped", "Trading stopped")) else status
 
 
 def number(value):
@@ -61,16 +103,75 @@ def plan(key, running, more=False):
     return "This recipe waits for the final result."
 
 
+def wait(status):
+    return status if status in PLAIN or status.startswith(CLEAR) else WAIT_MESSAGES.get(status, "No purchase in progress.")
+
+
+def cannot(short):
+    if not short["quantity"]:
+        return f"Not enough cash to buy even one contract. This slot has {left(short['have'])}."
+    n = short["quantity"]
+    size = f"{n} contracts" if n > 1 else "1 contract"
+    return (f"Not enough cash to buy. This slot has {dollars(short['have'])}. "
+            f"One buy of {size} costs {dollars(short['need'], up=True)} or more.")
+
+
+def left(cash):
+    return dollars(max(cash, Decimal(0)))
+
+
+def halt(event):
+    """Why the desk stopped a slot that its owner had left running."""
+    action = event["action"]
+    if action == "Order rejected. Stopped.":
+        return f"Kalshi didn’t accept an order ({event.get('code', 'no reason given')})."
+    return {
+        "Recipe removed. Stopped.": REMOVED,
+        "Verified no purchase after settlement. Stopped.": "An order was never confirmed. Kalshi shows that it bought nothing.",
+        "Verified settlement without a sale. Stopped.": "A sale was never confirmed. The trade waited for the result instead.",
+    }.get(action, event.get("reason") or "It needs a check.")
+
+
+def needs(view, picks, worker_ok, now, alerts=()):
+    """Everything that waits for the owner, for the top of the page. A stop, limit or pause they chose is not on it."""
+    found = [] if worker_ok else [dict(text="The order worker isn’t responding. Check your Kalshi portfolio.")]
+    found += [dict(text=text) for text in alerts]
+    for s in view["slots"]:
+        n, skipped = s["slot"], s["skipped"] or {}
+        name, say = f"Slot {n}", []
+        if s["halted"]:
+            say.append(f"{name} stopped itself. {halt(s['halted'])}")
+        if Decimal(s["cash"]) < 0:
+            say.append(f"{name} was charged more than its cash. It buys nothing until that is covered.")
+        elif s["short"]:
+            has, need = s["short"]["have"], s["short"]["need"]
+            say.append(f"{name} can’t buy. It has {left(has)} " + (f"and needs {dollars(need, up=True)}." if need else "left."))
+        elif s["running"] and skipped.get("reason") in (POOR, "Not enough slot cash for this size."):
+            say.append(f"{name} skipped its last chance. It didn’t have enough cash.")
+        elif s["running"] and skipped.get("reason", "").startswith("Combined slot cash"):
+            say.append(f"{name} skipped its last chance. Your Kalshi balance is lower than the cash of all slots together.")
+        waits = seconds(s["pending_at"], now) if s["pending"] else 0
+        over = seconds(s["position"].get("close"), now) if s["position"] else 0
+        if picks.get(n, {}).get("unavailable") or over is None:
+            say.append(f"{name} could not be verified. Check your Kalshi portfolio.")
+        if waits is None or waits >= 60:
+            say.append(f"{name} is waiting for Kalshi to confirm an order. Don’t repeat it.")
+        if over and over >= 300:
+            say.append(f"{name} is still waiting for a result five minutes after the round ended.")
+        found += [dict(slot=n, text=text) for text in say]
+    return found
+
+
 def describe_pick(slot, history):
     """A sent order is not a purchase. A partial sale leaves only position.qty open."""
     key, pos = slot["recipe"], slot["position"]
     recent = [h for h in history if h.get("slot", 1) == slot["slot"] and h.get("recipe") == key]
     pick = dict(slot=slot["slot"], name=words.name(key), running=slot["running"])
     if not slot["running"]:
-        pick["notice"] = (
-            "Stopped for review. Check the activity log and Kalshi."
-            if recent and recent[0]["action"] == "Stopped for review" else "Trading is stopped."
-        )
+        pick["notice"] = "This slot stopped itself. Its card on the desk says why." if slot["halted"] else "Trading is stopped."
+        pick["halted"] = bool(slot["halted"])
+        # A stop the owner chose is no warning, unless a trade is still open without its automatic sale.
+        pick["calm"] = not (slot["halted"] or pos or slot["pending"])
     elif slot["exits_only"]:
         pick["notice"] = "Finishing this trade. No new purchases."
     if slot["pending"]:
@@ -101,8 +202,12 @@ def describe_pick(slot, history):
     elif not slot["pending"]:
         if slot["running"]:
             status = slot["status"]
-            pick["waiting"] = (status if status in PLAIN or status.startswith(CLEAR)
-                               else WAIT_MESSAGES.get(status, "No purchase in progress."))
+            if slot["short"]:
+                pick["cannot"] = cannot(slot["short"])
+            else:
+                pick["waiting"] = wait(status)
+                if slot["skipped"]:
+                    pick["skipped"] = f"Skipped a chance {clock(slot['skipped']['at'], date=True)}. {wait(slot['skipped']['reason'])}"
         last = next((h for h in recent if h.get("net") is not None and h.get("ticker")), None)
         if last:
             buy = purchases(recent, slot["slot"], last["ticker"])

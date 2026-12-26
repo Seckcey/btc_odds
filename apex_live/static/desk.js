@@ -14,28 +14,47 @@ function update(form, selected=false) {
   form.querySelector(".practice").textContent = option.dataset.score;
   form.querySelector(".rule").textContent = option.dataset.rule;
   const note = form.querySelector(".estimate");
+  const budget = form.elements.budget;
+  // A resumed slot keeps its exact cash. The field shows it in whole cents, rounded down.
+  const money = budget.disabled ? Number(budget.dataset.cash) : budget.valueAsNumber || 0;
+  const say = (text, level="") => {
+    if (note.textContent !== text) note.textContent = text;
+    note.classList.toggle("negative", level === "bad");
+    note.classList.toggle("careful", level === "careful");
+  };
+  // Clear the last answer first. Otherwise a size that is too large for the cash stays wrong after a correction.
+  quantity.setCustomValidity("");
+  if (!quantity.validity.valid) return say("Choose 1 to 100 contracts.", "bad");
+  const contracts = n => n + (n === 1 ? " contract" : " contracts");
   if (share) {
     // These recipes spend a share of the slot's cash, so the number of contracts depends on the price.
-    const budget = Math.max(0, form.elements.budget.valueAsNumber || 0);
-    const spend = budget * share / 100, least = budget * Number(option.dataset.least) / 100;
-    note.classList.toggle("negative", least < 1);
-    note.textContent = !quantity.validity.valid ? "Choose 1 to 100 contracts." :
-      "Spends up to " + cash(spend) + " with fees on the first purchase" +
+    const spend = money * share / 100, least = money * Number(option.dataset.least) / 100;
+    return say("Spends up to " + cash(spend) + " with fees on the first purchase" +
       (spend < 1 ? ". That may be too little for one contract." :
-       ", and never more than " + size + (size === 1 ? " contract" : " contracts") + "." +
+       ", and never more than " + contracts(size) + "." +
        (least < 1 ? " Its smallest purchases may be too little for one contract. Then it skips them." : "") +
-       " Later purchases follow the cash that is left.");
-    return;
+       " Later purchases follow the cash that is left."), money && least < 1 ? "careful" : "");
   }
-  const band = option.dataset.band.split(",").map(Number);
-  const estimate = band.map(p => (p + .07*p*(1-p))*size);
-  const low = form.elements.budget.valueAsNumber < estimate[0];
-  note.classList.toggle("negative", low);
-  note.textContent = quantity.validity.valid ?
-    "Estimated purchase with fees " + estimate.map(cash).join("–") +
-    (low ? ". Too little cash at this size." : ". Actual fills may vary.") +
-    (size !== Number(option.dataset.size) ? " Size differs from practice." : "") :
-    "Choose 1 to 100 contracts.";
+  // The same limit as the desk's own check before each purchase: price and fee, rounded up as Kalshi does, plus a
+  // cent and a hundredth of a cent per contract. In hundredths of a cent, so that both agree to the last digit.
+  const [low, high] = option.dataset.band.split(",").map(Number);
+  const cost = (p, n) => Math.ceil((p + .07*p*(1-p)) * n * 1e4 - 1e-6) + 100 + n;
+  const have = Math.floor(money * 1e4 + 1e-6);
+  const up = x => cash(Math.ceil(x / 100) / 100);
+  const least = cost(low, size), most = cost(high, size);
+  const range = "One buy costs " + up(least) + " to " + up(most) + " with fees.";
+  if (!money) return say(range);
+  let fits = size;
+  while (fits && cost(high, fits) > have) fits--;
+  const advice = fits ? " Use " + fits + " or fewer to cover the highest price." : " Give it more cash.";
+  if (have < least) {
+    quantity.setCustomValidity("Not enough cash. " + contracts(size) + " cost " + up(least) + " or more.");
+    return say("Not enough cash. " + range + (fits ? " Use " + fits + " or fewer." : " Give it more cash."), "bad");
+  }
+  if (fits < size) return say(range + " It can buy only when the price is low." + advice, "careful");
+  const lost = " A lost trade can cost all of that.";
+  if (have - most < least) return say(range + lost + " After one, this slot may not have enough for this size.", "careful");
+  say(range + lost + (size !== Number(option.dataset.size) ? " Practice used " + contracts(Number(option.dataset.size)) + "." : ""));
 }
 function wire(area) {
   const form = area.querySelector(".setup");
@@ -88,6 +107,11 @@ function syncStatus(connected) {
   const fresh = connected && document.getElementById("round-picks").dataset.worker === "ok";
   label.textContent = fresh ? "Positions updated " + stamp : "Positions may be out of date · Check Kalshi";
   document.body.classList.toggle("picks-stale", !fresh);
+  const needs = document.getElementById("needs");
+  if (needs && !connected) {
+    needs.className = "warn";
+    needs.textContent = "This page can’t reach the desk. What you see may be old. Check Kalshi.";
+  }
   if (sync) {
     sync.textContent = connected ? "Desk updated " + stamp : "Desk connection lost · Check Kalshi";
     sync.classList.toggle("negative", !connected);
@@ -109,10 +133,17 @@ async function refresh() {
     for (const old of document.querySelectorAll("[data-refresh]")) {
       const next = doc.getElementById(old.id);
       if (!next) throw new Error();
+      // Leaving equal parts alone keeps the keyboard's place, and screen readers don't repeat them.
+      if (old.isEqualNode(next)) continue;
+      if (old.id === "needs") {
+        old.className = next.className;
+        old.replaceChildren(...next.childNodes);
+        continue;
+      }
       if (old.classList.contains("slot")) {
         if (next.dataset.rev === old.dataset.rev &&
             (old.dataset.dirty || old.contains(document.activeElement) || old.matches(":hover"))) {
-          old.querySelector(".state").textContent = next.querySelector(".state").textContent;
+          old.querySelector(".state").replaceWith(next.querySelector(".state"));
           continue;
         }
         wire(next);

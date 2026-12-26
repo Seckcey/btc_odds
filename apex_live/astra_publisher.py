@@ -5,7 +5,7 @@ import time
 
 from .astra_recorder import Recorder
 from .astra_rounds import round_summary
-from .astra_watch import atomic_json, project, read, read_policy
+from .astra_watch import atomic_json, project, read
 
 
 def snapshot(desk):
@@ -19,13 +19,12 @@ def snapshot(desk):
         desk.lock.release()
 
 
-def write_update(directory, recorder, policy, view, market, worker, now):
+def write_update(directory, recorder, view, market, worker, now):
     if not market or not 0 <= now - (market.get("now") or 0) // 1000 < 5:
         market = {}
     # Watch should still receive order and worker status if the chart has
     # paused or if round accounting cannot be updated on this tick.
-    frame = project(view,market,worker,now,started=policy["started"],
-                    watched=policy["slots"],expected_cap=policy["cap"])
+    frame = project(view,market,worker,now)
     try:
         previous, current = recorder.observe(view,market,now) if worker else (None,None)
         if current:
@@ -38,18 +37,16 @@ def write_update(directory, recorder, policy, view, market, worker, now):
 
 def publish(desk, root):
     directory = root / "in"
-    recorder = policy = None
+    recorder = None
     warned = False
     while True:
         try:
-            if policy is None:
-                policy = read_policy(root / "config/watch.json")
             if recorder is None:
                 recorder = Recorder(directory)
             market = read(desk.feed.parent / "round.json")
             view = snapshot(desk)
             if view is not None:
-                write_update(directory,recorder,policy,view,market,desk.worker_ok(),int(time.time()))
+                write_update(directory,recorder,view,market,desk.worker_ok(),int(time.time()))
                 warned = False
         except Exception:
             # Never propagate a monitor failure to the order worker, nor log

@@ -495,7 +495,7 @@ def page(desk):
 
 
 def test_a_slot_with_a_removed_recipe_stops_and_keeps_its_money(desk):
-    start(desk, key="hold", cash="40")
+    start(desk, key="hold", cash="40", most=40)
     start(desk, 2, "yardstick")
     restored = old(desk, net="-3", basis="43")
     try:

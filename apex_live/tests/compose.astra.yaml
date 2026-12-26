@@ -14,7 +14,7 @@ x-sim: &sim
 services:
   watch:
     <<: *sim
-    command: ["python","-m","apex_live.astra_watch","/demo/in/desk.json","/demo/watch/report.json","--slots","1","2","--cap","10.00"]
+    command: ["python","-m","apex_live.astra_watch","/demo/in/desk.json","/demo/watch/report.json"]
     volumes:
       - ${ASTRA_LAB:?}/in:/demo/in:ro
       - ${ASTRA_LAB:?}/watch:/demo/watch

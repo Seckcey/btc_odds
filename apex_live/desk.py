@@ -18,8 +18,8 @@ from .exchange import Exchange, Expired, MARKET, Review, amount, check, within
 from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, split
 from .orders import intent, exit_plan
 from .recipes import (
-    FAVORITES, LATE, NOTES, QUIET, RECIPES, SELLS, VALUE, candidate, cheap_leader, five_minute, moment, most_it_can_cost,
-    same_target, share_cost,
+    FAVORITES, LATE, NOTES, POOR, QUIET, RECIPES, SELLS, VALUE, candidate, cheap_leader, dollars, five_minute, moment,
+    most_it_can_cost, same_target, share_cost, shortfall,
 )
 
 
@@ -109,6 +109,9 @@ class Desk(Ledger):
         if action == "sync_close":
             with self.writer:
                 return self.manual(slot, reference)
+        if action == "keep_stopped":
+            with self.writer:
+                return self.keep_stopped(slot, revision)
         with self.lock:
             state = self.slots[slot]
             if action in ("stop", "stop_all"):
@@ -189,6 +192,16 @@ class Desk(Ledger):
                     check(budget is None, "Release the old allocation before assigning new cash.")
                     cash = amount(state["cash"], signed=True)
                     check(cash > 0, "No cash left. Release the allocation before starting again.")
+                short = shortfall(key, size, cash)
+                check(not short or short["need"], "That is too little cash for even one contract. Give this slot more.")
+                if short:
+                    least, has = dollars(short["need"], up=True), dollars(cash)
+                    raise Review(
+                        f"Not enough cash to buy. {size} contract{'s' if size > 1 else ''} cost{'s' if size == 1 else ''} "
+                        f"{least} or more. This slot has {has}. "
+                        + (f"Choose {short['fits']} contract{'s' if short['fits'] > 1 else ''} or fewer, or give it more cash."
+                           if short["fits"] else "That is too little cash for this recipe.")
+                    )
         available = client.balance()
         with self.lock:
             check(
@@ -432,6 +445,29 @@ class Desk(Ledger):
             if self.slots[state["slot"]] is state:
                 self.statuses[state["slot"]] = message
 
+    def keep_stopped(self, slot, revision):
+        """The owner's answer to a slot that stopped by itself. The caller holds the writer, because a change in the middle
+        of a step would make the worker drop another slot's order. From an old page it must not stop a slot that runs again."""
+        with self.lock:
+            state = self.slots[slot]
+            check((revision is None or state["rev"] == revision) and not state["running"] and self.halted[slot],
+                  "This slot changed. Check the latest details and try again.")
+            self.save(state, {"action": "Stopped"})
+            self.statuses[slot] = "Stopped. Check Kalshi for any position you still own."
+
+    def missed(self, state, reason, now):
+        """The price fits, but something else keeps the slot from buying. The status changes again within a moment."""
+        with self.lock:
+            if self.slots[state["slot"]] is state:
+                self.statuses[state["slot"]] = reason
+                self.skipped[state["slot"]] = dict(at=utc_iso(now), reason=reason)
+
+    def told(self, state, reason, now):
+        """Why a recipe with a fixed moment does not buy now."""
+        if reason == POOR:
+            self.missed(state, reason, now)
+        self.statuses[state["slot"]] = reason
+
     def timed(self, q, state, now, ranges=None):
         """What a recipe with a fixed moment buys now, or None and the reason."""
         recipe, cash = RECIPES[state["recipe"]], amount(state["cash"], signed=True)
@@ -526,7 +562,9 @@ class Desk(Ledger):
                 if fixed:
                     signal, reason = self.timed(q, state, now)
                     if not signal:
-                        self.statuses[slot] = "Holding. It can buy more in this round." if more else reason
+                        self.told(state, reason, now)
+                        if more:
+                            self.statuses[slot] = "Holding. It can buy more in this round."
                         return False
                     side, limit, quantity, *share = signal
                     signals, deadline = moment(q, recipe.key)
@@ -538,14 +576,14 @@ class Desk(Ledger):
                     side, limit = signal
                 rows = self.recorded(ticker)
                 if (held and held["side"] != side) or any(r["side"] != side for r in rows):
-                    self.statuses[slot] = "Opposite signal. This round already traded the other side."
+                    self.missed(state, "Opposite signal. This round already traded the other side.", now)
                     return False
                 needed = cost(limit, quantity)
                 if needed > amount(state["cash"], signed=True):
-                    self.statuses[slot] = "Not enough slot cash for this size."
+                    self.missed(state, "Not enough slot cash for this size.", now)
                     return False
                 if self.cap and self.spent(ticker) + needed > D(self.cap):
-                    self.statuses[slot] = "Combined round limit reached."
+                    self.missed(state, "Combined round limit reached.", now)
                     return False
                 allocated = sum(max(D(0), amount(s["cash"], signed=True)) for s in self.slots.values())
         timed = fixed and buying
@@ -555,7 +593,7 @@ class Desk(Ledger):
                 if buying:
                     self.due[slot] = time.monotonic() + 1
                     if self.client.balance() < allocated:
-                        self.notice(state, "Combined slot cash exceeds available funds. Check balance.")
+                        self.missed(state, "Combined slot cash exceeds available funds. Check balance.", now)
                         return False
                     market = self.client.market(ticker)
                     check(
@@ -597,12 +635,12 @@ class Desk(Ledger):
                 # inside the same five seconds. The signal must still be the one that was checked.
                 signal, reason = self.timed(latest, state, now, market["price_ranges"])
                 if not signal or latest.get(signals) != q[signals]:
-                    self.statuses[slot] = reason or "Waiting for a fresh price."
+                    self.told(state, reason or "Waiting for a fresh price.", now)
                     return False
                 side, limit, quantity, *share = signal
                 needed = cost(limit, quantity)
                 if self.cap and self.spent(ticker) + needed > D(self.cap):
-                    self.statuses[slot] = "Combined round limit reached."
+                    self.missed(state, "Combined round limit reached.", now)
                     return False
                 req = intent(ticker, side, quantity, limit, "buy", q["close"], now)
                 req["reserve"] = str(needed)

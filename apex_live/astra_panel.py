@@ -1,13 +1,24 @@
 """Private read-only endpoints. No access to the desk object or its trading client."""
 
+from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 
 from flask import abort, request
 
-from .astra_ask import UNAVAILABLE, context, money, query, when
+from .astra_ask import UNAVAILABLE, context, query
 from .astra_rounds import compare, format_value
-from .astra_watch import WEEK, FROM_DESK, read_latest, read, same_side
+from .astra_watch import FROM_DESK, read_latest, read, same_side
+from .recipes import dollars
+
+
+def cents(value, down=False):
+    """Whole cents, as in the rest of the page. Free cash is rounded down."""
+    amount = Decimal(value)
+    if down and amount >= 0:
+        return dollars(amount)
+    amount = round(amount, 2)
+    return f"{'-' if amount < 0 else ''}${abs(amount):,.2f}"
 
 
 def panel(report, now=None):
@@ -21,11 +32,10 @@ def panel(report, now=None):
         held = [s["held"] for s in f["slots"] if s["held"]]
         together = same_side(f["slots"], now)
         summary = dict(
-            cash=money(f["cash"]), net=money(f["net"]), risk=money(f["risk"]),
-            reserved=money(f["reserved"]), wins=f["wins"], trades=f["trades"],
+            cash=cents(f["cash"], down=True), net=cents(f["net"]), risk=cents(f["risk"]),
+            reserved=cents(f["reserved"]), wins=f["wins"], trades=f["trades"],
             running=sum(s["running"] for s in f["slots"]), pending=sum(s["pending"] for s in f["slots"]),
-            count=len(held), together=together, review=when(f["started"] + WEEK),
-            feeds=report["prices_ok"], due=now >= f["started"] + WEEK,
+            count=len(held), together=together, feeds=report["prices_ok"],
         )
         opening = f.get("rounds",{}).get("desk")
         if opening and now < f["market_ends"]:
