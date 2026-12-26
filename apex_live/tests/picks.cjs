@@ -35,13 +35,14 @@ const assert = require("node:assert/strict");
     const rule = pick.locator(".pick-rule");
     await rule.filter({hasText:need + " $97,000.00"}).waitFor();
     assert.equal(await page.locator("#round-picks .pick").count(), 4);
-    for (const where of ["#round-picks", "#slot-1", "#slot-2"]) {
+    for (const [where, sent, confirmed] of [["#round-picks", "Order sent", "Confirmed"], ["#slot-1", "Order sent", "Confirmed"],
+                                            ["#slot-2", "First order sent", "Last one confirmed"]]) {
       const shown = await page.locator(where).innerText();
-      assert(shown.includes(side) && shown.includes("Confirmed") && shown.includes("Order sent"));
+      assert(shown.includes(side) && shown.includes(sent) && shown.includes(confirmed));
       assert(shown.includes("final 60-second average must be " + need));
     }
     assert.match(await pick.innerText(), /7 contracts held[\s\S]*91.5¢[\s\S]*\$6.44/);
-    assert.match(await page.locator("#slot-2 .pick").innerText(), /3 contracts held[\s\S]*88¢/);
+    assert.match(await page.locator("#slot-2 .pick").innerText(), /3 contracts held[\s\S]*Bought 3 in 2 buys at 88¢[\s\S]*up to 4 times/);
     assert.match(await page.locator("#slot-3 .pick").innerText(), /No purchase confirmed/);
     assert.match(await page.locator("#slot-4 .pick").innerText(), /No open trade/);
     assert.equal(await page.locator("#round-picks .pick-rule").count(), 2);

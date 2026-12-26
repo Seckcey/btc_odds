@@ -11,7 +11,7 @@ from apex_live.exchange import Review
 from apex_live.login import issue
 from apex_live.orders import exit_plan
 from apex_live.reader import LiveRound, snapshot
-from apex_live.recipes import ALL, QUIET, RECIPES, SIMULATED, candidate
+from apex_live.recipes import QUIET, RECIPES, candidate
 from apex_live.tests.test_desk import Fake, TICKER, NOW, OPEN, BASE, quote, fill
 from apex_live.web import create_app
 from kalshi_btc_lab.time_utils import utc_iso
@@ -26,7 +26,7 @@ def desk(tmp_path):
     desk.db.close()
 
 
-def start(desk, i, key="original", cash="25", quantity=10):
+def start(desk, i, key="hold", cash="25", quantity=10):
     desk.control("start", slot=i, recipe=key, budget=cash, quantity=quantity)
 
 
@@ -38,7 +38,7 @@ def bought(desk, n=10):
 
 
 def test_four_slots_share_net_but_only_owner_exits(desk):
-    for i, key in enumerate(("hold", "goal_1", "settle", "timer_1"), 1):
+    for i, key in enumerate(("hold", "no_stop", "settle", "hold"), 1):
         start(desk, i, key)
     for n in (10, 10, 10, 10):
         bought(desk, n)
@@ -101,20 +101,20 @@ def test_explicit_reallocation_and_slot_switch_do_not_refill(desk):
     desk.client.payout = D(0)
     desk.step()
     desk.clock = lambda: NOW
-    desk.control("start", recipe="lower_7", quantity=5)
+    desk.control("start", recipe="settle", quantity=5)
     assert D(desk.s["cash"]) == D("15.75")
     desk.control("stop")
     desk.control("release")
     assert D(desk.s["cash"]) == 0 and D(desk.s["net"]) == D("-9.25")
-    start(desk, 1, "timer_1", "11", 5)
+    start(desk, 1, "no_stop", "11", 5)
     assert D(desk.s["cash"]) == 11 and desk.s["trades"] == 1
     assert desk.s["last_market"] == TICKER
-    assert D(desk.s["results"]["original"]["net"]) == D("-9.25")
-    assert desk.s["results"]["timer_1"]["trades"] == 0
+    assert D(desk.s["results"]["hold"]["net"]) == D("-9.25")
+    assert desk.s["results"]["no_stop"]["trades"] == 0
 
 
 def test_combined_cash_limit_and_round_ceiling(desk):
-    start(desk, 1)
+    start(desk, 1, "no_stop")
     with pytest.raises(Review):
         start(desk, 2, cash="100.01")
     start(desk, 2)
@@ -169,14 +169,11 @@ def test_only_complete_outside_sale_is_distributed(desk):
     assert not desk.positions(TICKER)
 
 
-@pytest.mark.parametrize("key", [k for k in QUIET if k not in SIMULATED])
-def test_every_tradable_rule_rechecks_actual_ladder(key):
+@pytest.mark.parametrize("key", QUIET)
+def test_every_calm_price_rule_rechecks_actual_ladder(key):
     q = quote(OPEN + timedelta(minutes=9))
     recipe = RECIPES[key]
-    if key.startswith("lower_"):
-        q.update(entry=None, bids={"yes": [[".85", "500"]], "no": [[".14", "500"]]})
-        q["features"].update(max_yes_bid=0.85, max_no_bid=0.14)
-    if key.startswith("later"):
+    if key == "later_hold":
         assert not candidate(quote(), recipe, D(10))
     result = candidate(q, recipe, recipe.entry.contracts)
     assert result and result[0] == "yes"
@@ -189,14 +186,13 @@ def test_every_tradable_rule_rechecks_actual_ladder(key):
     [
         ("settle", ".97", 500, None),
         ("hold", ".60", 500, None),
-        ("goal_1", ".94", 1, "target"),
-        ("goal_7", ".96", 1, None),
-        ("timer_1", ".95", 61, "time"),
-        ("timer_3", ".95", 61, None),
-        ("stop_5", ".84", 30, "loss"),
+        ("later_hold", ".99", 500, None),
+        ("no_stop", ".96", 1, "target"),
+        ("no_stop", ".95", 299, None),
+        ("no_stop", ".95", 300, "time"),
         ("no_stop", ".50", 10, None),
-        ("stop_only", ".50", 10, "loss"),
-        ("lower_settle", ".50", 400, None),
+        ("gap250_pct10", ".99", 500, None),
+        ("build_up", ".50", 500, None),
     ],
 )
 def test_independent_exit_rules(key, price, elapsed, reason):
@@ -213,7 +209,7 @@ def test_independent_exit_rules(key, price, elapsed, reason):
     assert (req and req["reason"]) == reason
 
 
-def test_form_replay_and_paper_only_recipes(desk):
+def test_form_replay_and_unknown_recipes(desk):
     c = create_app(desk).test_client()
     for path in ("/", "/round", "/api/current-round"):
         assert c.get(path, base_url=BASE).status_code == 302
@@ -226,16 +222,16 @@ def test_form_replay_and_paper_only_recipes(desk):
 
     post("/signin", code=issue(desk.home))
     page = c.get("/", base_url=BASE)
-    assert page.data.count(b"<option ") == 4 * len(ALL) == 228
+    assert page.data.count(b"<option ") == 4 * len(RECIPES) == 132
     assert b"round-tile" in page.data and b"round-tile" in c.get("/round", base_url=BASE).data
     for asset in ("round.js", "round.css"):
         assert c.get("/assets/" + asset, base_url=BASE).status_code == 200
-    for key in ("slow", "half", "unknown"):
+    for key in ("", "gone", "unknown"):
         assert (
             post("/", action="start", recipe=key, slot="2", quantity="10", budget="15", rev="0").status_code
             == 400
         )
-    args = dict(action="start", recipe="goal_1", slot="2", quantity="10", budget="15", rev="0")
+    args = dict(action="start", recipe="second_opinion", slot="2", quantity="10", budget="15", rev="0")
     post("/", **args)
     assert desk.slots[2]["running"] and not desk.s["running"]
     post("/", action="stop_all")
@@ -243,7 +239,7 @@ def test_form_replay_and_paper_only_recipes(desk):
     assert not desk.slots[2]["running"] and not desk.client.sent
 
 
-def test_reader_publishes_lower_band_and_stale_tile():
+def test_reader_publishes_observations_and_stale_tile():
     market = dict(Fake().market(TICKER), ticker=TICKER)
     live = LiveRound(market, OPEN)
     late = LiveRound(market, OPEN)
@@ -263,7 +259,7 @@ def test_reader_publishes_lower_band_and_stale_tile():
                 seq=sec,
                 sending_ts_ms=int(ts.timestamp() * 1000),
                 msg=dict(
-                    market_ticker=TICKER, yes_dollars_fp=[[".85", "500"]], no_dollars_fp=[[".14", "500"]]
+                    market_ticker=TICKER, yes_dollars_fp=[[".92", "500"]], no_dollars_fp=[[".073", "500"]]
                 ),
             ),
         )
@@ -271,7 +267,11 @@ def test_reader_publishes_lower_band_and_stale_tile():
         if sec >= 120:
             delayed = late.consume(rec, ts)
     assert not late.complete and not delayed["features"] and not delayed["entry"]
-    assert not q["entry"] and candidate(q, RECIPES["lower_7"], D(10)) == ("yes", D(".86"))
+    assert q["entry"] == dict(side="yes", limit="0.927")
+    for key in ("hold", "settle", "no_stop"):
+        assert candidate(q, RECIPES[key], D(10)) == ("yes", D(".927"))
+    # Two recipes do not need the 3% screen of the others, so they go by the observations alone.
+    assert not candidate(dict(q, entry=None), RECIPES["hold"], D(10)) and candidate(dict(q, entry=None), RECIPES["settle"], D(10))
     db = sqlite3.connect(":memory:")
     db.execute("create table markets(ticker, floor_strike_text, strike_type)")
     db.execute("insert into markets values(?,?,?)", (TICKER, "97000", "greater_or_equal"))
@@ -284,7 +284,7 @@ def test_reader_publishes_lower_band_and_stale_tile():
         (int(ts.timestamp() * 1000), utc_iso(ts), "97001", "96998", 60),
     )
     result = snapshot(db, live, ts)
-    assert result["price"]["average"] == 96998 and result["asks"]["yes"] == 86
+    assert result["price"]["average"] == 96998 and result["asks"]["yes"] == 92.7
     assert result["market"]["target"] == 97000
     assert result["market"]["strike_type"] == "greater_or_equal"
     old = snapshot(db, live, ts + timedelta(seconds=5))
@@ -303,7 +303,7 @@ def test_shared_missing_sale_reconciles_only_after_matching_all_purchases(desk):
     from apex_live.exchange import Exchange
 
     for i in (1, 2):
-        start(desk, i, "original" if i == 1 else "hold")
+        start(desk, i, "no_stop" if i == 1 else "hold")
     rows = dict(fills=[], orders=[], market_positions=[], settlements=[])
     for i, n in ((1, 10), (2, 5)):
         desk.step()
@@ -374,7 +374,7 @@ def test_shared_missing_sale_reconciles_only_after_matching_all_purchases(desk):
         restored.db.close()
 
 
-def test_legacy_row_and_pending_order_resume_without_resubmit(desk):
+def test_the_first_versions_row_keeps_its_order_and_money_and_asks_for_a_recipe(desk):
     desk.control("start")
     desk.step()
     prior = {
@@ -387,9 +387,9 @@ def test_legacy_row_and_pending_order_resume_without_resubmit(desk):
         desk.db.execute("update account set body=? where id=1", (json.dumps(prior),))
     restored = Desk(desk.home, desk.feed, desk.client, lambda: NOW)
     try:
-        assert restored.s["recipe"] == "original" and restored.s["budget"] == "100"
+        assert restored.s["recipe"] == "removed" and restored.s["budget"] == "100"
         assert restored.view()["totals"]["reserved"] == 100
-        assert not any(restored.slots[i]["running"] for i in (2, 3, 4))
+        assert not any(s["running"] for s in restored.slots.values())
         fill(restored, 10, "9.20", ".05")
         assert D(restored.s["cash"]) == D("90.75") and len(restored.client.sent) == 1
     finally:
@@ -426,7 +426,7 @@ def test_unfunded_setup_upload_preserves_saved_connection(desk, monkeypatch):
 
 
 def test_unexpected_charge_keeps_position_and_allows_exit(desk):
-    start(desk, 1, cash="9.30")
+    start(desk, 1, "no_stop", cash="9.30")
     desk.step()
     fill(desk, 10, "9.20", ".11")
     assert D(desk.s["cash"]) == D("-.01") and desk.s["position"]
@@ -608,11 +608,12 @@ def test_two_simultaneous_starts_cannot_claim_the_same_cash(desk):
 
 @pytest.mark.parametrize("partial", [True, False])
 def test_tiny_sale_with_negative_net_still_reconciles(desk, partial):
-    start(desk, 1)
+    start(desk, 1, "no_stop")
     desk.step()
     fill(desk, "1.01" if partial else ".01", ".9292" if partial else ".0092", ".0001")
     desk.client.expected = D("1.01" if partial else ".01")
-    desk.feed.write_text(json.dumps(quote(bid=".001")))
+    desk.clock = lambda: NOW + timedelta(minutes=5)
+    desk.feed.write_text(json.dumps(quote(desk.clock(), bid=".001")))
     desk.step()
     assert desk.s["pending"]["payload"]["reduce_only"]
     fill(desk, ".01", ".00001", ".00011")

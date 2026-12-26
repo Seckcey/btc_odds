@@ -7,20 +7,24 @@ from contextlib import closing
 from datetime import timedelta
 from decimal import Decimal as D
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from apex_live import desk as live_desk
 from apex_live.desk import Desk
-from apex_live.reader import LiveRound
+from apex_live.reader import Decisions, LiveRound
 from apex_live.recipes import RECIPES as LIVE
 from kalshi_btc_lab.economics import DEFAULT_TAPERED_PRICE_RANGES, net_buy_cost, walk_book_to_buy, walk_book_to_sell
 from kalshi_btc_lab.favorites.recipes import KEYS
 from kalshi_btc_lab.recipe_tests import plan as rules
 from kalshi_btc_lab.recipe_tests.engine import Game, Test
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso
+from kalshi_btc_lab.value.recipes import KEYS as LEADERS
 
+from test_favorites import at, frame as recorded_frame
 from test_quiet_trials import MARKET, OPEN, snapshot
+from test_value_worker import CHEAP, FRAMES, Live as Paper, recorded  # noqa: F401
 
 
 class Exchange:
@@ -151,8 +155,10 @@ def held(pair, i=0):
     return D(live["qty"]) if live else D(0), episode.open_quantity if episode else D(0)
 
 
-def test_the_same_35_recipes_and_the_20_five_minute_ones():
-    assert LIVE.keys() == rules.RECIPES.keys() | KEYS.keys() and all(LIVE[k] is rules.RECIPES[k] for k in rules.RECIPES)
+def test_live_has_papers_recipes_and_nothing_else():
+    assert LIVE.keys() == rules.RECIPES.keys() | KEYS.keys() | LEADERS.keys() and len(LIVE) == 33
+    for theirs in (rules.RECIPES, KEYS, LEADERS):
+        assert all(LIVE[k] is theirs[k] for k in theirs)
 
 
 # Written out by hand. The first price is in the range these recipes buy. The second is not, so nothing may happen there.
@@ -293,6 +299,64 @@ def test_price_recheck(both):
     pair.frame(181.3, live=False, bid=".929", ask=".930")
     assert pair.live() == pair.paper() == [] and pair.test.slots[0].missed_check
     assert pair.test.slots[0].event(MARKET["ticker"])["state"] == "recheck"
+
+
+class Market(Exchange):
+    """The same stand-in for a game of Paper's own recorder."""
+
+    def __init__(self, feed, row):
+        super().__init__(feed)
+        self.row = row
+
+    def market(self, ticker):
+        return dict(open_time=self.row["open_time"], close_time=self.row["close_time"], price_ranges=self.ranges,
+                    floor_strike=float(self.row["floor_strike_text"]), strike_type=self.row["strike_type"])
+
+
+@pytest.mark.parametrize("keys", [("yardstick", "build_up", "in_thirds", "calm_leader"), ("still_cheap", "paused_price", "five_reasons", "eight_checks"),
+                                  ("second_opinion", "big_discount", "cheap_and_paused", "four_reasons"), ("cautious_opinion", "near_sure", "off_guard", "weekend_shift")])
+def test_cheap_leaders_buy_the_same_in_both(tmp_path, monkeypatch, recorded, keys):  # noqa: F811
+    """Paper records and decides. Live reads the file Paper wrote, and buys from the same books with its own money."""
+    paper = Paper(tmp_path, monkeypatch, recorded)
+    paper.start()
+    row = paper.open()
+    feed = tmp_path / "quote.json"
+    feed.write_text(json.dumps({"gap": True}))
+    exchange = Market(feed, row)
+    (tmp_path / "live").mkdir()
+    desk = Desk(tmp_path / "live", feed, exchange, lambda: paper.now)
+    exchange.pair, exchange.now = SimpleNamespace(desk=desk, now=None), None
+    reader, news = LiveRound(dict(row, price_ranges=DEFAULT_TAPERED_PRICE_RANGES), at(0, 0)), Decisions(tmp_path / "report/now.json")
+    try:
+        for second in (60 * m + s for m in range(13) for s in FRAMES):
+            # The price climbs with the minutes, so some recipes buy more than once.
+            cents = 80 + int(second // 120)
+            book = dict(CHEAP, bids=[(str(D(cents - 1) / 100), "500")], asks=[(str(D(cents) / 100), "500")])
+            paper.show(row, 0, second, **book)
+            reader.hear(news.newest())
+            quote = reader.consume(recorded_frame(row, 0, second, seq=round(second * 10) + 1, **book), paper.now)
+            feed.write_text(json.dumps(quote, default=str))
+            if not any(s["running"] for s in desk.slots.values()):
+                for i, key in enumerate(keys, 1):
+                    desk.control("start", slot=i, recipe=key, budget="2000", quantity=100)
+            for _ in range(10):  # Send, then confirm, for every slot.
+                desk.step()
+        assert all(s["running"] for s in desk.slots.values())
+        for i, key in enumerate(keys, 1):
+            mine = [h for h in reversed(desk.view()["history"]) if h["slot"] == i]
+            asked = [h["request"] for h in mine if h["action"] == "Sending order"]
+            theirs = paper.bought(key)
+            assert [(r["minute"], r["outcome"], D(r["share"]), D(r["limit"])) for r in asked] == [
+                (e["minute"], e["side"], D(e["share"]), D(e["limit_price"])) for e in theirs], key
+            counts = [D(h["qty"]) for h in mine if h["action"] == "Bought"]
+            # Live keeps back a little more for fees, and never buys more than 100 at once.
+            assert all(0 <= min(100, D(e["quantity"])) - n <= 1 for e, n in zip(theirs, counts, strict=True)), key
+        buys = {key: len(paper.bought(key)) for key in keys}
+        print(buys)
+        assert any(buys.values()) and buys.get("in_thirds", 3) == 3 and buys.get("build_up", 2) > 1
+    finally:
+        paper.stop()
+        desk.db.close()
 
 
 def test_live_code_is_the_code_under_test():

@@ -75,7 +75,8 @@ class Publisher:
         """What was decided for this minute. The live app buys only what stands here, and only under the same rules."""
         publish(self.folder / "now.json", dict(
             rules=RULES, at=utc_iso(at), told=utc_iso(now), ticker=row["ticker"], open=row["open_time"],
-            close=row["close_time"], minute=minute, reason=reason, facts=json.loads(facts.text()) if facts else None,
+            close=row["close_time"], kind=row["strike_type"], minute=minute, reason=reason,
+            facts=json.loads(facts.text()) if facts else None,
             limit=str(ceiling(facts.ask)) if facts else None, wants={key: str(share) for key, share in wanted.items()}))
 
     def publish(self, state, now):
@@ -92,5 +93,5 @@ class Publisher:
                 board.append(dict(key=r.key, name=r.name, **totals(rows, ledger.cash[r.key], START)))
             self.board, self.version = dict(computed_at=utc_iso(now), recipes=board), version
         atomic(self.folder / "results.json", dict(
-            self.board, state=state, at=utc_iso(now), rules=RULES, boundary=utc_iso(ledger.boundary),
+            self.board, mode="forward", state=state, at=utc_iso(now), rules=RULES, boundary=utc_iso(ledger.boundary),
             created=ledger.created, coverage=coverage(ledger)))

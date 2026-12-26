@@ -143,7 +143,7 @@ def position(s, now, fresh):
     if held["sent"]:
         line += f" The order was sent {when(held['sent'])}."
     if s["pending"]:
-        line += " A sale is awaiting confirmation."
+        line += " A sale is awaiting confirmation." if s["selling"] else " Another purchase is awaiting confirmation."
     if held["close"] and now >= held["close"]:
         return line + " The round ended. The result is still pending."
     rules = {"greater_or_equal": {"yes": "at or above", "no": "below"},

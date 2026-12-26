@@ -7,7 +7,8 @@ from kalshi_btc_lab.time_utils import resolve_timezone
 from .astra_watch import seconds, valid_quote
 from kalshi_btc_lab.site import words
 
-from .recipes import FAVORITES
+from .ledger import purchases
+from .recipes import QUIET
 
 ZONE = resolve_timezone("America/Los_Angeles")
 DESK = "desk"
@@ -84,17 +85,16 @@ def metrics(initial, current, settled, key, quote, history):
         s = live[0]
         pos = s["position"]
         put("Recipe",words.name(s["recipe"]),"text")
-        put("Most per buy" if s["recipe"] in FAVORITES else "Size per buy",s["quantity"],"count")
+        put("Size per buy" if s["recipe"] in QUIET else "Most per buy",s["quantity"],"count")
         put("Pick",{"yes":"Up","no":"Down"}.get(pos["side"]) if pos else "None","text")
-        trade = next((h for h in history if h.get("slot",1)==s["slot"] and h.get("ticker")==quote["ticker"]
-                      and h.get("action")=="Bought"), None)
-        put("Contracts bought",trade.get("qty") if trade else None,"count")
-        put("Average buy",D(trade["gross"])*100/D(trade["qty"]) if trade and D(trade["qty"]) else None,"cents")
-        put("Cost with fees",D(trade["gross"])+D(trade["fees"]) if trade else None)
+        trade = purchases(history,s["slot"],quote["ticker"],pos)
+        put("Contracts bought",trade["qty"] if trade else None,"count")
+        put("Average buy",trade["gross"]*100/trade["qty"] if trade and trade["qty"] else None,"cents")
+        put("Cost with fees",trade["gross"]+trade["fees"] if trade else None)
         put("Order sent",seconds(pos["at"]) if pos else None,"clock")
         put("Confirmed",seconds(trade["time"]) if trade else None,"clock")
-        put("Waiting to buy",s["pending_qty"] if s["pending"] and not pos else 0,"count")
-        put("Waiting to sell",s["pending_qty"] if s["pending"] and pos else 0,"count")
+        put("Waiting to buy",s["pending_qty"] if s["pending"] and not s["selling"] else 0,"count")
+        put("Waiting to sell",s["pending_qty"] if s["selling"] else 0,"count")
     return dict(state=state,values=result)
 
 

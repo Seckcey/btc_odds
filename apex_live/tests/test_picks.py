@@ -5,7 +5,6 @@ from decimal import Decimal as D
 import json
 
 from apex_live.picks import plan, recipe_picks
-from apex_live.recipes import RECIPES
 from apex_live.tests.test_desk import BASE, NOW, TICKER, desk, fill, quote
 from apex_live.tests.test_multi import start
 from apex_live.web import create_app
@@ -15,14 +14,18 @@ def picks(desk):
     return recipe_picks(desk.view())
 
 
-def test_wait_unless_down_explains_the_loss_trigger():
-    assert "20% loss" in plan(RECIPES["stop_only"], True)
+def test_the_plan_says_how_a_trade_ends():
+    assert "3% profit" in plan("no_stop", True) and "off" in plan("no_stop", False)
+    assert "up to 4 times" in plan("build_up", True, more=True)
+    for key in ("hold", "gap250_pct10", "second_opinion", "build_up"):
+        assert plan(key, True) == plan(key, False) == "This recipe waits for the final result."
+    assert "no longer in the app" in plan("gone", False)
 
 
 def test_sent_confirmed_partial_purchase_and_stopped_hold(desk):
     assert not picks(desk)
     start(desk, 1, "settle")
-    start(desk, 2, "lower_settle")
+    start(desk, 2, "later_hold")
     assert "side" not in picks(desk)[1]
     desk.step()
     pending = picks(desk)[1]
@@ -36,7 +39,7 @@ def test_sent_confirmed_partial_purchase_and_stopped_hold(desk):
     assert D(one["cost"]) == D("3.24") and "final result" in one["plan"]
     assert "side" not in two and "last" not in two
     desk.control("stop")
-    assert picks(desk)[1]["quantity"] == "3.5" and "off" in picks(desk)[1]["plan"]
+    assert picks(desk)[1]["quantity"] == "3.5" and "final result" in picks(desk)[1]["plan"]
     # A receipt can age out of the activity window. Keep the order time, never invent a fill time.
     view = desk.view()
     view["history"] = []
@@ -59,8 +62,8 @@ def test_slot_blockers_never_look_like_normal_waiting(desk):
 
 
 def test_sale_is_separate_and_history_is_scoped_to_recipe_and_slot(desk):
-    start(desk, 1, "goal_1")
-    start(desk, 2, "goal_1")
+    start(desk, 1, "no_stop")
+    start(desk, 2, "no_stop")
     desk.step()
     fill(desk, 10, "9.20", ".05")
     desk.client.expected = D(10)
@@ -68,7 +71,7 @@ def test_sale_is_separate_and_history_is_scoped_to_recipe_and_slot(desk):
     desk.feed.write_text(json.dumps(quote(bid=".97")))
     desk.step()
     selling = picks(desk)[1]
-    assert selling["order"]["selling"] and "1% profit" in selling["plan"]
+    assert selling["order"]["selling"] and "3% profit" in selling["plan"]
     fill(desk, 4, "3.88", ".02")
     remaining = picks(desk)[1]
     assert remaining["bought"] == "10" and remaining["quantity"] == "6"

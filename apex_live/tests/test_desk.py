@@ -85,7 +85,7 @@ def fill(desk,n,gross,fees):
 
 
 def test_pause_buys_recovers_after_feed_outage_and_finishes_stopped(desk):
-    desk.control("start")
+    desk.control("start", recipe="no_stop")
     desk.step()
     fill(desk,100,92,.52)
     desk.client.expected = D(100)
@@ -142,7 +142,7 @@ def test_receipt_hint_must_be_verified_and_cannot_replace_pending(desk):
 
 
 def test_resume_sales_only_never_restarts_buys_and_obeys_stop(desk):
-    desk.control("start")
+    desk.control("start", recipe="no_stop")
     desk.step()
     fill(desk, 100, 92, .52)
     desk.control("stop")
@@ -216,7 +216,7 @@ def test_manual_sale_requires_all_fills_flat_and_stopped(desk):
 
 
 @pytest.mark.parametrize("outcome,reason,side,price",[
-    ("yes","buy","bid","0.9200"),("yes","loss","ask","0.9200"),
+    ("yes","buy","bid","0.9200"),("yes","time","ask","0.9200"),
     ("no","buy","ask","0.0800"),("no","target","bid","0.0800")])
 def test_v2_directions_and_no_inversion(outcome,reason,side,price):
     req=intent(TICKER,outcome,D("30.25"),D(".92"),reason,quote()["close"],NOW)["payload"]
@@ -232,7 +232,7 @@ def test_no_order_without_manual_start_limit_and_stop(desk):
     with pytest.raises(Review):
         desk.control("start")
     desk.client.available = D(200)
-    desk.control("start")
+    desk.control("start", recipe="no_stop")
     desk.control("stop")
     desk.step()
     assert desk.client.sent==[]
@@ -303,16 +303,17 @@ def test_after_loss_no_refill_no_new_entry_without_cash(desk):
     desk.control("start")
     desk.step()
     fill(desk,100,92,".5152")
-    desk.client.expected = D(100)
-    desk.feed.write_text(json.dumps(quote(bid=".65")))
+    desk.clock=lambda:OPEN+timedelta(minutes=16)
+    desk.client.payout=D(0)
     desk.step()
-    assert desk.s["pending"]["reason"]=="loss"
-    fill(desk,100,65,"1.5925")
+    assert desk.s["trades"]==1 and not desk.s["wins"]
+    desk.clock=lambda:NOW
     desk.control("stop")
     desk.control("start")
     desk.feed.write_text(json.dumps(dict(quote(),ticker="KXBTC15M-26DEC182130-30")))
     desk.step()
-    assert D(desk.s["cash"])==D("70.8923") and len(desk.client.sent)==2
+    assert D(desk.s["cash"])==D("7.4848") and len(desk.client.sent)==1
+    assert desk.statuses[1]=="Not enough slot cash for this size."
 
 
 def test_position_check_and_signal_disappearing_before_submit(desk):
@@ -322,7 +323,7 @@ def test_position_check_and_signal_disappearing_before_submit(desk):
     assert not desk.client.sent
 
 
-def test_only_original_recipe_with_rechecked_ladder_can_send(desk):
+def test_only_a_rechecked_ladder_can_send(desk):
     desk.control("start")
     for changed in ({"gap":True}, {"entry":{"side":"yes","limit":".97"}},
                     {"features":{**quote()["features"],"max_yes_bid":.96}},
@@ -356,7 +357,7 @@ def test_authenticated_dashboard_pair_once_only_and_csrf(desk):
     assert c.post("/",base_url=BASE,data={"action":"start"}).status_code==403
     assert post("/",action="start",recipe="other").status_code==400
     assert not desk.s["running"]
-    assert post("/",action="start",recipe="original",slot="1",quantity="100",budget="100",rev="0").status_code==303
+    assert post("/",action="start",recipe="hold",slot="1",quantity="100",budget="100",rev="0").status_code==303
     assert desk.s["running"] and not desk.client.sent
     assert post("/",action="stop").status_code==303
     assert not desk.s["running"]
@@ -458,7 +459,7 @@ def test_verified_receipt_survives_fill_delay_and_restart(desk):
 
 
 def test_partial_target_cannot_chase_a_lower_bid_but_deadline_still_applies(desk):
-    desk.control("start")
+    desk.control("start", recipe="no_stop")
     desk.step()
     fill(desk,100,"92",".52")
     desk.client.expected = D(100)
@@ -543,7 +544,7 @@ def test_adapter_market_position_and_remaining_payout(side, winner):
 
 @pytest.mark.parametrize("winner", ["yes","no"])
 def test_unacknowledged_sale_after_restart_settles_only_with_consistent_evidence(desk, winner):
-    desk.control("start")
+    desk.control("start", recipe="no_stop")
     desk.step()
     fill(desk,100,"92",".52")
     desk.client.expected = D(100)
@@ -614,7 +615,7 @@ def test_public_login_and_controls(desk):
     assert b"Bitcoin trading desk" in c.get("/", base_url=base).data
     assert post("/", action="connect").status_code == 403
     assert c.post("/", base_url=base, data={"action":"start"}).status_code == 403
-    assert post("/", action="start",recipe="original",slot="1",quantity="100",budget="100",rev="0").status_code == 303
+    assert post("/", action="start",recipe="hold",slot="1",quantity="100",budget="100",rev="0").status_code == 303
     assert desk.s["running"] and not desk.client.sent
     assert post("/", action="stop").status_code == 303
     assert not desk.s["running"]

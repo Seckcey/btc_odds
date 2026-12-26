@@ -20,21 +20,18 @@ from flask import Flask, abort, redirect, render_template, request, session
 from waitress import serve
 
 from kalshi_btc_lab.site import words
+from kalshi_btc_lab.value.words import IDEA
 from kalshi_btc_lab.web import ROUND_TILE
 from .desk import Desk, FeedUnavailable
-from .recipes import ALL, FAVORITES, RECIPES, SIMULATED, describe
+from .recipes import FAVORITES, QUIET, RECIPES, VALUE, describe, shares, sizing
 from .exchange import Review
 from .login import HOME, PORT
 from .public_login import PublicLogin, HOST
 from .picks import recipe_picks
 
 
-# The same names and headings as the Paper app, so a recipe is easy to find in both.
-GROUPS = [
-    ("Five-minute favorites", list(FAVORITES)),
-    *((title, [k for k in RECIPES if k not in FAVORITES and words.CATALOG[k]["group"] == code]) for code, title in words.GROUPS),
-    ("Practice only", [k for k in ALL if k in SIMULATED]),
-]
+# The same names as the Paper app, so a recipe is easy to find in both.
+GROUPS = [("Cheap leaders", list(VALUE)), ("Five-minute favorites", list(FAVORITES)), ("When prices are calm", list(QUIET))]
 
 
 def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
@@ -249,12 +246,14 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             picks=recipe_picks(snapshot),
             worker_ok=desk.worker_ok(),
             error=None if request.args.get("update") else session.pop("error", None),
-            recipes=ALL,
-            live=RECIPES,
+            recipes=RECIPES,
             groups=GROUPS,
-            favorites=FAVORITES,
+            quiet=QUIET,
+            idea=IDEA,
             recipe_name=words.name,
             describe=describe,
+            shares=shares,
+            sizing=sizing,
             scores=market_file("scores.json"),
             round_zone="America/Los_Angeles",
             standalone=False,

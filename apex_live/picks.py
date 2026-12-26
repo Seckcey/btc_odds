@@ -5,7 +5,8 @@ from decimal import Decimal
 from kalshi_btc_lab.site import words
 from kalshi_btc_lab.time_utils import parse_utc, resolve_timezone
 
-from .recipes import RECIPES
+from .ledger import purchases
+from .recipes import PLAIN, RECIPES, SELLS, VALUE
 
 
 PACIFIC = resolve_timezone("America/Los_Angeles")
@@ -22,10 +23,9 @@ WAIT_MESSAGES = {
     "Waiting for a fresh price.": "Waiting for a fresh price.",
     "Not enough slot cash for one contract.": "This slot doesn’t have enough cash for one contract.",
 }
-# The five-minute recipes already say what they are waiting for.
-PLAIN = ("Waiting until five minutes", "Not ready when five", "No fresh Bitcoin", "The price to beat was", "Bitcoin was too close",
-         "The five-minute moment", "Checking Bitcoin", "Waiting for enough", "No Bitcoin reading",
-         "Not a standard", "Kalshi shows another")
+# The recipes with a fixed moment already say what they are waiting for.
+CLEAR = ("Waiting until five minutes", "Not ready when five", "No fresh Bitcoin", "The price to beat was", "Bitcoin was too close",
+         "The five-minute moment", "Checking Bitcoin", "Waiting for enough", "No Bitcoin reading", "Kalshi shows another")
 
 
 def clock(value, *, date=False):
@@ -49,29 +49,23 @@ def result(value):
     return ("Made " if net > 0 else "Lost ") + amount
 
 
-def plan(recipe, running):
-    if not running:
-        return "Automatic selling is off."
-    if recipe.hold:
-        return "This recipe waits for the final result."
-    target = recipe.entry.target_roi
-    if target is not None:
-        return f"It tries to sell early for a {number(target * 100)}% profit after fees. It can sell for less."
-    if not recipe.entry.close_buffer_seconds and recipe.entry.loss_stop_net_roi is not None:
-        loss = number(-recipe.entry.loss_stop_net_roi * 100)
-        return f"At a {loss}% loss it tries to sell. Otherwise it waits for the result. The loss can be larger."
-    return "It can sell early. It makes money if the sale brings back more than it spent, after fees."
+def plan(key, running, more=False):
+    if key not in RECIPES:
+        return "This recipe is no longer in the app. The trade waits for the final result."
+    if key in SELLS:
+        if not running:
+            return "Automatic selling is off."
+        return f"It tries to sell early for a {number(SELLS[key].target_roi * 100)}% profit after fees. It can sell for less."
+    if running and more:
+        return f"This recipe can buy up to {VALUE[key].buys} times in a round. Then it waits for the final result."
+    return "This recipe waits for the final result."
 
 
 def describe_pick(slot, history):
     """A sent order is not a purchase. A partial sale leaves only position.qty open."""
-    recipe = RECIPES[slot["recipe"]]
-    pos = slot["position"]
-    recent = [
-        h for h in history
-        if h.get("slot", 1) == slot["slot"] and h.get("recipe", "original") == recipe.key
-    ]
-    pick = dict(slot=slot["slot"], name=words.name(recipe.key), running=slot["running"])
+    key, pos = slot["recipe"], slot["position"]
+    recent = [h for h in history if h.get("slot", 1) == slot["slot"] and h.get("recipe") == key]
+    pick = dict(slot=slot["slot"], name=words.name(key), running=slot["running"])
     if not slot["running"]:
         pick["notice"] = (
             "Stopped for review. Check the activity log and Kalshi."
@@ -82,36 +76,41 @@ def describe_pick(slot, history):
     if slot["pending"]:
         pick["order"] = dict(
             side=slot["pending_side"], quantity=number(slot["pending_qty"]),
-            sent=clock(slot["pending_at"], date=True), selling=bool(pos),
+            sent=clock(slot["pending_at"], date=True), selling=slot["selling"],
         )
     if pos:
         pick.update(
             side=pos["side"], quantity=number(pos["qty"]), ticker=pos["ticker"],
             sent=clock(pos["at"]), close=pos["close"], cost=pos["cost"],
-            plan=plan(recipe, slot["running"]),
         )
+        begun = slot["round"] or {}
+        buys = len(begun["buys"]) if begun.get("ticker") == pos["ticker"] else 1
+        more = key in VALUE and buys < VALUE[key].buys and not slot["exits_only"]
+        pick.update(buys=buys, plan=plan(key, slot["running"], more))
         if pos.get("exit_trigger") or Decimal(pos["proceeds"]) != 0:
             pick["remaining_risk"] = slot["exposure"]
         # History timestamps record confirmation by Apex. Position.at is the order time.
-        buy = next((h for h in recent if h.get("ticker") == pos["ticker"] and h["action"] == "Bought"), None)
-        if buy:
-            try:
-                price = Decimal(buy["gross"]) * 100 / Decimal(buy["qty"])
+        try:
+            buy = purchases(recent, slot["slot"], pos["ticker"], pos)
+            if buy:
+                price = buy["gross"] * 100 / buy["qty"]
                 pick.update(confirmed=clock(buy["time"]), bought=number(buy["qty"]),
                             price=number(price.quantize(Decimal(".01"))))
-            except (ArithmeticError, KeyError, TypeError, ValueError):
-                pick["receipt_error"] = True
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            pick["receipt_error"] = True
     elif not slot["pending"]:
         if slot["running"]:
             status = slot["status"]
-            pick["waiting"] = status if status.startswith(PLAIN) else WAIT_MESSAGES.get(status, "No purchase in progress.")
+            pick["waiting"] = (status if status in PLAIN or status.startswith(CLEAR)
+                               else WAIT_MESSAGES.get(status, "No purchase in progress."))
         last = next((h for h in recent if h.get("net") is not None and h.get("ticker")), None)
         if last:
-            buy = next((h for h in recent if h.get("ticker") == last["ticker"] and h["action"] == "Bought"), None)
+            buy = purchases(recent, slot["slot"], last["ticker"])
+            # The result of several purchases names all contracts. The history may no longer show every one of them.
             pick["last"] = dict(
                 side=last.get("side"), result=result(last["net"]), finished=clock(last["time"], date=True),
                 bought=clock(buy["time"], date=True) if buy else None,
-                quantity=number(buy["qty"]) if buy else None,
+                quantity=number(last["qty"] if key in VALUE else buy["qty"]) if buy else None,
             )
         if recent and recent[0]["action"] == "No contracts filled":
             pick["missed"] = clock(recent[0]["time"], date=True)

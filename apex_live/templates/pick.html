@@ -11,14 +11,16 @@
       <strong>{{ "↗" if p.side=="yes" else "↘" }} {{ side(p.side) }}</strong>
       <span>{{ count(p.quantity) }} held</span>
     </div>
-    <div class="pick-detail pick-times"><span>Order sent {{ p.sent }}</span>{% if p.confirmed %} <span>Confirmed {{ p.confirmed }}</span>{% endif %}</div>
+    <div class="pick-detail pick-times"><span>{{ "First order" if p.buys > 1 else "Order" }} sent {{ p.sent }}</span>{% if p.confirmed %} <span>{{ "Last one confirmed" if p.buys > 1 else "Confirmed" }} {{ p.confirmed }}</span>{% endif %}</div>
     <div class="pick-detail">
-      {% if p.bought %}Bought {{ p.bought }} at {{ p.price }}¢ each on average · {% endif %}Original cost ${{ "%.2f"|format(p.cost|float) }} with fees
+      {% if p.bought %}Bought {{ p.bought }}{% if p.buys > 1 %} in {{ p.buys }} buys{% endif %} at {{ p.price }}¢ each on average · {% endif %}Original cost ${{ "%.2f"|format(p.cost|float) }} with fees
     </div>
     {% if p.remaining_risk is defined %}<div class="pick-detail">Part already sold · ${{ "%.2f"|format(p.remaining_risk) }} still at risk</div>{% endif %}
     {% if p.receipt_error %}<div class="pick-caution">Purchase receipt details unavailable. Check Kalshi.</div>{% endif %}
-    {% if p.order %}
+    {% if p.order and p.order.selling %}
       <div class="pick-caution">Sale sent {{ p.order.sent }}. Waiting for Kalshi to confirm how many sold. The count above is the last confirmed amount.</div>
+    {% elif p.order %}
+      <div class="pick-caution">Asked to buy {{ count(p.order.quantity) }} more at {{ p.order.sent }}. Not confirmed yet. The count above is the last confirmed amount.</div>
     {% endif %}
     <div class="pick-rule" data-ticker="{{ p.ticker }}" data-close="{{ p.close }}">Checking this trade’s round…</div>
     <div class="pick-plan">{{ p.plan }}</div>

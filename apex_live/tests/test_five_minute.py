@@ -16,20 +16,22 @@ import pytest
 from apex_live.desk import Desk
 from apex_live.exchange import Exchange, Expired, within
 from apex_live.reader import LiveRound, scores
-from apex_live.recipes import FAVORITES, QUIET, RECIPES, SIMULATED, ALL, describe, five_minute, share_cost
+from apex_live.recipes import FAVORITES, QUIET, RECIPES, SELLS, VALUE, describe, five_minute, share_cost
 from apex_live.tests.test_desk import BASE, Fake, OPEN, TICKER, fill, quote
 from kalshi_btc_lab.economics import OrderFeeAccumulator, net_buy_cost
 from kalshi_btc_lab.favorites.execution import order_for
 from kalshi_btc_lab.favorites.recipes import KEYS
 from kalshi_btc_lab.orderbook import OrderBookState
-from kalshi_btc_lab.site import words
+from kalshi_btc_lab.site import everything, words
+from kalshi_btc_lab.site.words import CATALOG
 from kalshi_btc_lab.time_utils import parse_utc, utc_iso
+from kalshi_btc_lab.value.recipes import KEYS as PAPER_VALUE
 
 CUTOFF = OPEN + timedelta(minutes=10)
 EARLY = CUTOFF - timedelta(hours=1)
 
 
-def signal(gap="210.5", side="yes"):
+def signal(gap="260.5", side="yes"):
     return dict(cutoff=utc_iso(CUTOFF), price=str(97000 + D(gap) * (1 if side == "yes" else -1)), strike="97000", kind="greater_or_equal")
 
 
@@ -40,7 +42,7 @@ def after(seconds=1, *, five=signal(), yes="0.90", no="0.08", size="500"):
     return dict(q, five=five) if five else q
 
 
-def ask(q, key="gap200_pct10", now=None, *, since=EARLY, cash="100", most=100):
+def ask(q, key="gap250_pct10", now=None, *, since=EARLY, cash="100", most=100):
     return five_minute(q, RECIPES[key], now or parse_utc(q["stamp"]), since, D(cash), most)
 
 
@@ -54,7 +56,7 @@ def desk(tmp_path):
     desk.db.close()
 
 
-def start(desk, slot=1, key="gap200_pct10", cash="100", most=100):
+def start(desk, slot=1, key="gap250_pct10", cash="100", most=100):
     desk.client.available = D(1000)
     desk.control("start", slot=slot, recipe=key, budget=cash, quantity=most)
 
@@ -64,13 +66,17 @@ def at(desk, seconds, **more):
     desk.feed.write_text(json.dumps(after(seconds, **more)))
 
 
-def test_live_has_every_recipe_paper_has_and_only_the_simulations_stay_out():
-    assert set(FAVORITES) == set(KEYS) and len(ALL) == 57 and len(RECIPES) == 55
-    assert set(ALL) - set(RECIPES) == SIMULATED == {"slow", "half"}
-    assert all(RECIPES[k].hold and (RECIPES[k].gap, RECIPES[k].percent) == (KEYS[k].gap, KEYS[k].percent) for k in KEYS)
-    assert not set(QUIET) & set(FAVORITES)
-    text = describe(RECIPES["gap150_pct25"])
-    assert "5 minutes left" in text and "$150" in text and "25%" in text and "no early sale" in text
+def test_live_has_exactly_the_recipes_of_the_paper_app():
+    """The list on Paper's Everything page is the one to match."""
+    listed = ["hold", "later_hold", "settle", "no_stop", *KEYS, *PAPER_VALUE]
+    assert sorted(RECIPES) == sorted(listed) and len(RECIPES) == 33 == len(QUIET) + len(FAVORITES) + len(VALUE)
+    assert FAVORITES is KEYS and VALUE is PAPER_VALUE and set(QUIET) == set(CATALOG)
+    assert set(everything.KINDS) == set(FAVORITES) | set(VALUE)
+    # One recipe sells early. All the others wait for the result.
+    assert set(SELLS) == {"no_stop"}
+    text = describe(RECIPES["gap300_pct25"])
+    assert "5 minutes left" in text and "$300" in text and "25%" in text and "no early sale" in text
+    assert describe(RECIPES["no_stop"]) == "Minutes 3–14 · 90.5–95.8¢ · +3% goal · No loss limit · Sell after 5 min or with 15s left"
 
 
 @pytest.mark.parametrize("percent", (5, 10, 25, 50, 100))
@@ -78,14 +84,14 @@ def test_live_has_every_recipe_paper_has_and_only_the_simulations_stay_out():
 def test_the_order_is_the_one_paper_would_send_up_to_a_hundred(percent, asks):
     q = after()
     q["bids"] = {"yes": [["0.01", "5"]], "no": [[str(1 - D(p)), n] for p, n in asks]}
-    order, why = ask(q, f"gap200_pct{percent}", cash="90")
+    order, why = ask(q, f"gap250_pct{percent}", cash="90")
     paper, _ = order_for([(D(p), D(n)) for p, n in asks], D(90) * percent / 100, D(1))
     wanted = min(paper[0], 100)
     assert why is None and order[0] == "yes" and wanted - 1 <= order[2] <= wanted
     assert order[1] == paper[1] or wanted < paper[0] and order[1] < paper[1]
     assert net_buy_cost(order[1], order[2]) < share_cost(order[1], order[2]) <= D(90) * percent / 100
     # The slot's own limit wins, at the lowest price that fills it.
-    capped, _ = ask(q, f"gap200_pct{percent}", cash="90", most=2)
+    capped, _ = ask(q, f"gap250_pct{percent}", cash="90", most=2)
     assert capped[2] == min(2, order[2]) and capped[1] <= order[1]
 
 
@@ -104,7 +110,7 @@ def test_only_the_first_five_seconds_count():
     assert ask(after(2), since=CUTOFF + timedelta(seconds=1))[0] is None
 
 
-@pytest.mark.parametrize("five,words_", [(None, "Checking"), (signal("199.99"), "too close"), (dict(cutoff=utc_iso(CUTOFF), reason="brti"), "fresh Bitcoin price"),
+@pytest.mark.parametrize("five,words_", [(None, "Checking"), (signal("249.99"), "too close"), (dict(cutoff=utc_iso(CUTOFF), reason="brti"), "fresh Bitcoin price"),
                                          (dict(cutoff=utc_iso(CUTOFF), reason="strike"), "price to beat"), (signal("0"), "too close")])
 def test_no_signal_never_buys_and_says_why(five, words_):
     order, why = ask(after(five=five))
@@ -114,7 +120,7 @@ def test_no_signal_never_buys_and_says_why(five, words_):
 
 
 def test_exactly_at_the_gap_counts():
-    assert ask(after(five=signal("200")))[0] and not ask(after(five=signal("200")), "gap250_pct10")[0]
+    assert ask(after(five=signal("250")))[0] and not ask(after(five=signal("250")), "gap300_pct10")[0]
 
 
 def test_a_signal_from_another_round_or_a_broken_book_stops_for_review():
@@ -125,8 +131,8 @@ def test_a_signal_from_another_round_or_a_broken_book_stops_for_review():
 
 
 def test_too_little_money_and_no_offers():
-    assert "cash" in ask(after(), "gap200_pct5", cash="15")[1]
-    assert ask(after(), "gap200_pct5", cash="0")[0] is None and ask(after(), cash="-3")[0] is None
+    assert "cash" in ask(after(), "gap250_pct5", cash="15")[1]
+    assert ask(after(), "gap250_pct5", cash="0")[0] is None and ask(after(), cash="-3")[0] is None
     # More can be offered within the five seconds, so this is not a skip yet.
     assert ask(after(size="0.5"))[1] == "Waiting for enough contracts for sale."
 
@@ -140,7 +146,7 @@ def test_even_a_fill_in_hundredths_stays_inside_the_share(price):
 
 
 def test_the_side_and_the_distance_always_come_from_the_two_prices():
-    lying = dict(signal("20"), side="yes", gap="200")
+    lying = dict(signal("20"), side="yes", gap="250")
     assert "too close" in ask(after(five=lying))[1]
 
 
@@ -161,7 +167,7 @@ def test_only_standard_rounds_are_traded():
 
 
 def test_a_restart_or_a_late_payout_after_the_mark_waits_for_the_next_round(desk):
-    start(desk, key="gap200_pct50")
+    start(desk, key="gap250_pct50")
     at(desk, 1)
     restored = Desk(desk.home, desk.feed, desk.client, desk.clock)
     restored.step()
@@ -180,7 +186,7 @@ def test_a_restart_or_a_late_payout_after_the_mark_waits_for_the_next_round(desk
 
 
 def test_money_released_after_the_mark_by_an_unfilled_order_waits_too(desk):
-    start(desk, key="gap200_pct100")
+    start(desk, key="gap250_pct100")
     before = OPEN - timedelta(minutes=15)
     old = dict(payload=dict(ticker=TICKER.replace("-15", "-00"), client_order_id="old", count="100.00", reduce_only=False), outcome="yes", limit=".92",
                reason="buy", close=utc_iso(OPEN), at=utc_iso(before), order_id="old", reserve="93.5252")
@@ -369,7 +375,7 @@ def test_other_recipes_and_other_threads_have_no_deadline(desk):
 
 def test_four_slots_with_real_waiting_times(desk, monkeypatch):
     """Every request takes 80 ms and the worker looks every 150 ms, as measured on the server."""
-    for slot, key in enumerate(("gap150_pct5", "gap200_pct10", "gap200_pct25", "gap150_pct50"), 1):
+    for slot, key in enumerate(("gap150_pct5", "gap250_pct10", "gap250_pct25", "gap250_pct50"), 1):
         start(desk, slot, key)
     moment = [CUTOFF + timedelta(seconds=.6)]
     desk.clock = lambda: moment[0]
@@ -434,7 +440,7 @@ def test_an_order_that_bought_nothing_is_not_repeated(desk):
 
 
 def test_the_next_round_uses_the_money_that_is_left(desk):
-    start(desk, key="gap200_pct50", cash="40")
+    start(desk, key="gap250_pct50", cash="40")
     state = desk.slots[1]
     desk.save(dict(state, cash="20", net="-20"), None)
     at(desk, 1)
@@ -483,7 +489,7 @@ def test_the_last_look_checks_the_side_and_the_round_limit_again(desk):
 
 
 def test_four_slots_buy_the_same_side_in_one_window(desk):
-    for slot, key in enumerate(("gap150_pct5", "gap200_pct10", "gap200_pct25", "gap150_pct50"), 1):
+    for slot, key in enumerate(("gap150_pct5", "gap250_pct10", "gap250_pct25", "gap250_pct50"), 1):
         start(desk, slot, key)
     at(desk, 1)
     for n in (5, 10, 26, 53):
@@ -630,14 +636,14 @@ def test_the_signal_travels_with_every_later_quote(live):
 
 def test_practice_results_include_the_five_minute_recipes(tmp_path):
     (tmp_path / "favorites").mkdir()
-    row = dict(key="gap200_pct10", start="100.0000", net="4.5800", settled=11, wins=10)
+    row = dict(key="gap250_pct10", start="100.0000", net="4.5800", settled=11, wins=10)
     (tmp_path / "favorites/forward.json").write_text(json.dumps(dict(mode="forward", boundary=utc_iso(OPEN), at=utc_iso(OPEN + timedelta(hours=30)), recipes=[row])))
-    assert scores(tmp_path)["gap200_pct10"] == dict(as_of=utc_iso(OPEN + timedelta(hours=30)), start="100.0000", net="4.5800", wins=10, trades=11, days=2)
+    assert scores(tmp_path)["gap250_pct10"] == dict(as_of=utc_iso(OPEN + timedelta(hours=30)), start="100.0000", net="4.5800", wins=10, trades=11, days=2)
     (tmp_path / "favorites/forward.json").write_text(json.dumps(dict(mode="history", boundary=None, at=utc_iso(OPEN), recipes=[row])))
-    assert "gap200_pct10" not in scores(tmp_path)
+    assert "gap250_pct10" not in scores(tmp_path)
 
 
-def test_the_page_uses_papers_names_and_groups(desk):
+def test_the_page_uses_papers_names(desk):
     from apex_live.login import issue
     from apex_live.web import create_app
     client = create_app(desk).test_client()
@@ -645,11 +651,11 @@ def test_the_page_uses_papers_names_and_groups(desk):
     with client.session_transaction(base_url=BASE) as sess:
         csrf = sess["csrf"]
     client.post("/signin", base_url=BASE, data=dict(csrf=csrf, code=issue(desk.home)), headers={"Origin": BASE})
-    start(desk, 1, "gap200_pct25")
+    start(desk, 1, "gap250_pct25")
     page = client.get("/", base_url=BASE).get_data(as_text=True)
-    assert page.count("<option ") == 3 * len(ALL)
-    for key in ALL:
+    assert page.count("<option ") == 3 * len(RECIPES)
+    for key in RECIPES:
         assert page.count(f">{words.name(key)}") >= 3, key
-    for title in ("Five-minute favorites", *dict(words.GROUPS).values(), "Practice only"):
+    for title in ("Cheap leaders", "Five-minute favorites", "When prices are calm"):
         assert page.count(f'<optgroup label="{title}">') == 3
-    assert "Up to 25% of its cash" in page and "·  3% goal" not in page
+    assert "Up to 25% of its cash" in page and "Removed recipe" not in page and "Choose a recipe" not in page

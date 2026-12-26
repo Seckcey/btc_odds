@@ -14,7 +14,7 @@ from apex_live.tests.test_desk import NOW, desk
 @pytest.fixture
 def sim(desk):
     desk.control("cap", cap=D("10"))
-    for n, recipe, qty, budget in ((1, "settle", 6, "60"), (2, "lower_settle", 4, "40")):
+    for n, recipe, qty, budget in ((1, "settle", 6, "60"), (2, "hold", 4, "40")):
         desk.control("start", slot=n, recipe=recipe, quantity=qty, budget=budget)
     return Simulation(desk, int(NOW.timestamp()))
 

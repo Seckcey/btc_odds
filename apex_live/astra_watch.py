@@ -62,7 +62,7 @@ def project(view, market, worker_ok, now, *, started, watched, expected_cap):
         item = dict(slot=s["slot"], running=bool(s["running"]), finishing=bool(s["exits_only"]),
                     watched=s["slot"] in watched, net=s["net"], wins=s["wins"], trades=s["trades"],
                     risk=str(s["exposure"]), cash=str(s["available"]), fees=s["fees"],
-                    reserved=str(s["reserved"]), pending=bool(s["pending"]),
+                    reserved=str(s["reserved"]), pending=bool(s["pending"]), selling=bool(s["selling"]),
                     pending_at=seconds(s["pending_at"]), held=None)
         pos = s["position"]
         if pos:

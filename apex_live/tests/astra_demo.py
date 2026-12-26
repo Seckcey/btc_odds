@@ -59,7 +59,7 @@ def demo_desk(home):
     feed.write_text(json.dumps(quote()))
     desk = Desk(home, feed, Fake(), lambda: NOW)
     desk.control("cap", cap=D("10.00"))
-    for n, key, qty, cash in [(1,"settle",6,"60"), (2,"lower_settle",4,"40")]:
+    for n, key, qty, cash in [(1,"settle",6,"60"), (2,"hold",4,"40")]:
         desk.control("start", slot=n, recipe=key, quantity=qty, budget=cash)
     simulation = Simulation(desk,int(time.time()),scenario=scenario("desk"))
     (home / "pairing").write_text(f"{int(time.time())} {sha256(b'fixture').hexdigest()}")
@@ -76,7 +76,7 @@ def demo_desk(home):
                 market["asks"] = None
             atomic_json(home / "round.json", market)
             if case == "pending":
-                view["slots"][1].update(pending=True,pending_side="yes",pending_qty="4",
+                view["slots"][1].update(pending=True,selling=True,pending_side="yes",pending_qty="4",
                                         pending_at=utc(now-95).isoformat())
             if case == "stopped":
                 view["slots"][1]["running"] = False

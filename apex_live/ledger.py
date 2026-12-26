@@ -1,5 +1,7 @@
 """A single SQLite writer owns four allocations and all shared market accounting."""
 
+from __future__ import annotations
+
 from decimal import Decimal as D, ROUND_DOWN
 import json
 import sqlite3
@@ -9,13 +11,14 @@ from .exchange import amount, check
 from .recipes import RECIPES
 
 SLOTS = (1, 2, 3, 4)
+REMOVED = "This slot’s recipe is no longer in the app. Choose another one."
 
 
 def initial(slot):
     return dict(
         slot=slot,
         rev=0,
-        recipe="original",
+        recipe="hold",
         quantity=100,
         budget="0",
         running=False,
@@ -33,6 +36,8 @@ def initial(slot):
         exits_only=False,
         basis="0",
         results={},
+        # What a recipe that can buy more than once did in its last round.
+        round=None,
     )
 
 
@@ -44,6 +49,31 @@ def reserve(pending):
 
 def exposure(pos):
     return max(D(0), amount(pos["cost"]) - amount(pos["proceeds"], signed=True)) if pos else D(0)
+
+
+def entered(state, ticker):
+    """What this slot did in a round so far, or None if its recipe may not buy in it again.
+
+    A recipe that looks once a minute may go on in its own round. Another recipe in this slot, or a position that is
+    gone, ends the round for the slot.
+    """
+    if state["last_market"] != ticker:
+        return dict(minute=0, buys=[])
+    now = state["round"]
+    if not now or (now["ticker"], now["recipe"]) != (ticker, state["recipe"]):
+        return None
+    return now if bool(now["buys"]) == bool(state["position"]) else None
+
+
+def purchases(history, slot, ticker, pos=None):
+    """The confirmed purchases of a slot in one round, added up, or None if the history does not show all of them."""
+    rows = [h for h in history if h.get("slot", 1) == slot and h.get("ticker") == ticker and h.get("action") == "Bought"]
+    if not rows:
+        return None
+    total = {k: sum((D(h[k]) for h in rows), D(0)) for k in ("qty", "gross", "fees")}
+    if pos and total["gross"] + total["fees"] != D(pos["cost"]):
+        return None  # The history ends after the last events, so an earlier purchase can be missing.
+    return dict(total, count=len(rows), time=rows[0]["time"], first=rows[-1]["time"])
 
 
 def finish(state):
@@ -82,29 +112,32 @@ class Ledger:
         self.db.execute("CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         self.slots = {i: initial(i) for i in SLOTS}
         self.cap = None
-        self.cap_rev = 0
+        self.cap_rev = self.version = 0
         for i, raw in self.db.execute("SELECT id, body FROM account"):
             data = json.loads(raw)
             if i == 0:
                 self.cap = data["cap"]
                 self.cap_rev = data.get("rev", 0)
                 continue
-            # Slot 1 is the original row. Never discard a legacy receipt, position or cash.
-            if "slot" not in data and data["funded"]:
-                data.update(basis="100", budget="100")
-            if "results" not in data:
-                data["results"] = {"original": {k: data[k] for k in ("net", "fees", "trades", "wins")}}
+            # The first version had one slot and one recipe. Never discard a receipt, position or cash of its row.
+            if "slot" not in data:
+                data.update(recipe="removed", **(dict(basis="100", budget="100") if data["funded"] else {}))
             self.slots[i].update(data)
             s = self.slots[i]
-            check(s["slot"] == i and s["recipe"] in RECIPES and 1 <= s["quantity"] <= 100)
+            check(s["slot"] == i and 1 <= s["quantity"] <= 100)
             if s["owner_key"]:
                 check(self.client and self.client.key_id == s["owner_key"], "Use the original account key.")
             self.validate(s)
+        # Nobody can say any more when a removed recipe would buy or sell. Its slot keeps its money and history, and
+        # an open trade waits for the result.
+        stop = [s for s in self.slots.values() if s["running"] and s["recipe"] not in RECIPES]
+        if stop:
+            self.commit([(dict(s, running=False, exits_only=False), dict(action="Recipe removed. Stopped.")) for s in stop])
         self.statuses = {
-            i: "Checking the price feed." if s["running"] else "Trading stopped."
+            i: REMOVED if s["recipe"] not in RECIPES else
+            "Checking the price feed." if s["running"] else "Trading stopped."
             for i, s in self.slots.items()
         }
-        self.version = 0
 
     @property
     def s(self):
@@ -135,7 +168,6 @@ class Ledger:
                                 action="Round limit changed",
                                 time=utc_iso(self.clock()),
                                 slot="All",
-                                recipe="original",
                                 limit=cap,
                             )
                         ),
@@ -242,6 +274,7 @@ class Ledger:
                     dict(
                         public,
                         pending=bool(pending),
+                        selling=bool(pending) and pending["reason"] != "buy",
                         status=self.statuses[i],
                         order_ref=pending["payload"]["client_order_id"] if pending else None,
                         receipt=pending.get("order_id") if pending else None,

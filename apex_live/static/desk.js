@@ -2,10 +2,10 @@
 const cash = x => x.toLocaleString("en-US", {style:"currency",currency:"USD"});
 function update(form, selected=false) {
   const option = form.elements.recipe.selectedOptions[0];
-  if (!option) return;
+  if (!option || !option.value) return;
   const quantity = form.elements.quantity;
   const share = Number(option.dataset.share);
-  // A limit set for one five-minute recipe stays when changing to another.
+  // A limit set for one recipe that spends a share stays when changing to another.
   if (selected && !(share && form.dataset.share)) quantity.value = option.dataset.size;
   form.dataset.share = share || "";
   const size = quantity.valueAsNumber;
@@ -16,13 +16,15 @@ function update(form, selected=false) {
   const note = form.querySelector(".estimate");
   if (share) {
     // These recipes spend a share of the slot's cash, so the number of contracts depends on the price.
-    const spend = Math.max(0, form.elements.budget.valueAsNumber || 0) * share / 100;
-    const short = spend < 1;
-    note.classList.toggle("negative", short);
+    const budget = Math.max(0, form.elements.budget.valueAsNumber || 0);
+    const spend = budget * share / 100, least = budget * Number(option.dataset.least) / 100;
+    note.classList.toggle("negative", least < 1);
     note.textContent = !quantity.validity.valid ? "Choose 1 to 100 contracts." :
       "Spends up to " + cash(spend) + " with fees on the first purchase" +
-      (short ? ". That may be too little for one contract." :
-       ", and never more than " + size + (size === 1 ? " contract" : " contracts") + ". Later purchases follow the cash that is left.");
+      (spend < 1 ? ". That may be too little for one contract." :
+       ", and never more than " + size + (size === 1 ? " contract" : " contracts") + "." +
+       (least < 1 ? " Its smallest purchases may be too little for one contract. Then it skips them." : "") +
+       " Later purchases follow the cash that is left.");
     return;
   }
   const band = option.dataset.band.split(",").map(Number);
