@@ -62,7 +62,39 @@ def initial(slot):
         results={},
         # What a recipe that can buy more than once did in its last round.
         round=None,
+        # Where the page began to count. Nothing else reads it, and an older version ignores it.
+        mark=None,
     )
+
+
+def mark(state, cash, now):
+    """The totals of a slot at this moment. The page counts from here, and the totals go on as they are."""
+    return dict(time=utc_iso(now), recipe=state["recipe"], cash=str(cash), **{k: state[k] for k in ("net", "fees", "trades", "wins")})
+
+
+def counted(state):
+    """What a slot did since its mark, or without one what its recipe did, and what it did before that.
+
+    An older version keeps a mark but does not move it when it changes the recipe or the cash. Such a mark no longer
+    fits the slot, so it is left aside, as a damaged one is.
+    """
+    def since(start):
+        return dict({k: D(state[k]) - D(start[k]) for k in ("net", "fees")}, **{k: state[k] - start[k] for k in ("trades", "wins")})
+
+    def before(did):
+        return dict(net=D(state["net"]) - did["net"], trades=state["trades"] - did["trades"], wins=state["wins"] - did["wins"])
+
+    try:
+        at = state["mark"]
+        if at and at["recipe"] == state["recipe"]:
+            cash, did = D(at["cash"]), since(at)
+            if not state["funded"] or cash - D(at["net"]) == D(state["basis"]):
+                return dict(did, since=at["time"], cash=cash, before=before(did))
+    except (ArithmeticError, LookupError, TypeError):
+        pass
+    own = state["results"].get(state["recipe"], dict(net="0", fees="0", trades=0, wins=0))
+    did = dict(own, net=D(own["net"]), fees=D(own["fees"]))
+    return dict(did, since=None, cash=None, before=before(did))
 
 
 def reserve(pending):
@@ -320,7 +352,7 @@ class Ledger:
                 pending, pos = s["pending"], s["position"]
                 risk = exposure(pos)
                 held = reserve(pending)
-                public = {k: v for k, v in s.items() if k not in ("pending", "owner_key")}
+                public = {k: v for k, v in s.items() if k not in ("pending", "owner_key", "mark")}
                 for k in ("net", "fees", "cash", "budget"):
                     totals[k] += D(s[k])
                 totals["reserved"] += held
@@ -334,6 +366,8 @@ class Ledger:
                 slots.append(
                     dict(
                         public,
+                        # The totals above cover every recipe of the slot. This is what its card shows.
+                        count=counted(s),
                         pending=bool(pending),
                         selling=bool(pending) and pending["reason"] != "buy",
                         status=self.statuses[i],

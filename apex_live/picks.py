@@ -50,6 +50,12 @@ def day(value):
     return local.strftime("%b %d") if local else "date unavailable"
 
 
+def begun(value):
+    """When a slot began to count, to the minute."""
+    local = pacific(value)
+    return f"{local:%b %d}, " + local.strftime("%I:%M %p").lstrip("0") if local else "a time that is unavailable"
+
+
 def seconds(since, now):
     """None for a damaged time, so the page still opens with its stop buttons."""
     when = parse_utc(since)

@@ -153,6 +153,11 @@ def position(s, now, fresh):
     return line + f" If held to the end, it wins when Bitcoin’s final 60-second average is {need} {money(held['target'])}."
 
 
+def counting(s):
+    """From when on the numbers of one slot count, as its card says."""
+    return f"Counting since {when(s['since'])}." if s["since"] else "This is its current recipe so far."
+
+
 def explain(report, topic, slot, now):
     if topic == "action":
         return "I can explain the desk and its rules. I can’t trade, change settings or predict the next result."
@@ -204,7 +209,13 @@ def explain(report, topic, slot, now):
     if topic == "results":
         scope = rows[0] if slot else f
         prefix = f"Slot {slot}" if slot else "The desk"
-        answer = f"{prefix} won {scope['wins']} of {scope['trades']} finished trades. Net after fees is {money(scope['net'])}."
+        answer = (f"{prefix} won {scope['wins']} of {scope['trades']} finished trades{'' if slot else ', all time'}. "
+                  f"Net after fees is {money(scope['net'])}.")
+        if slot:
+            answer += " " + counting(scope)
+            if scope["before"]["trades"]:
+                answer += (f" Before that it won {scope['before']['wins']} of {scope['before']['trades']}. "
+                           f"Net after fees was {money(scope['before']['net'])}.")
         if not slot and f["breakdown"] and f["trades"]:
             gains, losses = f["breakdown"]
             answer += f" Wins earned {money(gains)} and losses cost {money(losses)}."
@@ -218,7 +229,8 @@ def explain(report, topic, slot, now):
     if topic == "fees":
         scope = rows[0] if slot else f
         name = f"Slot {slot}" if slot else "The desk"
-        return f"{name} has paid {money(scope['fees'])} in fees, including open trades. Finished results already include their fees."
+        return (f"{name} has paid {money(scope['fees'])} in fees{'' if slot else ', all time'}, including open trades. "
+                + (counting(scope) + " " if slot else "") + "Finished results already include their fees.")
     if topic == "limit":
         if f["cap"] is None:
             return "There’s no shared limit set. Each recipe uses its own available cash."

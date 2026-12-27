@@ -15,7 +15,7 @@ from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 from kalshi_btc_lab.value.recipes import Bought
 
 from .exchange import Exchange, Expired, MARKET, Review, amount, check, within
-from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, split
+from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, mark, split
 from .picks import cannot
 from .orders import intent, exit_plan
 from .recipes import (
@@ -113,6 +113,9 @@ class Desk(Ledger):
         if action == "keep_stopped":
             with self.writer:
                 return self.keep_stopped(slot, revision)
+        if action == "zero":
+            with self.writer:
+                return self.zero(slot, revision)
         with self.lock:
             state = self.slots[slot]
             if action in ("stop", "stop_all"):
@@ -230,6 +233,8 @@ class Desk(Ledger):
             )
             if first:
                 next_state.update(budget=str(cash), basis=str(cash - D(state["net"])))
+            if first or key != state["recipe"]:
+                next_state["mark"] = mark(next_state, cash, self.clock())
             self.save(
                 next_state, {"action": "Started" if first else "Resumed", "amount": str(cash), "qty": size}
             )
@@ -456,6 +461,14 @@ class Desk(Ledger):
                   "This slot changed. Check the latest details and try again.")
             self.save(state, {"action": "Stopped"})
             self.statuses[slot] = "Stopped. Check Kalshi for any position you still own."
+
+    def zero(self, slot, revision):
+        """Count this slot's results from now on. Only the page changes. The caller holds the writer, as for `keep_stopped`."""
+        with self.lock:
+            state = self.slots[slot]
+            check(revision is None or state["rev"] == revision, "This slot changed. Check the latest details and try again.")
+            check(not state["position"] and not state["pending"], "Wait until this trade is finished. Then set the results to zero.")
+            self.save(dict(state, mark=mark(state, state["cash"], self.clock())), {"action": "Results set to zero"})
 
     def missed(self, state, reason, now):
         """The price fits, but something else keeps the slot from buying. The status changes again within a moment."""

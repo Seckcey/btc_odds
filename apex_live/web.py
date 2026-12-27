@@ -27,7 +27,7 @@ from .recipes import FAVORITES, QUIET, RECIPES, VALUE, describe, dollars, least_
 from .exchange import Review
 from .login import HOME, PORT
 from .public_login import PublicLogin, HOST
-from .picks import ago, clock, day, halt, needs, recipe_picks, stands
+from .picks import ago, begun, clock, day, halt, needs, recipe_picks, stands
 
 
 # The same names as the Paper app, so a recipe is easy to find in both.
@@ -212,6 +212,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
                     "stop",
                     "stop_all",
                     "keep_stopped",
+                    "zero",
                     "pause_buys",
                     "resume_sales",
                     "recheck",
@@ -226,7 +227,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
                     args = dict(
                         slot=int(slot), reference=fields.get("reference"), receipt=fields.get("receipt")
                     )
-                    if action in ("start", "release", "resume_sales", "cap", "keep_stopped"):
+                    if action in ("start", "release", "resume_sales", "cap", "keep_stopped", "zero"):
                         if not fields.get("rev", "").isdigit():
                             abort(400)
                         args["revision"] = int(fields["rev"])
@@ -262,6 +263,7 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             needs=needs(snapshot, picks, worker_ok, now, watch_alerts()),
             now=now,
             ago=ago,
+            begun=begun,
             clock=clock,
             day=day,
             dollars=dollars,
