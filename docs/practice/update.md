@@ -397,7 +397,7 @@ ls -lh backup-*.tar
 
 ## What changed
 
-All of these except the last keep running studies going. "Version" is the start of the commit in your `revision` file.
+All of these except the one after `1c1fbbd` keep running studies going. "Version" is the start of the commit in your `revision` file.
 
 | Version | Released | What is new | What it means for a copy |
 |---|---|---|---|
@@ -416,3 +416,4 @@ All of these except the last keep running studies going. "Version" is the start 
 | After `01fbb43` | Dec 23 | The home page no longer loses the price to beat for a second when SQLite wrongly calls the recorder's database read-only. It asks again too, and so does **Compare**. | Only what these pages show. It can wait for your next update. |
 | After `8c73ded` | Dec 24 | [Price history](price-history.md): the prices, odds and distance from the target of every game, in 30-second steps, for your own studies | One more program, `price-history`, and one more folder, `data/price-history`. The settings step makes the folder. It also works through the recordings that you already have, when the computer has time. It only reads what the recorder saved. On a server it has an image of its own, `price-history-1`, and [can be added](../../deploy/proxmox-vm/README.md#add-price-history) without restarting anything else. |
 | After `1c1fbbd` | Dec 2026 | A new list of [33 recipes](recipes.md). 17 are new, the [Cheap leaders](recipes.md#cheap-leaders). 16 stay, and 41 are gone. | **Step 2 says `STOP`.** Running Fair tests and recipe tests end, and Research begins a new study. The 16 keep their money, their trades and their start. The records of the other 41 stay in their files, but no page shows them. One more program, `value`, and one more folder, `data/value`. Your own tests and the Fair test can use the [four recipes for calm prices](recipes.md#when-prices-are-calm). |
+| After `a1f8559` | Dec 26 | Only [Apex Live](../../apex_live/README.md) is new: a slot's results start with its recipe, you can set them to zero, and the desk shows how much money is left for a slot. | Nothing. A copy doesn't need an update for this. |
