@@ -2,6 +2,9 @@
 const cash = x => x.toLocaleString("en-US", {style:"currency",currency:"USD"});
 function update(form, selected=false) {
   const option = form.elements.recipe.selectedOptions[0];
+  // Only a slot without cash has this line. The amount is empty while the desk can't say how much is left.
+  const give = form.querySelector(".give"), left = document.getElementById("left")?.dataset.left;
+  if (give) give.textContent = "Left to give: " + (left ? cash(Math.max(0, Number(left))) : "not known right now");
   if (!option || !option.value) return;
   const quantity = form.elements.quantity;
   const share = Number(option.dataset.share);
@@ -24,7 +27,14 @@ function update(form, selected=false) {
   };
   // Clear the last answer first. Otherwise a size that is too large for the cash stays wrong after a correction.
   quantity.setCustomValidity("");
+  budget.setCustomValidity("");
   if (!quantity.validity.valid) return say("Choose 1 to 100 contracts.", "bad");
+  if (give && left && Math.round(money * 100) > Math.round(Number(left) * 100)) {
+    const why = Number(left) > 0 ? "Only " + cash(Number(left)) + " is left to give. Choose a smaller budget, or free up another slot’s cash." :
+      "Nothing is left to give. Free up another slot’s cash, or add money at Kalshi.";
+    budget.setCustomValidity(why);
+    return say(why, "bad");
+  }
   const contracts = n => n + (n === 1 ? " contract" : " contracts");
   if (share) {
     // These recipes spend a share of the slot's cash, so the number of contracts depends on the price.
@@ -158,6 +168,8 @@ async function refresh() {
       if (old.id === "activity" && old.matches(":hover")) continue;
       old.replaceWith(next);
     }
+    // A card that stayed as it was still needs the new amount that is left.
+    document.querySelectorAll(".setup").forEach(form => update(form));
     const current = document.getElementById("limit-rev");
     if (current && !current.closest("details").open) {
       current.value = doc.getElementById("limit-rev").value;

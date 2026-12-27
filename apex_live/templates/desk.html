@@ -18,7 +18,7 @@
 {% macro tone(value) %}{% set v=value|float|round(2) %}{{ "negative" if v<0 else "positive" if v>0 else "" }}{% endmacro %}
 {% macro cash(value) %}{{ dollars(value) if value >= 0 else money(value) }}{% endmacro %}
 {% macro won(a) %}{{ a.wins }} of {{ a.trades }} won{% endmacro %}
-{% macro stats(a,key) %}{% set r=a.results.get(key) %}{% if r and r.trades %}This recipe in this slot: {{ gain(r.net) }} after fees · {{ won(r) }}{% else %}No finished real trades with this recipe in this slot.{% endif %}{% endmacro %}
+{% macro stats(a,key) %}{% set r=a.results.get(key) %}{% if r and r.trades %}This recipe in this slot, all time: {{ gain(r.net) }} after fees · {{ won(r) }}{% else %}No finished real trades with this recipe in this slot.{% endif %}{% endmacro %}
 {% macro practice(score) %}{% if score %}Practice: {{ gain(score.net) }} from {{ money(score.start) }} in {{ score.days }} day{{ "" if score.days==1 else "s" }} · {{ won(score) }} · as of {{ day(score.as_of) }}{% else %}Practice results unavailable{% endif %}{% endmacro %}
 {% macro action(code,label,style="",slot=none,reference=none) %}
 <form method="post">{{ csrf() }}{% if slot %}<input type="hidden" name="slot" value="{{ slot.slot }}"><input type="hidden" name="rev" value="{{ slot.rev }}">{% endif %}
@@ -53,6 +53,15 @@
 {% elif s.connected %}<p>Nothing needs you. {% if s.totals.running %}{{ s.totals.running }} of 4 slots {{ "is" if s.totals.running==1 else "are" }} running.{% else %}No slot is running.{% endif %}</p>{% endif %}
 </div>
 {% endif %}
+{% if not astra_demo %}{% set l=s.left %}
+<section id="left" data-refresh data-left="{{ l.amount if l else '' }}"><h2>Left to give to a slot</h2>
+{% if not s.connected %}<p>Connect your Kalshi key to see this.</p>
+{% elif s.unsettled %}<p>An order or a result is still being confirmed. The amount comes back after that.</p>
+{% elif not l %}<p>{{ "Your Kalshi balance could not be read." if s.unread else "Checking your Kalshi balance." }}</p>
+{% else %}<b class="{{ 'negative' if l.amount < 0 }}">{{ money(l.amount) }}</b><p>Kalshi balance {{ dollars(l.balance) }} − {{ dollars(l.slots) }} in the slots</p>
+{% if l.amount < 0 %}<p class="warn">The slots hold {{ dollars(-l.amount) }} more than your Kalshi account. Nothing is bought until that is fixed. Add money at Kalshi, or free up a slot’s cash.</p>{% endif %}
+{% if balance_old %}<p>Read {{ begun(s.balance_at) }}.{% if s.unread %} Kalshi didn’t answer since.{% endif %}</p>{% endif %}{% endif %}
+{% if s.connected and s.unread and not s.unsettled and (balance_old or not l) %}{{ action("refresh","Check balance") }}{% endif %}</section>{% endif %}
 <div id="today">{% include 'tile.html' %}</div>
 {% if not astra_demo %}
 {% set account %}
@@ -72,12 +81,12 @@
 {% set t=s.totals %}{% set stuck=s.slots|selectattr("short")|list|length %}
 <div id="overview" data-refresh>
 <div class="metrics">
-<div>Profit after fees<b class="{{ tone(t.net) }}">{{ gain(t.net) }}</b></div>
+<div>Profit after fees, all time<b class="{{ tone(t.net) }}">{{ gain(t.net) }}</b></div>
 <div>Last balance<b>{{ money(s.balance) if s.balance is not none else "Check balance" if s.connected else "Disconnected" }}</b></div>
 <div>Given to slots<b>{{ money(t.budget) }}</b></div>
 <div>Free cash<b>{{ cash(t.cash) }}</b></div>
 <div>At risk<b>{{ money(t.yes+t.no) }}</b></div>
-<div>Fees<b>{{ money(t.fees) }}</b></div>
+<div>Fees, all time<b>{{ money(t.fees) }}</b></div>
 </div>
 <div class="between exposure"><strong>{{ t.running }} of 4 running{% if stuck %} · {{ stuck }} can’t buy{% endif %}</strong>
 <span class="positive">↗ Up &nbsp; {{ money(t.yes) }} · {{ t.up }} slot{{ "" if t.up==1 else "s" }}</span>
@@ -107,17 +116,20 @@
 <div class="state">{% set now_does=stands(a,p) %}{% if now_does %}<p>{{ now_does }}</p>{% endif %}{% if p.skipped %}<p class="skipped">{{ p.skipped }}</p>{% endif %}
 {% if a.running or p.last %}<p>{{ ago(a.bought,now) }}{% if p.last %} Last trade: <b>{{ p.last.result }}</b> after fees.{% endif %}</p>{% endif %}</div>
 {% if a.cash|float < 0 %}<p class="warn">Kalshi charged more than this slot’s cash. It buys nothing until that is covered. Check the balance.</p>{% endif %}
+{% set c=a.count %}
 <div class="metrics">
-<div>Profit after fees<b class="{{ tone(a.net) }}">{{ gain(a.net) }}</b></div>
+<div>Profit after fees<b class="{{ tone(c.net) }}">{{ gain(c.net) }}</b></div>
 <div>Free cash<b>{{ cash(a.available) }}</b></div>
 <div>At risk<b>{{ money(a.exposure+a.reserved) }}</b></div>
-<div>Finished trades<b>{{ a.trades }}</b></div>
-<div>Win rate<b>{{ rate(a) }}</b></div>
-<div>Fees<b>{{ money(a.fees) }}</b></div>
+<div>Finished trades<b>{{ c.trades }}</b></div>
+<div>Win rate<b>{{ rate(c) }}</b></div>
+<div>Fees<b>{{ money(c.fees) }}</b></div>
 </div>
+{% if c.since or a.trades or a.funded %}<div class="count"><p>{% if c.since %}Counting since {{ begun(c.since) }}{% if a.funded %}, from {{ cash(c.cash) }}{% endif %}.{% else %}This recipe so far.{% endif %}{% if c.before.trades %} Before that: {{ gain(c.before.net) }} after fees · {{ won(c.before) }}.{% endif %}</p>
+{% if c.trades or c.fees %}{{ action("zero","Set results to zero","text",a) }}{% endif %}</div>{% endif %}
 {% if a.running or a.position or a.pending %}
 {% if a.recipe in recipes %}<p><b>Given {{ money(a.budget) }} · {{ sizing(a.recipe,a.quantity) }}</b></p><p>{{ describe(recipes[a.recipe]) }}</p>{% endif %}
-<p>{{ stats(a,a.recipe) }}</p>
+{% set r=a.results.get(a.recipe) %}{% if r and c.trades < r.trades < a.trades %}<p>{{ stats(a,a.recipe) }}</p>{% endif %}
 {% if scores.get(a.recipe) %}<p class="practice">{{ practice(scores[a.recipe]) }}</p>{% endif %}
 {% endif %}
 {% if a.pending %}<p>Don’t repeat this order. Round {{ a.pending_ticker }} · Reference {{ a.order_ref }}</p>
@@ -146,7 +158,7 @@
 <p class="rule"></p><p class="result"></p><p class="practice"></p>
 {% if a.funded %}<input type="hidden" name="remaining" value="yes">{% endif %}
 <div class="inputs"><label>{{ "Cash in this slot ($)" if a.funded else "Budget ($)" }}
-<input name="budget" type="number" inputmode="decimal" min=".01" step=".01" required value="{{ dollars(a.available)|replace('$','')|replace(',','') if a.funded and a.available > 0 }}" {% if a.funded %}data-cash="{{ a.cash }}" disabled{% endif %}></label>
+<input name="budget" type="number" inputmode="decimal" min=".01" step=".01" required value="{{ dollars(a.available)|replace('$','')|replace(',','') if a.funded and a.available > 0 }}" {% if a.funded %}data-cash="{{ a.cash }}" disabled{% endif %}>{% if not a.funded %}<small class="give">Left to give: {{ "not known right now" if not s.left else dollars(s.left.amount) if s.left.amount > 0 else "$0.00" }}</small>{% endif %}</label>
 <label><span class="size-label">Contracts per buy</span><input name="quantity" type="number" inputmode="numeric" min="1" max="100" step="1" required value="{{ a.quantity }}"></label></div>
 <p class="estimate" role="status"></p>
 <button class="start" name="action" value="start" {% if not s.connected %}disabled{% endif %}>{{ "Resume" if a.funded else "Start" }} real trading · Slot {{ a.slot }}</button>
@@ -157,7 +169,7 @@
 {% endfor %}</div>
 <details><summary>How slots share the account</summary>
 <p>All slots trade in one Kalshi account. Purchases on the same side add up. An order on the other side could close another slot’s trade, so the desk buys only one side per round.</p>
-<p>A slot spends only the cash you gave it. Its totals cover every recipe it has run. Your money stays in your Kalshi account, also when you free up a slot’s cash.</p></details>
+<p>A slot spends only the cash you gave it. Its card counts from the moment you started its recipe, gave it new cash or set its results to zero. <b>Your account</b> adds up everything, all time. Your money stays in your Kalshi account, also when you free up a slot’s cash.</p></details>
 <details><summary>What is a cheap leader?</summary><p>{{ idea }}</p>
 <p>The Paper app checks this after every minute and passes the result on. A slot follows only what Paper found, for up to five seconds, and only while both apps run the same version.</p></details>
 {% if s.connected %}{{ account }}{% endif %}

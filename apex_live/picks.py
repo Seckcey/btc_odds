@@ -50,6 +50,12 @@ def day(value):
     return local.strftime("%b %d") if local else "date unavailable"
 
 
+def begun(value):
+    """When a slot began to count, to the minute."""
+    local = pacific(value)
+    return f"{local:%b %d}, " + local.strftime("%I:%M %p").lstrip("0") if local else "a time that is unavailable"
+
+
 def seconds(since, now):
     """None for a damaged time, so the page still opens with its stop buttons."""
     when = parse_utc(since)
@@ -138,6 +144,10 @@ def needs(view, picks, worker_ok, now, alerts=()):
     """Everything that waits for the owner, for the top of the page. A stop, limit or pause they chose is not on it."""
     found = [] if worker_ok else [dict(text="The order worker isn’t responding. Check your Kalshi portfolio.")]
     found += [dict(text=text) for text in alerts]
+    short_of_cash = view["totals"]["running"] and view["left"] and view["left"]["amount"] < 0
+    if short_of_cash:
+        found.append(dict(text=f"The slots hold {dollars(-view['left']['amount'])} more than your Kalshi account. "
+                               "Nothing is bought until that is fixed."))
     for s in view["slots"]:
         n, skipped = s["slot"], s["skipped"] or {}
         name, say = f"Slot {n}", []
@@ -150,7 +160,7 @@ def needs(view, picks, worker_ok, now, alerts=()):
             say.append(f"{name} can’t buy. It has {left(has)} " + (f"and needs {dollars(need, up=True)}." if need else "left."))
         elif s["running"] and skipped.get("reason") in (POOR, "Not enough slot cash for this size."):
             say.append(f"{name} skipped its last chance. It didn’t have enough cash.")
-        elif s["running"] and skipped.get("reason", "").startswith("Combined slot cash"):
+        elif s["running"] and not short_of_cash and skipped.get("reason", "").startswith("Combined slot cash"):
             say.append(f"{name} skipped its last chance. Your Kalshi balance is lower than the cash of all slots together.")
         waits = seconds(s["pending_at"], now) if s["pending"] else 0
         over = seconds(s["position"].get("close"), now) if s["position"] else 0

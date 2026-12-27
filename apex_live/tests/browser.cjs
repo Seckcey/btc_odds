@@ -20,6 +20,20 @@ const assert = require("node:assert/strict");
     await tile.locator("#round-price").filter({hasText:"97,150"}).waitFor();
     assert.equal(await tile.locator(".slot").count(),0);
     await tile.close();
+    // The page finds out by itself how much is left. A budget above that is refused before it is sent, and a correction clears it.
+    await page.locator('#left[data-left="125.00"]').filter({hasText:"Kalshi balance $125.00 − $0.00 in the slots"}).waitFor();
+    const second = page.locator("#slot-2");
+    assert.equal(await second.locator(".give").innerText(),"Left to give: $125.00");
+    await second.locator("select").selectOption("settle");
+    await second.locator("[name=quantity]").fill("5");
+    await second.locator("[name=budget]").fill("125.01");
+    assert.match(await second.locator(".estimate").innerText(),/^Only \$125\.00 is left to give\. Choose a smaller budget/);
+    await second.locator(".start").click();
+    assert(!(await second.locator("[name=budget]").evaluate(e => e.validity.valid)));
+    assert.equal(await page.locator(".slot .on").count(),0);
+    await second.locator("[name=budget]").fill("125");
+    assert(await second.locator("[name=budget]").evaluate(e => e.validity.valid));
+    assert.match(await second.locator(".estimate").innerText(),/^One buy costs/);
     // The selector lists every recipe of Paper by its name there. Most are sized by a share of the money.
     assert.equal(await page.locator("#slot-4 optgroup").count(),3);
     assert.equal(await page.locator("#slot-4 option").count(),33);
@@ -105,6 +119,15 @@ const assert = require("node:assert/strict");
     assert.equal(await first.locator("[name=quantity]").inputValue(),"5");
     await first.locator(".start").click();
     await first.locator(".on").waitFor();
+    assert.match(await page.locator("#left").innerText(),/\$110\.00[\s\S]*Kalshi balance \$125\.00 − \$15\.00 in the slots/);
+    assert.match(await first.innerText(),/Counting since Dec 18, 6:05 PM, from \$15\.00\./);
+    // A form that is being filled in stays as it is, but the amount next to it follows.
+    await second.locator("[name=budget]").fill("111");
+    await second.locator("[name=budget]").evaluate(e => { document.getElementById("left").dataset.left = "200.00"; e.dispatchEvent(new Event("input", {bubbles:true})); });
+    assert(await second.locator("[name=budget]").evaluate(e => e.validity.valid));
+    await second.locator(".give").filter({hasText:"$110.00"}).waitFor();
+    assert.equal(await second.locator("[name=budget]").inputValue(),"111");
+    assert(!(await second.locator("[name=budget]").evaluate(e => e.validity.valid)));
     for (let i=2;i<=4;i++) {
       const slot = page.locator("#slot-"+i);
       await slot.locator("select").selectOption(["","", "build_up","gap250_pct25","no_stop"][i]);
@@ -114,6 +137,7 @@ const assert = require("node:assert/strict");
       await slot.locator(".on").waitFor();
     }
     assert.equal(await page.locator(".slot .on").count(),4);
+    assert.equal(await page.locator("#left").getAttribute("data-left"),"35.00");
     assert.match(await page.locator("#slot-3").innerText(),/\$250 gap, 25% of money[\s\S]*Up to 25% of its cash, at most 10 contracts/);
     assert.match(await page.locator("#slot-2").innerText(),/Build-up[\s\S]*Up to 3\.5% of its money per round, in up to 4 buys, at most 10 contracts per buy/);
     await page.locator("#slot-2 .stop").click();

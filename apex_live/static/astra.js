@@ -117,7 +117,7 @@
     for (const key of ["cash","risk","net"]) text(key,s?.[key] ?? "—");
     by("net").className = !s ? "" : s.net.startsWith("-") ? "negative" : "positive";
     text("trades", s ? s.running + " running · " + s.count + " open · " + s.pending + " pending" +
-         (s.pending ? " (" + s.reserved + " reserved)" : "") + " · " + s.wins + " of " + s.trades + " won" : "");
+         (s.pending ? " (" + s.reserved + " reserved)" : "") + " · " + s.wins + " of " + s.trades + " won, all time" : "");
     text("note", !s ? "" : s.together ? "At least two picks are on the same side this round. They can lose together." :
          s.count ? "Open trades can still change the result." : "No open trades right now.");
     const key = JSON.stringify([!!data.checked,data.notices]);

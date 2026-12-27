@@ -61,6 +61,11 @@ const assert = require("node:assert/strict");
     await page.bringToFront();
     await page.locator("#picks-sync").filter({hasText:"Positions updated"}).waitFor();
     await page.screenshot({path:"/out/picks.png"});
+    // Slot 3 waits for an order, so nobody can say how much is left. A slot with a trade can't be set to zero.
+    assert.match(await page.locator("#left").innerText(), /still being confirmed/);
+    assert(!/\$/.test(await page.locator("#left").innerText()));
+    await page.locator("#slot-1").getByRole("button", {name:"Set results to zero"}).click();
+    await page.locator("[role=alert]").filter({hasText:"Wait until this trade is finished. Then set the results to zero."}).waitFor();
     await page.setViewportSize({width:375, height:812});
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.locator("#round-tile").screenshot({path:"/out/picks-phone.png"});

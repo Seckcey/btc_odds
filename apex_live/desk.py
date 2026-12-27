@@ -15,7 +15,7 @@ from kalshi_btc_lab.time_utils import parse_utc, utc_iso, utc_now
 from kalshi_btc_lab.value.recipes import Bought
 
 from .exchange import Exchange, Expired, MARKET, Review, amount, check, within
-from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, split
+from .ledger import Ledger, REMOVED, SLOTS, entered, exposure, finish, mark, split
 from .picks import cannot
 from .orders import intent, exit_plan
 from .recipes import (
@@ -56,7 +56,10 @@ class Desk(Ledger):
             record = json.loads((home / "connection.json").read_text())
             self.client = Exchange(record["id"], record["pem"].encode())
         self.load()
-        self.balance = None
+        # The last answer of Kalshi and its time. `unread` says that the last try in the background failed.
+        self.balance = self.balance_at = None
+        self.reading = self.unread = False
+        self.retry = 0
         self.heartbeat = None
         self.cursor = 0
         self.due = dict.fromkeys(SLOTS, 0)
@@ -74,6 +77,35 @@ class Desk(Ledger):
         except (OSError, ValueError):
             raise FeedUnavailable("Waiting for a fresh price.") from None
 
+    def know(self, balance):
+        self.balance, self.balance_at, self.unread = str(balance), utc_iso(self.clock()), False
+
+    def freshen(self):
+        """The open page asks for a new balance when it is unknown or a minute old. This never waits for Kalshi."""
+        with self.lock:
+            age = (self.clock() - parse_utc(self.balance_at)).total_seconds() if self.balance is not None else None
+            if (self.reading or not self.client or self.unsettled() or time.monotonic() < self.retry
+                    or age is not None and 0 <= age < 60):
+                return
+            self.reading = True
+            try:
+                threading.Thread(target=self.read_balance, args=(self.client, self.version), name="balance", daemon=True).start()
+            except RuntimeError:
+                self.reading = False
+
+    def read_balance(self, client, version):
+        """In the background, without the lock while Kalshi answers. An answer from before any change of the slots is dropped."""
+        try:
+            balance = client.balance()
+        except Exception:
+            balance = None
+        with self.lock:
+            self.reading = False
+            if balance is None:
+                self.unread, self.retry = True, time.monotonic() + 15
+            elif version == self.version and client is self.client:
+                self.know(balance)
+
     def connect(self, key_id, pem):
         api = Exchange(key_id, pem)
         balance = api.balance()
@@ -86,7 +118,8 @@ class Desk(Ledger):
             tmp.write_text(json.dumps(dict(id=key_id, pem=pem.decode())))
             tmp.chmod(0o600)
             tmp.replace(self.home / "connection.json")
-            self.client, self.balance = api, str(balance)
+            self.client = api
+            self.know(balance)
             self.version += 1
 
     def control(
@@ -113,6 +146,9 @@ class Desk(Ledger):
         if action == "keep_stopped":
             with self.writer:
                 return self.keep_stopped(slot, revision)
+        if action == "zero":
+            with self.writer:
+                return self.zero(slot, revision)
         with self.lock:
             state = self.slots[slot]
             if action in ("stop", "stop_all"):
@@ -209,14 +245,19 @@ class Desk(Ledger):
             check(
                 version == self.version and client is self.client, "Account changed. Review the latest state."
             )
-            self.balance = str(available)
+            self.know(available)
             if action == "refresh":
                 return
             check(fresh(self.read_quote(), self.clock()), "Waiting for a fresh price. Try again shortly.")
-            others = sum(
-                max(D(0), amount(s["cash"], signed=True)) for i, s in self.slots.items() if i != slot
-            )
-            check(available >= cash + others, "Not enough available cash for these combined allocations.")
+            left = available - self.assigned(slot)
+            if left < cash:
+                if self.unsettled():
+                    raise Review("Not enough cash at Kalshi right now. An order or a result is still being confirmed. Try again after that.")
+                if not first:
+                    raise Review(f"The slots hold {dollars(cash - left, up=True)} more than your Kalshi account. "
+                                 "Add money at Kalshi, or free up a slot’s cash.")
+                raise Review(f"Only {dollars(left)} is left to give. Choose a smaller budget, or free up another slot’s cash."
+                             if left >= D(".01") else "Nothing is left to give. Free up another slot’s cash, or add money at Kalshi.")
             next_state = dict(
                 state,
                 running=True,
@@ -230,6 +271,8 @@ class Desk(Ledger):
             )
             if first:
                 next_state.update(budget=str(cash), basis=str(cash - D(state["net"])))
+            if first or key != state["recipe"]:
+                next_state["mark"] = mark(next_state, cash, self.clock())
             self.save(
                 next_state, {"action": "Started" if first else "Resumed", "amount": str(cash), "qty": size}
             )
@@ -456,6 +499,14 @@ class Desk(Ledger):
                   "This slot changed. Check the latest details and try again.")
             self.save(state, {"action": "Stopped"})
             self.statuses[slot] = "Stopped. Check Kalshi for any position you still own."
+
+    def zero(self, slot, revision):
+        """Count this slot's results from now on. Only the page changes. The caller holds the writer, as for `keep_stopped`."""
+        with self.lock:
+            state = self.slots[slot]
+            check(revision is None or state["rev"] == revision, "This slot changed. Check the latest details and try again.")
+            check(not state["position"] and not state["pending"], "Wait until this trade is finished. Then set the results to zero.")
+            self.save(dict(state, mark=mark(state, state["cash"], self.clock())), {"action": "Results set to zero"})
 
     def missed(self, state, reason, now):
         """The price fits, but something else keeps the slot from buying. The status changes again within a moment."""

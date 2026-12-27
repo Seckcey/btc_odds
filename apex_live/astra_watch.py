@@ -59,9 +59,12 @@ def project(view, market, worker_ok, now):
     for s in view["slots"]:
         if not (s["funded"] or s["running"] or s["position"] or s["pending"] or s["trades"] or s["halted"]):
             continue
+        # One slot shows the numbers of its card. The totals of the desk below cover everything.
+        count, before = s["count"], s["count"]["before"]
         item = dict(slot=s["slot"], running=bool(s["running"]), finishing=bool(s["exits_only"]),
-                    halted=bool(s["halted"]), short=bool(s["short"]), net=s["net"], wins=s["wins"], trades=s["trades"],
-                    risk=str(s["exposure"]), cash=str(s["available"]), fees=s["fees"],
+                    halted=bool(s["halted"]), short=bool(s["short"]), net=str(count["net"]), wins=count["wins"], trades=count["trades"],
+                    since=seconds(count["since"]), before=dict(before, net=str(before["net"])),
+                    risk=str(s["exposure"]), cash=str(s["available"]), fees=str(count["fees"]),
                     reserved=str(s["reserved"]), pending=bool(s["pending"]), selling=bool(s["selling"]),
                     pending_at=seconds(s["pending_at"]), held=None)
         pos = s["position"]
@@ -156,7 +159,7 @@ def update(frame, now, before=None):
                 peak = net
                 seen["drop"] = 0
             seen["peak"] = str(peak)
-            for key, amount, phrase in (("gain", net, "Profit reached"), ("loss", -net, "Net loss reached"),
+            for key, amount, phrase in (("gain", net, "All-time profit reached"), ("loss", -net, "All-time net loss reached"),
                                         ("drop", peak - net, "Drop from your best result reached")):
                 step = int(amount // 10)
                 if step > seen.get(key, 0) and (key != "drop" or peak > 0):
