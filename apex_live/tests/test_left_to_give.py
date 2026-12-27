@@ -12,6 +12,7 @@ import pytest
 from apex_live.exchange import Review
 from apex_live.tests.test_desk import BASE, NOW, desk, fill
 from apex_live.tests.test_page import browser, order, page, part
+from apex_live.tests.test_slot_care import asks
 from kalshi_btc_lab.time_utils import utc_iso
 
 
@@ -100,6 +101,35 @@ def test_the_slots_hold_more_than_the_account(desk):
     desk.control("stop")
     with pytest.raises(Review, match="^The slots hold .4.75 more than your Kalshi account. Add money at Kalshi, or free up a slot’s cash.$"):
         desk.control("start")
+
+
+def skip(desk, *slots):
+    """These slots could not buy because the account holds less than all slots together."""
+    for n in slots:
+        desk.missed(desk.slots[n], "Combined slot cash exceeds available funds. Check balance.", NOW)
+
+
+def test_a_short_account_is_told_once_for_all_slots(desk):
+    for n in (1, 2, 3, 4):
+        start(desk, n, "20")
+    desk.know(D(70))
+    skip(desk, 1, 2, 3, 4)
+    assert asks(desk) == ["The slots hold $10.00 more than your Kalshi account. Nothing is bought until that is fixed."]
+
+
+@pytest.mark.parametrize("late", (1, 400))
+def test_a_late_trade_of_one_slot_hides_nothing_about_the_next(desk, late):
+    for n in (1, 2, 3):
+        start(desk, n, "20")
+    desk.step()
+    fill(desk, 5, "4.60", ".03")
+    desk.know(D(500))
+    skip(desk, 2, 3)
+    desk.clock = lambda: NOW + timedelta(minutes=10, seconds=late)
+    told = asks(desk)
+    for n in (2, 3):
+        assert f"Slot {n} skipped its last chance. Your Kalshi balance is lower than the cash of all slots together." in told
+    assert not any(text.startswith("The slots hold") for text in told)
 
 
 def test_no_amount_while_an_order_or_a_result_is_open(desk):
