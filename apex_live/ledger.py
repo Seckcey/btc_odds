@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from decimal import Decimal as D, ROUND_DOWN
+from decimal import Decimal as D, ROUND_DOWN, ROUND_FLOOR
 import json
 import sqlite3
 
-from kalshi_btc_lab.time_utils import utc_iso
+from kalshi_btc_lab.time_utils import parse_utc, utc_iso
 from .exchange import amount, check
 from .recipes import RECIPES, shortfall
 
@@ -333,6 +333,23 @@ class Ledger:
             D(0),
         )
 
+    def assigned(self, leave_out=None):
+        """The cash that the slots hold together. A slot that owes money gives none to another one."""
+        return sum((max(D(0), amount(s["cash"], signed=True)) for i, s in self.slots.items() if i != leave_out), D(0))
+
+    def unsettled(self):
+        """True while the balance at Kalshi can already include an order or a payout that the slots don't know yet."""
+        now = self.clock()
+        ends = [parse_utc(s["position"].get("close")) for s in self.slots.values() if s["position"]]
+        return any(s["pending"] for s in self.slots.values()) or any(not end or end <= now for end in ends)
+
+    def left(self):
+        """What the owner can still give to a slot, or None while nobody can say. Rounded down, and the three amounts add up."""
+        if self.balance is None or self.unsettled():
+            return None
+        exact, balance = (x.quantize(D(".01"), rounding=ROUND_FLOOR) for x in (D(self.balance) - self.assigned(), D(self.balance)))
+        return dict(amount=exact, balance=balance, slots=balance - exact)
+
     def view(self):
         with self.lock:
             totals = dict(
@@ -397,5 +414,9 @@ class Ledger:
                 cap=self.cap,
                 cap_rev=self.cap_rev,
                 balance=self.balance,
+                balance_at=self.balance_at,
+                unread=self.unread,
+                unsettled=self.unsettled(),
+                left=self.left(),
                 version=self.version,
             )

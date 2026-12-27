@@ -27,7 +27,7 @@ from .recipes import FAVORITES, QUIET, RECIPES, VALUE, describe, dollars, least_
 from .exchange import Review
 from .login import HOME, PORT
 from .public_login import PublicLogin, HOST
-from .picks import ago, begun, clock, day, halt, needs, recipe_picks, stands
+from .picks import ago, begun, clock, day, halt, needs, recipe_picks, seconds, stands
 
 
 # The same names as the Paper app, so a recipe is easy to find in both.
@@ -253,6 +253,8 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             except Exception:
                 session["error"] = "Could not confirm this request. Check the status and your Kalshi account."
             return redirect("/", code=303)
+        if request.args.get("update") and astra_demo is None:
+            desk.freshen()
         snapshot, now, worker_ok = desk.view(), desk.clock(), desk.worker_ok()
         picks = recipe_picks(snapshot)
         return render_template(
@@ -262,6 +264,8 @@ def create_app(desk, *, astra_demo=None, astra_root=None, public=False):
             worker_ok=worker_ok,
             needs=needs(snapshot, picks, worker_ok, now, watch_alerts()),
             now=now,
+            # The page asks again after a minute. Later than this, that did not work or the page was just opened.
+            balance_old=(seconds(snapshot["balance_at"], now) or 0) > 90,
             ago=ago,
             begun=begun,
             clock=clock,

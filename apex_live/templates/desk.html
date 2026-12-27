@@ -53,6 +53,15 @@
 {% elif s.connected %}<p>Nothing needs you. {% if s.totals.running %}{{ s.totals.running }} of 4 slots {{ "is" if s.totals.running==1 else "are" }} running.{% else %}No slot is running.{% endif %}</p>{% endif %}
 </div>
 {% endif %}
+{% if not astra_demo %}{% set l=s.left %}
+<section id="left" data-refresh data-left="{{ l.amount if l else '' }}"><h2>Left to give to a slot</h2>
+{% if not s.connected %}<p>Connect your Kalshi key to see this.</p>
+{% elif s.unsettled %}<p>An order or a result is still being confirmed. The amount comes back after that.</p>
+{% elif not l %}<p>{{ "Your Kalshi balance could not be read." if s.unread else "Checking your Kalshi balance." }}</p>
+{% else %}<b class="{{ 'negative' if l.amount < 0 }}">{{ money(l.amount) }}</b><p>Kalshi balance {{ dollars(l.balance) }} − {{ dollars(l.slots) }} in the slots</p>
+{% if l.amount < 0 %}<p class="warn">The slots hold {{ dollars(-l.amount) }} more than your Kalshi account. Nothing is bought until that is fixed. Add money at Kalshi, or free up a slot’s cash.</p>{% endif %}
+{% if balance_old %}<p>Read {{ begun(s.balance_at) }}.{% if s.unread %} Kalshi didn’t answer since.{% endif %}</p>{% endif %}{% endif %}
+{% if s.connected and s.unread and not s.unsettled and (balance_old or not l) %}{{ action("refresh","Check balance") }}{% endif %}</section>{% endif %}
 <div id="today">{% include 'tile.html' %}</div>
 {% if not astra_demo %}
 {% set account %}
@@ -116,7 +125,7 @@
 <div>Win rate<b>{{ rate(c) }}</b></div>
 <div>Fees<b>{{ money(c.fees) }}</b></div>
 </div>
-{% if c.since or a.trades %}<div class="count"><p>{% if c.since %}Counting since {{ begun(c.since) }}{% if a.funded %}, from {{ cash(c.cash) }}{% endif %}.{% else %}This recipe so far.{% endif %}{% if c.before.trades %} Before that: {{ gain(c.before.net) }} after fees · {{ won(c.before) }}.{% endif %}</p>
+{% if c.since or a.trades or a.funded %}<div class="count"><p>{% if c.since %}Counting since {{ begun(c.since) }}{% if a.funded %}, from {{ cash(c.cash) }}{% endif %}.{% else %}This recipe so far.{% endif %}{% if c.before.trades %} Before that: {{ gain(c.before.net) }} after fees · {{ won(c.before) }}.{% endif %}</p>
 {% if c.trades or c.fees %}{{ action("zero","Set results to zero","text",a) }}{% endif %}</div>{% endif %}
 {% if a.running or a.position or a.pending %}
 {% if a.recipe in recipes %}<p><b>Given {{ money(a.budget) }} · {{ sizing(a.recipe,a.quantity) }}</b></p><p>{{ describe(recipes[a.recipe]) }}</p>{% endif %}
@@ -149,7 +158,7 @@
 <p class="rule"></p><p class="result"></p><p class="practice"></p>
 {% if a.funded %}<input type="hidden" name="remaining" value="yes">{% endif %}
 <div class="inputs"><label>{{ "Cash in this slot ($)" if a.funded else "Budget ($)" }}
-<input name="budget" type="number" inputmode="decimal" min=".01" step=".01" required value="{{ dollars(a.available)|replace('$','')|replace(',','') if a.funded and a.available > 0 }}" {% if a.funded %}data-cash="{{ a.cash }}" disabled{% endif %}></label>
+<input name="budget" type="number" inputmode="decimal" min=".01" step=".01" required value="{{ dollars(a.available)|replace('$','')|replace(',','') if a.funded and a.available > 0 }}" {% if a.funded %}data-cash="{{ a.cash }}" disabled{% endif %}>{% if not a.funded %}<small class="give">Left to give: {{ "not known right now" if not s.left else dollars(s.left.amount) if s.left.amount > 0 else "$0.00" }}</small>{% endif %}</label>
 <label><span class="size-label">Contracts per buy</span><input name="quantity" type="number" inputmode="numeric" min="1" max="100" step="1" required value="{{ a.quantity }}"></label></div>
 <p class="estimate" role="status"></p>
 <button class="start" name="action" value="start" {% if not s.connected %}disabled{% endif %}>{{ "Resume" if a.funded else "Start" }} real trading · Slot {{ a.slot }}</button>
