@@ -129,7 +129,7 @@
 {% if c.trades or c.fees %}{{ action("zero","Set results to zero","text",a) }}{% endif %}</div>{% endif %}
 {% if a.running or a.position or a.pending %}
 {% if a.recipe in recipes %}<p><b>Given {{ money(a.budget) }} · {{ sizing(a.recipe,a.quantity) }}</b></p><p>{{ describe(recipes[a.recipe]) }}</p>{% endif %}
-{% set r=a.results.get(a.recipe) %}{% if r and r.trades > c.trades %}<p>{{ stats(a,a.recipe) }}</p>{% endif %}
+{% set r=a.results.get(a.recipe) %}{% if r and c.trades < r.trades < a.trades %}<p>{{ stats(a,a.recipe) }}</p>{% endif %}
 {% if scores.get(a.recipe) %}<p class="practice">{{ practice(scores[a.recipe]) }}</p>{% endif %}
 {% endif %}
 {% if a.pending %}<p>Don’t repeat this order. Round {{ a.pending_ticker }} · Reference {{ a.order_ref }}</p>

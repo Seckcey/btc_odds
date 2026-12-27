@@ -30,6 +30,5 @@ input,select,button{font:inherit;color:var(--text);border:1px solid #3e5570;bord
 #needs ul{margin:0;padding:0;list-style:none}#needs li+li{margin-top:8px}#needs a{display:inline-block;margin-left:6px;color:#ffe7c8;text-decoration:underline}
 .warn p{color:inherit}.warn>p:first-child{margin-top:0}.warn>:last-child{margin-bottom:0}.slot div.warn{margin:14px 0;border-radius:4px}
 .state p{margin:8px 0}.state b{color:#e3edfa}.state .skipped{color:#ffd08b}.fine{font-size:13px;margin-bottom:28px}
-
 #left{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;padding:12px 16px;margin:0 0 16px;border-radius:10px}#left h2{font-size:16px}#left b{font-size:24px;line-height:1.2;font-variant-numeric:tabular-nums}#left p{margin:0;font-size:14px}#left .warn{flex-basis:100%}
 .give{display:block;margin-top:5px}.count{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 14px;margin-bottom:10px}.count p{margin:4px 0;flex:1 1 240px}

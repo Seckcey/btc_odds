@@ -311,7 +311,12 @@ def test_the_card_and_the_button(desk):
     assert re.search(r"Win rate<b>—<", card) and re.search(r"Fees<b>\$0\.00<", card)
     # The whole desk still shows everything, and says so.
     assert re.search(r'Profit after fees, all time<b class="negative">-\$23\.13', html) and re.search(r"Fees, all time<b>\$0\.13", html)
-    assert "This recipe in this slot, all time: -$23.13 after fees · 0 of 1 won" in card
+    all_time = "This recipe in this slot, all time: -$23.13 after fees · 0 of 1 won"
+    assert all_time not in card, "The line above says it already"
+    # Back to a recipe after another one, both have a part in what was before.
+    desk.slots[1] = dict(desk.s, trades=2, results=dict(desk.s["results"], hold=dict(net="0", fees="0", trades=1, wins=0)))
+    card = part(page(desk), "slot-1")
+    assert "Before that: -$23.13 after fees · 0 of 2 won." in card and all_time in card
 
 
 def test_the_assistant_says_the_same_as_the_card(desk):
