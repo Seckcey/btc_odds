@@ -314,7 +314,7 @@ def test_the_card_and_the_button(desk):
     all_time = "This recipe in this slot, all time: -$23.13 after fees · 0 of 1 won"
     assert all_time not in card, "The line above says it already"
     # Back to a recipe after another one, both have a part in what was before.
-    desk.slots[1] = dict(desk.s, trades=2, results=dict(desk.s["results"], hold=dict(net="0", fees="0", trades=1, wins=0)))
+    desk.slots[1] = dict(desk.s, trades=2, mark=dict(desk.s["mark"], trades=2), results=dict(desk.s["results"], hold=dict(net="0", fees="0", trades=1, wins=0)))
     card = part(page(desk), "slot-1")
     assert "Before that: -$23.13 after fees · 0 of 2 won." in card and all_time in card
 
